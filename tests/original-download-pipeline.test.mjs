@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import vm from 'node:vm';
+import { createDownloadRuntime } from './download-runtime-fixture.mjs';
 import { deflateSync, inflateSync } from 'node:zlib';
 
 // This runs the complete production page parser, request methods, download,
@@ -56,7 +57,7 @@ function nativeFunction(name) {
 }
 
 const constants = [...indexSource.split('\n'), ...modelSource.split('\n'), ...constantsSource.split('\n')]
-  .filter((line) => /^(?:export )?const (?:sharedDownload(?:CancelKeys|RemovedKeys|RunGenerations|ActiveRequests|RequestCancelSignals)|DOWNLOAD_RUNTIME_(?:CANCEL|REMOVED)_KEYS_KEY|DOWNLOAD_STATUS_[A-Z_]+|DOWNLOAD_IMAGE_RESPONSE_MAX_BYTES|READER_IMAGE_EXTENSIONS)\b/.test(line))
+  .filter((line) => /^(?:export )?const (?:DOWNLOAD_RUNTIME_(?:CANCEL|REMOVED)_KEYS_KEY|DOWNLOAD_STATUS_[A-Z_]+|DOWNLOAD_IMAGE_RESPONSE_MAX_BYTES|READER_IMAGE_EXTENSIONS)\b/.test(line))
   .join('\n').replace(/^export /gm, '');
 const patterns = nativeSource.split('\n').filter((line) =>
   /^const (?:IMAGE_URL_PATTERN|ORIGIN_IMAGE_URL_PATTERN|SKIP_HATH_KEY_PATTERN|PAGE_URL_PATTERN):/.test(line)).join('\n');
@@ -94,9 +95,9 @@ const harnessSource = stripTypeScriptTypes(`(() => {
     ${methods.map(indexMethod).join('\n')}
   }
   return { NativeEhClient, DownloadHarness, parseReaderPage,
-    generations: sharedDownloadRunGenerations,
-    activeRequests: sharedDownloadActiveRequests,
-    cancelSignals: sharedDownloadRequestCancelSignals,
+    generations: downloadRuntime.runGenerations,
+    activeRequests: downloadRuntime.activeRequests,
+    cancelSignals: downloadRuntime.requestCancelSignals,
     verifiedOriginalDownloadPath };
 })()`);
 
@@ -180,6 +181,7 @@ function createPipeline(t, { html = androidHtml, site = 'e', quality = 'original
   const operations = [];
   const metadata = [];
   const platform = {
+    downloadRuntime: createDownloadRuntime(),
     setTimeout, clearTimeout,
     url: { URL },
     GallerySite: { E: 'e', EX: 'ex' },

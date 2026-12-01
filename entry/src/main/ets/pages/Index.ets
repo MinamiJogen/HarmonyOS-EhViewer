@@ -13,6 +13,7 @@ import {
   migrateGalleryDirectory,
   writeGalleryDirectoryIdentity
 } from '../download/GalleryDownloadDirectory';
+import { downloadRuntime } from '../download/DownloadRuntime';
 import { recordOriginalDownloadPage, verifiedOriginalDownloadPath } from '../download/OriginalDownloadPages';
 import photoAccessHelper from '@ohos.file.photoAccessHelper';
 import connection from '@ohos.net.connection';
@@ -26,9 +27,11 @@ import {
   ChipGroupItemOptions,
   ChipSize,
   ItemRestriction,
+  LevelMode,
   SegmentButton,
   SegmentButtonOptions,
   SegmentButtonTextItem,
+  uiMaterial,
   window,
   SymbolGlyphModifier
 } from '@kit.ArkUI';
@@ -83,7 +86,9 @@ import { GalleryDetailPage } from './gallery/GalleryDetailPage';
 import { SearchResultsPage } from './gallery/SearchResultsPage';
 import { PrivacySettingsCard } from './settings/PrivacySettingsCard';
 import { SystemLoadingBlock } from '../components/SystemLoadingBlock';
+import { APP_UPDATE_BANNER_MATERIAL, AppUpdateBanner, AppUpdateDetails } from '../components/AppUpdateAnnouncement';
 import { ImmersiveTitleSurface } from '../components/ImmersiveTitleSurface';
+import { AppRelease, checkForAppUpdate } from '../network/AppUpdateService';
 import { FrameCallback } from '@kit.ArkUI';
 import { ContentTransition } from '../components/ContentTransition';
 import { contentAppearTransition, feedbackTransition, listItemTransition } from '../styles/Transitions';
@@ -94,7 +99,8 @@ import {
   IMMERSIVE_SHEET_MATERIAL,
   IMMERSIVE_SEARCH_MATERIAL,
   IMMERSIVE_SEARCH_FIELD_MATERIAL,
-  IMMERSIVE_TOOLBAR_MATERIAL,
+  IMMERSIVE_READER_RETRY_MATERIAL,
+  IMMERSIVE_READER_TOP_INFO_MATERIAL,
   IMMERSIVE_SEGMENT_MATERIAL,
   IMMERSIVE_DOWNLOAD_SEGMENT_MATERIAL,
   IMMERSIVE_RANKING_SEGMENT_MATERIAL,
@@ -362,44 +368,6 @@ import {
   parseSearchHistoryQueries
 } from '../storage/PreferenceParsers';
 
-let sharedDownloadWorkerRunning: boolean = false;
-let sharedDownloadActiveKey: string = '';
-let sharedDownloadItemsSnapshot: DownloadQueueItem[] = [];
-let sharedDownloadItemsInitialized: boolean = false;
-let sharedDownloadWaitKeys: string[] = [];
-let sharedDownloadBackgroundRunning: boolean = false;
-let sharedDownloadBackgroundStarting: boolean = false;
-let sharedDownloadBackgroundTaskId: number = -1;
-let sharedDownloadBackgroundNotificationId: number = -1;
-let sharedDownloadBackgroundContext: common.UIAbilityContext | undefined = undefined;
-let sharedDownloadBackgroundRecoveryChecked: boolean = false;
-const sharedDownloadBackgroundTaskHandles: Map<number, common.UIAbilityContext> = new Map();
-const sharedDownloadBackgroundNotificationIds: Map<number, number> = new Map();
-const sharedDownloadBackgroundStoppingIds: Set<number> = new Set();
-const sharedDownloadBackgroundRetiredIds: Set<number> = new Set();
-const sharedDownloadBackgroundPendingCancelIds: Set<number> = new Set();
-let sharedDownloadBackgroundCancelSubscribed: boolean = false;
-let sharedDownloadRuntimeSyncInFlight: boolean = false;
-let sharedDownloadRuntimeSyncPending: boolean = false;
-let sharedDownloadRuntimeSyncPendingForce: boolean = false;
-let sharedDownloadRuntimeCleanupNeeded: boolean = false;
-let sharedDownloadRuntimeCleanupTimerId: number = -1;
-let sharedDownloadRuntimeCleanupRetryCount: number = 0;
-let sharedDownloadNotificationRecoveryChecked: boolean = false;
-const sharedDownloadCancelKeys: Set<string> = new Set<string>();
-const sharedDownloadRemovedKeys: Set<string> = new Set<string>();
-const sharedDownloadStartRequestedKeys: Set<string> = new Set<string>();
-const sharedDownloadQualityPromptKeys: Set<string> = new Set<string>();
-const sharedDownloadRunGenerations: Map<string, number> = new Map<string, number>();
-const sharedDownloadActiveRequests: Map<string, http.HttpRequest[]> = new Map();
-const sharedDownloadRequestCancelSignals: Map<http.HttpRequest, () => void> = new Map();
-const sharedDownloadPageTransferFractions: Map<string, Map<number, number>> = new Map();
-const sharedDownloadPersistVersions: Map<string, number> = new Map();
-let sharedDownloadPersistQueue: Promise<void> = Promise.resolve();
-const sharedDownloadNotificationStates: Map<string, string> = new Map<string, string>();
-const sharedDownloadNotificationLastAt: Map<string, number> = new Map<string, number>();
-const sharedDownloadNotificationIds: Map<string, number> = new Map<string, number>();
-const sharedDownloadNotificationLabels: Map<string, string> = new Map<string, string>();
 const DOWNLOAD_RUNTIME_ITEMS_KEY: string = 'download_runtime_items_snapshot';
 const DOWNLOAD_RUNTIME_ACTIVE_KEY: string = 'download_runtime_active_key';
 const DOWNLOAD_RUNTIME_WORKER_RUNNING_KEY: string = 'download_runtime_worker_running';
@@ -430,7 +398,19 @@ interface NativeRouteSnapshot {
   allPreviewLoadedPages: number;
   allPreviewPageCount: number;
   allPreviewStatus: string;
+  allPreviewComplete: boolean;
   updatedAt: number;
+}
+
+interface NativePreviewSpriteSize {
+  width: number;
+  height: number;
+}
+
+enum DetailActionSheetPanel {
+  Rating,
+  Torrent,
+  Archive
 }
 
 const sharedNativeRouteSnapshots: Map<string, NativeRouteSnapshot> = new Map<string, NativeRouteSnapshot>();
@@ -447,6 +427,11 @@ const SEARCH_HISTORY_DEFAULT_VISIBLE_COUNT: number = 3;
 const LOGIN_GATE_SEEN_KEY: string = 'login_gate_seen';
 const LOGIN_GATE_DEFAULT_MESSAGE: string = '请选择网页登录或 Cookie 登录，也可以先以游客模式继续。';
 const LOGIN_GATE_CLOUD_FAVORITE_MESSAGE: string = '登录后才能使用云端收藏夹。本地收藏可继续保存在本机。';
+const APP_UPDATE_SNOOZE_UNTIL_KEY: string = 'app_update_snooze_until';
+const APP_UPDATE_IGNORED_VERSION_KEY: string = 'app_update_ignored_version';
+const APP_UPDATE_SNOOZE_MS: number = 24 * 60 * 60 * 1000;
+const APP_UPDATE_BANNER_GAP: number = 8;
+let automaticAppUpdateRequest: Promise<AppRelease | null> | undefined = undefined;
 
 interface TopListPeriodOption {
   key: string;
@@ -504,6 +489,13 @@ struct Index {
   private readonly controller: webview.WebviewController = new webview.WebviewController('ehviewer-main-web');
   private readonly watchedProbeController: webview.WebviewController = new webview.WebviewController('ehviewer-watched-probe');
   private settingsStore?: preferences.Preferences = undefined;
+  private didHandleAutomaticAppUpdate: boolean = false;
+  @State private homeUpdateRelease: AppRelease | undefined = undefined;
+  @State private updatePopupPageVisible: boolean = true;
+  @State private updateBannerHeight: number = 0;
+  @State private updateDetailsRelease: AppRelease | undefined = undefined;
+  @State private updateDetailsVisible: boolean = false;
+  @State private manualUpdateChecking: boolean = false;
   private readerWindow?: window.Window = undefined;
   private routeNativeSummary?: NativeGallerySummary = undefined;
   private routeNativeMode: string = '';
@@ -521,6 +513,11 @@ struct Index {
   private readerHtmlPrefetchActiveCount: number = 0;
   private readerImagePrefetchActiveCount: number = 0;
   private nativeAllPreviewLoadSerial: number = 0;
+  private nativeAllPreviewComplete: boolean = false;
+  private previewSpriteLayoutItems?: NativeGalleryPreview[] = undefined;
+  private readonly previewSpriteSizes: Map<string, NativePreviewSpriteSize> = new Map();
+  private detailPanelGeneration: number = 0;
+  private detailSheetPresentation: number = 0;
   private readerReturnViewMode: string = 'detail';
   private pendingReaderReturnViewMode: string = '';
   private readonly readerPageCache: Map<string, NativeGalleryImagePage> = new Map();
@@ -533,18 +530,21 @@ struct Index {
   private readonly galleryImageInFlight: Map<string, Promise<string>> = new Map();
   private localDao?: EhLocalDataDao = undefined;
   private downloadWorkerRunning: boolean = false;
+  private downloadPageDetached: boolean = false;
+  private downloadWorkerContext?: common.UIAbilityContext = undefined;
+  private preparedDownloadRoot: string = '';
   private legacyDownloadDirectoryPath: string = '';
   private downloadActiveKey: string = '';
   private downloadNotificationPermissionAsked: boolean = false;
-  private readonly downloadCancelKeys: Set<string> = sharedDownloadCancelKeys;
-  private readonly downloadRemovedKeys: Set<string> = sharedDownloadRemovedKeys;
-  private readonly downloadStartRequestedKeys: Set<string> = sharedDownloadStartRequestedKeys;
-  private readonly downloadRunGenerations: Map<string, number> = sharedDownloadRunGenerations;
+  private readonly downloadCancelKeys: Set<string> = downloadRuntime.cancelKeys;
+  private readonly downloadRemovedKeys: Set<string> = downloadRuntime.removedKeys;
+  private readonly downloadStartRequestedKeys: Set<string> = downloadRuntime.startRequestedKeys;
+  private readonly downloadRunGenerations: Map<string, number> = downloadRuntime.runGenerations;
   private downloadWaitKeys: string[] = [];
   private readonly downloadPageUrlCache: Map<string, string[]> = new Map();
-  private readonly downloadPersistVersions: Map<string, number> = sharedDownloadPersistVersions;
-  private readonly downloadPageTransferFractions: Map<string, Map<number, number>> = sharedDownloadPageTransferFractions;
-  private readonly downloadActiveRequests: Map<string, http.HttpRequest[]> = sharedDownloadActiveRequests;
+  private readonly downloadPersistVersions: Map<string, number> = downloadRuntime.persistVersions;
+  private readonly downloadPageTransferFractions: Map<string, Map<number, number>> = downloadRuntime.pageTransferFractions;
+  private readonly downloadActiveRequests: Map<string, http.HttpRequest[]> = downloadRuntime.activeRequests;
   private downloadStatePollTimerId: number = -1;
   private downloadStateLoadSerial: number = 0;
   private downloadRuntimeHeartbeatLastWriteAt: number = 0;
@@ -766,9 +766,8 @@ struct Index {
   @State private nativeAllPreviewPageCount: number = 0;
   @State private nativeAllPreviewStatus: string = '';
   @State private favoritePanelVisible: boolean = false;
-  @State private ratingPanelVisible: boolean = false;
-  @State private torrentPanelVisible: boolean = false;
-  @State private archivePanelVisible: boolean = false;
+  @State private detailActionSheetVisible: boolean = false;
+  @State private detailActionSheetPanel: DetailActionSheetPanel = DetailActionSheetPanel.Rating;
   @State private detailActionLoading: boolean = false;
   @State private detailActionStatus: string = '';
   @State private defaultFavoriteSlot: number = FAVORITE_INVALID_DEFAULT_SLOT;
@@ -970,6 +969,7 @@ struct Index {
   private handledDownloadRouteEventId: number = 0;
 
   aboutToAppear(): void {
+    this.downloadPageDetached = false;
     this.ensureDownloadRuntimeStorageDefaults();
     this.applyRouteParams(false);
     this.primeInitialRouteDisplay();
@@ -981,6 +981,7 @@ struct Index {
   }
 
   onPageShow(): void {
+    this.updatePopupPageVisible = true;
     this.refreshPrivacySettingsFromStore();
     if (this.localDao) {
       void this.reloadLocalGalleryFilters();
@@ -988,15 +989,17 @@ struct Index {
     this.loadReaderProgressSettings();
     this.refreshPersistedCookieState();
     void this.applyReaderWindowState();
-    void this.syncDownloadStateFromDatabase(false);
+    void this.syncDownloadStateFromDatabase();
     this.updateDownloadStatePolling();
     void this.requireAppUnlockIfNeeded();
   }
 
   onPageHide(): void {
+    this.updatePopupPageVisible = false;
   }
 
   aboutToDisappear(): void {
+    this.downloadPageDetached = true;
     this.signInSyncSerial++;
     this.nativeAllPreviewLoadSerial++;
     if (this.cacheMaintenanceTimerId >= 0) {
@@ -1009,6 +1012,10 @@ struct Index {
   }
 
   onBackPress(): boolean {
+    if (this.detailActionSheetVisible) {
+      this.detailActionSheetVisible = false;
+      return true;
+    }
     if (this.hasActiveReaderPage()) {
       this.persistCurrentReaderProgress();
       if (this.isRouteBackAvailableForCurrentSubPage()) {
@@ -1062,7 +1069,7 @@ struct Index {
 
   private primeInitialRouteDisplay(): void {
     if (this.routeNativeSummary) {
-      if (!this.restoreNativeRouteSnapshot(this.routeNativeSummary, true)) {
+      if (!this.restoreNativeRouteSnapshot(this.routeNativeSummary)) {
         this.showNativeDetailPreview(this.routeNativeSummary, true);
       }
     }
@@ -1610,18 +1617,17 @@ struct Index {
     const backupLabels = parseDownloadLabels(this.readString('download_labels', '[]'), this.nowLabel());
     const dbItems = await this.loadDownloadItemsFromDatabase();
     const dbLabels = await this.loadDownloadLabelsFromDatabase();
+    if (this.downloadPageDetached) {
+      return;
+    }
 
-    if (sharedDownloadItemsInitialized) {
+    if (downloadRuntime.itemsInitialized) {
       this.downloadItems = this.downloadItemsSource();
       const existingKeys = new Set(this.downloadItems.map((item: DownloadQueueItem): string =>
         this.downloadKey(item.gid, item.site)));
-      const persisted = this.recoverInterruptedDownloads(this.filterRemovedDownloadItems(
-        dbItems.length > 0 ? dbItems : backupItems));
-      for (const item of persisted) {
-        if (!existingKeys.has(this.downloadKey(item.gid, item.site))) {
-          this.downloadItems.push(item);
-        }
-      }
+      const missing = this.filterRemovedDownloadItems(dbItems.length > 0 ? dbItems : backupItems)
+        .filter((item: DownloadQueueItem): boolean => !existingKeys.has(this.downloadKey(item.gid, item.site)));
+      this.downloadItems = this.downloadItems.concat(this.recoverInterruptedDownloads(missing));
       this.downloadItems = this.reconcileDownloadItemsWithLocalFiles(this.downloadItems);
       this.saveDownloadItems();
       this.downloadLabels = ensureDownloadDefaultLabel(dbLabels.length > 0 ? dbLabels : backupLabels, this.nowLabel());
@@ -2040,12 +2046,12 @@ struct Index {
       if (item !== seed) {
         this.scheduleDownloadItemPersist(item);
       }
-      if (item.status === DOWNLOAD_STATUS_DONE || item.status === DOWNLOAD_STATUS_DELETED) {
+      if (item.status === DOWNLOAD_STATUS_DONE || item.status === DOWNLOAD_STATUS_DELETED || this.isDownloadItemRunning(item)) {
         reconciled.push(item);
         continue;
       }
       const localCount = this.downloadedFileCountForItem(item);
-      if (localCount >= 0 && localCount !== item.downloaded && !this.isDownloadItemRunning(item)) {
+      if (localCount >= 0 && localCount !== item.downloaded) {
         const total = Math.max(item.total, item.pages, localCount);
         reconciled.push(this.toDownloadItem(
           item,
@@ -2115,44 +2121,42 @@ struct Index {
     return recovered;
   }
 
-  private async syncDownloadStateFromDatabase(recoverRunning: boolean, selectPreferredView: boolean = false): Promise<void> {
-    if (this.downloadWorkerRunning || !this.localDao) {
+  private async syncDownloadStateFromDatabase(selectPreferredView: boolean = false): Promise<void> {
+    if (this.downloadPageDetached || this.downloadWorkerRunning || !this.localDao) {
       return;
     }
     const loadSerial = ++this.downloadStateLoadSerial;
     this.downloadStateLoading = true;
     try {
-      const dbItems = sharedDownloadItemsInitialized ? [] : await this.loadDownloadItemsFromDatabase();
+      const dbItems = downloadRuntime.itemsInitialized ? [] : await this.loadDownloadItemsFromDatabase();
       const dbLabels = await this.loadDownloadLabelsFromDatabase();
-      if (loadSerial !== this.downloadStateLoadSerial) {
+      if (this.downloadPageDetached || loadSerial !== this.downloadStateLoadSerial) {
         return;
       }
       // Finish every asynchronous read before taking the latest runtime
       // snapshot. Publishing a snapshot captured before a database await can
       // erase a pause/start command or a task added from another page.
-      if (sharedDownloadItemsInitialized) {
-        this.downloadItems = this.downloadItemsSource();
+      const firstLoad = !downloadRuntime.itemsInitialized;
+      if (firstLoad) {
+        const storedItems = dbItems.length > 0 ? dbItems : this.parseDownloadItems(this.readString('download_items', '[]'));
+        this.downloadItems = this.recoverInterruptedDownloads(this.filterRemovedDownloadItems(storedItems));
       } else {
-        if (dbItems.length > 0) {
-          const filteredDbItems = this.filterRemovedDownloadItems(dbItems);
-          this.downloadItems = recoverRunning ? this.recoverInterruptedDownloads(filteredDbItems) : filteredDbItems;
-        } else {
-          const backupItems = this.filterRemovedDownloadItems(this.parseDownloadItems(this.readString('download_items', '[]')));
-          this.downloadItems = recoverRunning ?
-            this.recoverInterruptedDownloads(backupItems) :
-            backupItems;
-        }
+        this.downloadItems = this.downloadItemsSource();
       }
       this.downloadItems = this.reconcileDownloadItemsWithLocalFiles(this.downloadItems);
       if (dbLabels.length > 0) {
         this.downloadLabels = ensureDownloadDefaultLabel(dbLabels, this.nowLabel());
       }
-      this.publishSharedDownloadItems();
+      if (firstLoad) {
+        this.saveDownloadItems();
+      } else {
+        this.publishSharedDownloadItems();
+      }
       this.refreshDownloadManagerStatusFromState();
       this.reconcileDownloadViewMode(selectPreferredView);
       this.refreshDownloadRuntimeState(true);
     } finally {
-      if (loadSerial === this.downloadStateLoadSerial) {
+      if (!this.downloadPageDetached && loadSerial === this.downloadStateLoadSerial) {
         this.downloadStateLoading = false;
       }
     }
@@ -2186,7 +2190,7 @@ struct Index {
         active.lastAction :
         `正在下载 ${active.title.length > 0 ? active.title : active.gid}`;
     }
-    if (this.downloadRuntimeWorkerRunning || this.downloadWorkerRunning || sharedDownloadWorkerRunning) {
+    if (this.downloadRuntimeWorkerRunning || this.downloadWorkerRunning || downloadRuntime.workerRunning) {
       return this.downloadManagerStatus === '下载器空闲' ? '下载队列运行中' : this.downloadManagerStatus;
     }
     return this.downloadManagerStatus;
@@ -2292,9 +2296,9 @@ struct Index {
     return value.length > 0 && this.runtimeStringArray(key).indexOf(value) >= 0;
   }
 
-  private publishDownloadRuntimeStorage(snapshot: DownloadQueueItem[] = sharedDownloadItemsSnapshot, force: boolean = false): void {
-    const workerRunning = sharedDownloadWorkerRunning;
-    const activeKey = workerRunning ? sharedDownloadActiveKey : '';
+  private publishDownloadRuntimeStorage(snapshot: DownloadQueueItem[] = downloadRuntime.itemsSnapshot, force: boolean = false): void {
+    const workerRunning = downloadRuntime.workerRunning;
+    const activeKey = workerRunning ? downloadRuntime.activeKey : '';
     AppStorage.setOrCreate<string>(DOWNLOAD_RUNTIME_ITEMS_KEY, JSON.stringify(snapshot));
     AppStorage.setOrCreate<string>(DOWNLOAD_RUNTIME_ACTIVE_KEY, activeKey);
     AppStorage.setOrCreate<boolean>(DOWNLOAD_RUNTIME_WORKER_RUNNING_KEY, workerRunning);
@@ -2329,9 +2333,8 @@ struct Index {
     return key.length > 0 && this.activeDownloadRuntimeKeyFromPreferences() === key;
   }
 
-  private saveDownloadItems(): void {
-    const snapshot = [...this.downloadItems];
-    this.publishSharedDownloadItems();
+  private saveDownloadItems(snapshot: DownloadQueueItem[] = this.downloadItems): void {
+    this.publishSharedDownloadItems(snapshot);
     this.writeValue('download_items', JSON.stringify(snapshot));
     for (const item of snapshot) {
       this.scheduleDownloadItemPersist(item);
@@ -2348,13 +2351,13 @@ struct Index {
     }
     const nextVersion = (this.downloadPersistVersions.get(key) || 0) + 1;
     this.downloadPersistVersions.set(key, nextVersion);
-    const pending = sharedDownloadPersistQueue.then(async () => {
+    const pending = downloadRuntime.persistQueue.then(async () => {
       if (this.downloadPersistVersions.get(key) !== nextVersion || this.isDownloadKeyRemoved(key)) {
         return;
       }
       await this.upsertDownloadItemToDatabase(item);
     });
-    sharedDownloadPersistQueue = pending.catch(() => {
+    downloadRuntime.persistQueue = pending.catch(() => {
     });
   }
 
@@ -2365,10 +2368,10 @@ struct Index {
     if (!this.localDao) {
       return;
     }
-    const pending = sharedDownloadPersistQueue.then(async () => {
+    const pending = downloadRuntime.persistQueue.then(async () => {
       await this.deleteDownloadItemFromDatabase(item);
     });
-    sharedDownloadPersistQueue = pending.catch(() => {
+    downloadRuntime.persistQueue = pending.catch(() => {
     });
   }
 
@@ -3509,16 +3512,17 @@ struct Index {
   }
 
   private abilityFilesDir(): string {
-    const abilityContext = this.uiAbilityContext();
+    const abilityContext = this.downloadWorkerContext || this.uiAbilityContext();
     return abilityContext ? abilityContext.filesDir : '';
   }
 
   private uiAbilityContext(): common.UIAbilityContext | undefined {
-    const hostContext = this.getUIContext().getHostContext();
-    if (!hostContext) {
+    try {
+      const hostContext = this.getUIContext().getHostContext();
+      return hostContext ? hostContext as common.UIAbilityContext : undefined;
+    } catch (error) {
       return undefined;
     }
-    return hostContext as common.UIAbilityContext;
   }
 
   private ensureLocalDirectory(path: string): boolean {
@@ -3545,24 +3549,30 @@ struct Index {
     return publicUri.length > 0 ? publicUri : (path.length > 0 ? `file://${path}` : '');
   }
 
-  private async preparePublicDownloadDirectory(): Promise<boolean> {
-    this.downloadDirectoryPreparing = true;
-    this.downloadDirectoryStatus = '正在准备公共下载目录';
+  private async preparePublicDownloadDirectory(context?: common.UIAbilityContext): Promise<boolean> {
+    if (!this.downloadPageDetached) {
+      this.downloadDirectoryPreparing = true;
+      this.downloadDirectoryStatus = '正在准备公共下载目录';
+    }
     try {
-      const context = this.uiAbilityContext();
-      if (!context) {
-        throw new Error('无法取得当前应用上下文');
+      const directory = await getPublicDownloadDirectory(context ?? this.uiAbilityContext());
+      this.preparedDownloadRoot = directory.path;
+      if (!this.downloadPageDetached) {
+        this.downloadDirectoryPath = directory.path;
+        this.downloadDirectoryStatus = DOWNLOAD_DIRECTORY_DISPLAY_TEXT;
       }
-      const directory = await getPublicDownloadDirectory(context);
-      this.downloadDirectoryPath = directory.path;
-      this.downloadDirectoryStatus = DOWNLOAD_DIRECTORY_DISPLAY_TEXT;
       return true;
     } catch (error) {
-      this.downloadDirectoryPath = '';
-      this.downloadDirectoryStatus = `公共下载目录不可用，请重试：${`${error}`.replace('Error: ', '')}`;
+      this.preparedDownloadRoot = '';
+      if (!this.downloadPageDetached) {
+        this.downloadDirectoryPath = '';
+        this.downloadDirectoryStatus = `公共下载目录不可用，请重试：${`${error}`.replace('Error: ', '')}`;
+      }
       return false;
     } finally {
-      this.downloadDirectoryPreparing = false;
+      if (!this.downloadPageDetached) {
+        this.downloadDirectoryPreparing = false;
+      }
     }
   }
 
@@ -6276,6 +6286,7 @@ struct Index {
     this.nativeAllPreviewLoadSerial++;
     this.nativeAllPreviewItems = [];
     this.nativeAllPreviewLoading = false;
+    this.nativeAllPreviewComplete = false;
     this.nativeAllPreviewLoadedPages = 0;
     this.nativeAllPreviewPageCount = 0;
     this.nativeAllPreviewStatus = '';
@@ -6441,6 +6452,8 @@ struct Index {
         return 'group';
       case 'l':
         return 'language';
+      case 'loc':
+        return 'location';
       case 'm':
         return 'male';
       case 'o':
@@ -8195,7 +8208,86 @@ struct Index {
     }
   }
 
+  private async checkForHomeAppUpdate(): Promise<void> {
+    if (!this.isReady || this.didHandleAutomaticAppUpdate) {
+      return;
+    }
+    this.didHandleAutomaticAppUpdate = true;
+    if (!automaticAppUpdateRequest) {
+      automaticAppUpdateRequest = checkForAppUpdate();
+    }
+    try {
+      const release = await automaticAppUpdateRequest;
+      if (release && this.readNumber(APP_UPDATE_SNOOZE_UNTIL_KEY, 0) <= Date.now() &&
+        release.version !== this.readString(APP_UPDATE_IGNORED_VERSION_KEY, '')) {
+        this.homeUpdateRelease = release;
+      }
+    } catch (error) {
+    }
+  }
+
+  private async checkForAppUpdateManually(): Promise<void> {
+    if (this.manualUpdateChecking) {
+      return;
+    }
+    this.manualUpdateChecking = true;
+    try {
+      const release = await checkForAppUpdate();
+      if (this.homeUpdateRelease && this.homeUpdateRelease.version !== release?.version) {
+        this.homeUpdateRelease = undefined;
+      }
+      if (release) {
+        this.showAppUpdateDetails(release);
+      } else {
+        this.toast('已是最新版本');
+      }
+    } catch (error) {
+      this.toast('检查更新失败，请稍后重试');
+    } finally {
+      this.manualUpdateChecking = false;
+    }
+  }
+
+  private showAppUpdateDetails(release: AppRelease | undefined): void {
+    if (release) {
+      this.updateDetailsRelease = release;
+      this.updateDetailsVisible = true;
+    }
+  }
+
+  private snoozeHomeAppUpdate(): void {
+    this.writeValue(APP_UPDATE_SNOOZE_UNTIL_KEY, Date.now() + APP_UPDATE_SNOOZE_MS);
+    this.homeUpdateRelease = undefined;
+  }
+
+  private ignoreAppUpdateVersion(): void {
+    const release = this.updateDetailsRelease;
+    if (release && this.writeValue(APP_UPDATE_IGNORED_VERSION_KEY, release.version)) {
+      if (this.homeUpdateRelease?.version === release.version) {
+        this.homeUpdateRelease = undefined;
+      }
+      this.updateDetailsVisible = false;
+    }
+  }
+
+  private async openAppReleaseInBrowser(release: AppRelease | undefined): Promise<void> {
+    const context = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
+    if (!release || !context) {
+      return;
+    }
+    try {
+      await context.startAbility({
+        action: 'ohos.want.action.viewData',
+        entities: ['entity.system.browsable'],
+        uri: release.url
+      });
+    } catch (error) {
+      this.toast('无法打开系统浏览器');
+    }
+  }
+
   private ensureCurrentHomePageLoaded(): void {
+    void this.checkForHomeAppUpdate();
     if (this.homePage === HOME_PAGE_TOP) {
       if (!this.topListLoading && this.topListDetail.groups.length === 0 && this.topListError.length === 0) {
         void this.loadTopList();
@@ -9340,7 +9432,7 @@ struct Index {
   }
 
   private cloneSharedDownloadItems(): DownloadQueueItem[] {
-    return sharedDownloadItemsSnapshot.map((item: DownloadQueueItem) => this.cloneDownloadItem(item));
+    return downloadRuntime.itemsSnapshot.map((item: DownloadQueueItem) => this.cloneDownloadItem(item));
   }
 
   private runtimeDownloadItemsSnapshot(): DownloadQueueItem[] {
@@ -9780,6 +9872,7 @@ struct Index {
       allPreviewLoadedPages: this.nativeAllPreviewLoadedPages,
       allPreviewPageCount: this.nativeAllPreviewPageCount,
       allPreviewStatus: this.nativeAllPreviewStatus,
+      allPreviewComplete: this.nativeAllPreviewComplete,
       updatedAt: Date.now()
     });
     this.pruneNativeRouteSnapshots();
@@ -9795,12 +9888,16 @@ struct Index {
     return 'detail';
   }
 
-  private restoreNativeRouteSnapshot(item: NativeGallerySummary, animate: boolean = false): boolean {
+  private restoreNativeRouteSnapshot(item: NativeGallerySummary): boolean {
     const snapshot = sharedNativeRouteSnapshots.get(this.nativeRouteSnapshotKey(this.siteMode, item));
     if (!snapshot) {
       return false;
     }
+    const galleryChanged = this.shouldReplaceNativeDetailPreview(item);
     this.nativeDetail = snapshot.detail;
+    if (galleryChanged) {
+      this.resetNativeDetailAccountPanels();
+    }
     this.nativeDetailRevision++;
     this.nativePreviewItems = snapshot.previewItems.slice();
     this.nativePreviewPageIndex = snapshot.previewPageIndex;
@@ -9810,28 +9907,11 @@ struct Index {
     this.nativeAllPreviewPageCount = snapshot.allPreviewPageCount;
     this.nativeAllPreviewStatus = snapshot.allPreviewStatus;
     this.nativeAllPreviewLoading = false;
+    this.nativeAllPreviewComplete = snapshot.allPreviewComplete;
     this.nativeCommentsLoading = false;
     this.nativeLoading = false;
     this.nativeLoadingMessage = '正在加载图库...';
-    const targetViewMode = this.nativeRouteTargetViewMode();
-    if (targetViewMode === 'comments') {
-      this.nativeViewMode = targetViewMode;
-      this.rebuildReaderPageDataSource();
-      return true;
-    }
-    this.nativeViewMode = 'detail';
-    if (targetViewMode !== 'detail') {
-      const showTarget = (): void => {
-        this.nativeViewMode = targetViewMode;
-      };
-      if (animate) {
-        setTimeout(() => {
-          this.runNativeRouteTransition(showTarget);
-        }, 0);
-      } else {
-        showTarget();
-      }
-    }
+    this.nativeViewMode = this.nativeRouteTargetViewMode();
     this.rebuildReaderPageDataSource();
     return true;
   }
@@ -9923,10 +10003,18 @@ struct Index {
       let shouldResetDetailScroll = false;
       if (this.shouldReplaceNativeDetailPreview(item)) {
         this.nativeDetail = this.createDetailPreviewFromSummary(item);
+        this.resetNativeDetailAccountPanels();
         this.nativeDetailRevision++;
         this.nativePreviewItems = [];
         this.nativePreviewPageIndex = 0;
         this.nativePreviewPageCount = 1;
+        this.nativeAllPreviewLoadSerial++;
+        this.nativeAllPreviewItems = [];
+        this.nativeAllPreviewLoading = false;
+        this.nativeAllPreviewComplete = false;
+        this.nativeAllPreviewLoadedPages = 0;
+        this.nativeAllPreviewPageCount = 0;
+        this.nativeAllPreviewStatus = '';
         this.nativeDetailScrollOffsetY = 0;
         shouldResetDetailScroll = true;
       }
@@ -10084,7 +10172,7 @@ struct Index {
   private async loadNativeRoute(item: NativeGallerySummary, nativeRoute: string, readerPageUrl: string): Promise<void> {
     this.nativeError = '';
     this.stopReaderRuntimeState();
-    const restored = this.restoreNativeRouteSnapshot(item, false);
+    const restored = this.restoreNativeRouteSnapshot(item);
     if (!restored) {
       this.showNativeDetailPreview(item);
       this.nativeLoading = true;
@@ -10102,11 +10190,7 @@ struct Index {
     if (loaded && nativeRoute === ROUTE_NATIVE_READER && readerPageUrl.length > 0) {
       await this.loadNativeReaderByPageUrl(readerPageUrl);
     } else if (loaded && nativeRoute === ROUTE_NATIVE_PREVIEWS) {
-      if (restored && this.nativeAllPreviewItems.length > 0) {
-        this.nativeViewMode = 'previews';
-      } else {
-        await this.loadNativeAllPreviewPages();
-      }
+      this.showNativeAllPreviewPage();
     } else if (loaded && nativeRoute === ROUTE_NATIVE_COMMENTS) {
       await this.loadNativeCommentsPageLocal();
     } else if (loaded) {
@@ -10133,6 +10217,7 @@ struct Index {
       this.nativeAllPreviewLoadSerial++;
       this.nativeAllPreviewItems = [];
       this.nativeAllPreviewLoading = false;
+      this.nativeAllPreviewComplete = false;
       this.nativeAllPreviewLoadedPages = 0;
       this.nativeAllPreviewPageCount = 0;
       this.nativeAllPreviewStatus = '';
@@ -10165,10 +10250,9 @@ struct Index {
   }
 
   private resetNativeDetailAccountPanels(): void {
+    this.detailPanelGeneration++;
     this.favoritePanelVisible = false;
-    this.ratingPanelVisible = false;
-    this.torrentPanelVisible = false;
-    this.archivePanelVisible = false;
+    this.detailActionSheetVisible = false;
     this.detailActionLoading = false;
     this.detailActionStatus = '';
     this.selectedRating = this.nativeDetail.rating > 0 ? this.nativeDetail.rating : 0;
@@ -10219,13 +10303,13 @@ struct Index {
 
   private mergeNativePreviewItems(baseItems: NativeGalleryPreview[], nextItems: NativeGalleryPreview[]): NativeGalleryPreview[] {
     const merged: NativeGalleryPreview[] = [];
-    const seenUrls: string[] = [];
+    const seenUrls: Set<string> = new Set<string>();
     const appendItems = (items: NativeGalleryPreview[]): void => {
       for (const item of items) {
-        if (item.pageUrl.length === 0 || seenUrls.indexOf(item.pageUrl) >= 0) {
+        if (item.pageUrl.length === 0 || seenUrls.has(item.pageUrl)) {
           continue;
         }
-        seenUrls.push(item.pageUrl);
+        seenUrls.add(item.pageUrl);
         merged.push(item);
       }
     };
@@ -10235,29 +10319,34 @@ struct Index {
     return merged;
   }
 
-  private async loadNativeAllPreviewPages(): Promise<void> {
+  private requestNativeAllPreviewPages(): void {
     if (!this.ensureNativeSiteReady() || this.nativeDetail.detailUrl.length === 0) {
       return;
     }
     const serial = ++this.nativeAllPreviewLoadSerial;
-    this.nativeViewMode = 'previews';
+    const site = this.siteMode;
+    const detailUrl = this.nativeDetail.detailUrl;
     this.nativeAllPreviewItems = this.mergeNativePreviewItems([], this.nativePreviewItems);
-    this.nativeAllPreviewLoadedPages = this.nativePreviewItems.length > 0 ? 1 : 0;
+    this.nativeAllPreviewLoadedPages = this.nativePreviewItems.length > 0 && this.nativePreviewPageIndex === 0 ? 1 : 0;
     this.nativeAllPreviewPageCount = Math.max(1, this.nativePreviewPageCount, this.nativeDetail.previewPageCount);
+    this.nativeAllPreviewComplete = false;
     this.nativeAllPreviewLoading = true;
     this.nativeAllPreviewStatus = `正在加载预览 ${this.nativeAllPreviewLoadedPages}/${this.nativeAllPreviewPageCount}`;
-    this.nativeError = '';
+    setTimeout(() => {
+      if (serial === this.nativeAllPreviewLoadSerial) {
+        void this.loadNativeAllPreviewPages(serial, site, detailUrl);
+      }
+    }, 0);
+  }
 
+  private async loadNativeAllPreviewPages(serial: number, site: string, detailUrl: string): Promise<void> {
     try {
-      if (this.nativePreviewItems.length === 0 || this.nativePreviewPageIndex !== 0) {
+      if (this.nativeAllPreviewLoadedPages === 0) {
         this.nativeAllPreviewStatus = `正在加载预览 1/${this.nativeAllPreviewPageCount}`;
-        const firstPage = await NativeEhClient.fetchGalleryPreviewPage(this.siteMode, this.nativeDetail.detailUrl, 0);
+        const firstPage = await NativeEhClient.fetchGalleryPreviewPage(site, detailUrl, 0);
         if (serial !== this.nativeAllPreviewLoadSerial) {
           return;
         }
-        this.nativePreviewItems = firstPage.items;
-        this.nativePreviewPageIndex = firstPage.pageIndex;
-        this.nativePreviewPageCount = firstPage.pageCount;
         this.nativeAllPreviewItems = this.mergeNativePreviewItems(this.nativeAllPreviewItems, firstPage.items);
         this.nativeAllPreviewLoadedPages = 1;
         this.nativeAllPreviewPageCount = Math.max(this.nativeAllPreviewPageCount, firstPage.pageCount);
@@ -10271,7 +10360,7 @@ struct Index {
           return;
         }
         this.nativeAllPreviewStatus = `正在加载预览 ${pageIndex + 1}/${pageCount}`;
-        const previewPage = await NativeEhClient.fetchGalleryPreviewPage(this.siteMode, this.nativeDetail.detailUrl, pageIndex);
+        const previewPage = await NativeEhClient.fetchGalleryPreviewPage(site, detailUrl, pageIndex);
         if (serial !== this.nativeAllPreviewLoadSerial) {
           return;
         }
@@ -10282,11 +10371,11 @@ struct Index {
         this.rebuildReaderPageDataSource();
         this.prefetchGalleryPreviewImages(previewPage.items);
       }
+      this.nativeAllPreviewComplete = true;
       this.nativeAllPreviewStatus = `已加载 ${this.nativeAllPreviewItems.length} 张预览`;
     } catch (error) {
       if (serial === this.nativeAllPreviewLoadSerial) {
-        this.nativeError = '全部预览加载失败。';
-        this.nativeAllPreviewStatus = `请求失败前已加载 ${this.nativeAllPreviewItems.length} 张预览`;
+        this.nativeAllPreviewStatus = `预览加载失败，已加载 ${this.nativeAllPreviewItems.length} 张预览`;
       }
     } finally {
       if (serial === this.nativeAllPreviewLoadSerial) {
@@ -10299,13 +10388,19 @@ struct Index {
     }
   }
 
-  private async openNativeAllPreviews(): Promise<void> {
-    const currentSummary = this.createSummaryFromDetail();
-    if (currentSummary) {
-      this.pushNativeRoute(currentSummary, ROUTE_NATIVE_PREVIEWS);
+  private showNativeAllPreviewPage(): void {
+    if (!this.ensureNativeSiteReady() || this.nativeDetail.detailUrl.length === 0) {
       return;
     }
-    await this.loadNativeAllPreviewPages();
+    this.saveNativeDetailScrollOffset();
+    if (!this.nativeAllPreviewComplete && !this.nativeAllPreviewLoading) {
+      this.requestNativeAllPreviewPages();
+    }
+    if (this.nativeViewMode !== 'previews') {
+      this.runNativeRouteTransition((): void => {
+        this.nativeViewMode = 'previews';
+      });
+    }
   }
 
   private findPreviewIndex(pageUrl: string): number {
@@ -11255,9 +11350,7 @@ struct Index {
       this.favoritePanelVisible = !this.favoritePanelVisible;
       if (this.favoritePanelVisible) {
         this.favoritePanelSlotDraft = this.favoriteQuickSlot();
-        this.ratingPanelVisible = false;
-        this.torrentPanelVisible = false;
-        this.archivePanelVisible = false;
+        this.detailActionSheetVisible = false;
       }
     });
   }
@@ -11266,10 +11359,19 @@ struct Index {
     this.animateDetailPanels((): void => {
       this.favoritePanelVisible = true;
       this.favoritePanelSlotDraft = this.favoriteQuickSlot();
-      this.ratingPanelVisible = false;
-      this.torrentPanelVisible = false;
-      this.archivePanelVisible = false;
+      this.detailActionSheetVisible = false;
     });
+  }
+
+  private showDetailActionSheet(panel: DetailActionSheetPanel): void {
+    if (this.favoritePanelVisible) {
+      this.animateDetailPanels((): void => {
+        this.favoritePanelVisible = false;
+      });
+    }
+    this.detailSheetPresentation++;
+    this.detailActionSheetPanel = panel;
+    this.detailActionSheetVisible = true;
   }
 
   private async applyFavoriteSlot(slot: number, rememberDefault: boolean): Promise<void> {
@@ -11362,15 +11464,11 @@ struct Index {
     if (!this.ensureDetailAccountCredential()) {
       return;
     }
-    this.animateDetailPanels((): void => {
-      this.selectedRating = this.nativeDetail.rating > 0 ? this.nativeDetail.rating : 3;
-      this.ratingPanelVisible = !this.ratingPanelVisible;
-      if (this.ratingPanelVisible) {
-        this.favoritePanelVisible = false;
-        this.torrentPanelVisible = false;
-        this.archivePanelVisible = false;
-      }
-    });
+    this.selectedRating = this.nativeDetail.rating > 0 ? this.nativeDetail.rating : 3;
+    if (!this.detailActionLoading) {
+      this.detailActionStatus = '';
+    }
+    this.showDetailActionSheet(DetailActionSheetPanel.Rating);
   }
 
   private adjustSelectedRating(delta: number): void {
@@ -11379,9 +11477,11 @@ struct Index {
   }
 
   private async submitSelectedRating(): Promise<void> {
-    if (!this.ensureDetailAccountCredential()) {
+    if (this.detailActionLoading || !this.ensureDetailAccountCredential()) {
       return;
     }
+    const generation = this.detailPanelGeneration;
+    const presentation = this.detailSheetPresentation;
     this.detailActionLoading = true;
     this.detailActionStatus = '正在提交评分...';
     try {
@@ -11393,19 +11493,26 @@ struct Index {
         this.nativeDetail.token,
         this.selectedRating
       );
+      if (generation !== this.detailPanelGeneration) {
+        return;
+      }
       this.nativeDetail.rating = result.rating;
       this.nativeDetail.ratingCount = result.ratingCount;
       this.nativeDetailRevision++;
-      this.animateDetailPanels((): void => {
-        this.ratingPanelVisible = false;
-      });
+      if (presentation === this.detailSheetPresentation) {
+        this.detailActionSheetVisible = false;
+      }
       this.detailActionStatus = '评分已更新';
       this.toast('评分成功');
     } catch (error) {
-      this.detailActionStatus = `${error}`.replace('Error: ', '');
-      this.toast('评分失败');
+      if (generation === this.detailPanelGeneration) {
+        this.detailActionStatus = `${error}`.replace('Error: ', '');
+        this.toast('评分失败');
+      }
     } finally {
-      this.detailActionLoading = false;
+      if (generation === this.detailPanelGeneration) {
+        this.detailActionLoading = false;
+      }
     }
   }
 
@@ -11416,7 +11523,6 @@ struct Index {
     this.runGalleryCoverTransition((): void => {
       this.nativeViewMode = 'comments';
     });
-    this.scrollNativeSubPageToTop(this.nativeCommentsScroller);
     if (this.nativeDetail.hasMoreComments || this.nativeDetail.comments.length === 0) {
       await this.loadNativeAllComments();
     }
@@ -11521,38 +11627,40 @@ struct Index {
       this.toast('没有 Torrent 入口');
       return;
     }
-    this.animateDetailPanels((): void => {
-      this.torrentPanelVisible = !this.torrentPanelVisible;
-      if (this.torrentPanelVisible) {
-        this.favoritePanelVisible = false;
-        this.ratingPanelVisible = false;
-        this.archivePanelVisible = false;
-      }
-    });
-    if (this.torrentPanelVisible && this.torrentItems.length === 0 && !this.torrentLoading) {
+    this.showDetailActionSheet(DetailActionSheetPanel.Torrent);
+    if (this.torrentItems.length === 0) {
       await this.loadTorrentList();
     }
   }
 
   private async loadTorrentList(): Promise<void> {
-    if (this.nativeDetail.torrentUrl.length === 0) {
+    if (this.torrentLoading || this.nativeDetail.torrentUrl.length === 0) {
       return;
     }
+    const generation = this.detailPanelGeneration;
     this.torrentLoading = true;
     this.torrentStatus = '正在加载 Torrent 列表...';
     try {
-      this.torrentItems = await NativeEhClient.fetchTorrentList(
+      const items = await NativeEhClient.fetchTorrentList(
         this.siteMode,
         this.nativeDetail.torrentUrl,
         this.nativeDetail.gid,
         this.nativeDetail.token
       );
+      if (generation !== this.detailPanelGeneration) {
+        return;
+      }
+      this.torrentItems = items;
       this.torrentStatus = this.torrentItems.length > 0 ? `已加载 ${this.torrentItems.length} 个 Torrent` : '没有可用 Torrent';
     } catch (error) {
-      this.torrentStatus = `${error}`.replace('Error: ', '');
-      this.toast('Torrent 列表加载失败');
+      if (generation === this.detailPanelGeneration) {
+        this.torrentStatus = `${error}`.replace('Error: ', '');
+        this.toast('Torrent 列表加载失败');
+      }
     } finally {
-      this.torrentLoading = false;
+      if (generation === this.detailPanelGeneration) {
+        this.torrentLoading = false;
+      }
     }
   }
 
@@ -11589,8 +11697,14 @@ struct Index {
   }
 
   private async downloadTorrentItem(item: NativeTorrentItem): Promise<void> {
+    const generation = this.detailPanelGeneration;
+    const site = this.siteMode;
+    const galleryId = this.nativeDetail.gid;
+    const detailUrl = this.nativeDetail.detailUrl;
     if (!await this.preparePublicDownloadDirectory()) {
-      this.torrentStatus = this.downloadDirectoryStatus;
+      if (generation === this.detailPanelGeneration) {
+        this.torrentStatus = this.downloadDirectoryStatus;
+      }
       this.toast('公共下载目录不可用，请在下载设置中重试');
       return;
     }
@@ -11599,16 +11713,22 @@ struct Index {
       this.toast('下载目录不可用');
       return;
     }
-    this.torrentStatus = `正在保存 ${item.name}...`;
+    if (generation === this.detailPanelGeneration) {
+      this.torrentStatus = `正在保存 ${item.name}...`;
+    }
     try {
-      const data = await NativeEhClient.downloadBinary(this.siteMode, item.url, this.nativeDetail.detailUrl);
-      const name = safeFileName(item.name, `torrent-${this.nativeDetail.gid}`);
+      const data = await NativeEhClient.downloadBinary(site, item.url, detailUrl);
+      const name = safeFileName(item.name, `torrent-${galleryId}`);
       const path = `${dir}/${name.endsWith('.torrent') ? name : `${name}.torrent`}`;
       this.writeBinaryFile(path, data);
-      this.torrentStatus = `已保存到 ${path}`;
+      if (generation === this.detailPanelGeneration) {
+        this.torrentStatus = `已保存到 ${path}`;
+      }
       this.toast('Torrent 已保存');
     } catch (error) {
-      this.torrentStatus = `${error}`.replace('Error: ', '');
+      if (generation === this.detailPanelGeneration) {
+        this.torrentStatus = `${error}`.replace('Error: ', '');
+      }
       this.toast('Torrent 保存失败');
     }
   }
@@ -11621,37 +11741,42 @@ struct Index {
     if (!this.ensureDetailAccountCredential()) {
       return;
     }
-    this.animateDetailPanels((): void => {
-      this.archivePanelVisible = !this.archivePanelVisible;
-      if (this.archivePanelVisible) {
-        this.favoritePanelVisible = false;
-        this.ratingPanelVisible = false;
-        this.torrentPanelVisible = false;
-      }
-    });
-    if (this.archivePanelVisible && this.archiveList.items.length === 0 && !this.archiveLoading) {
+    this.showDetailActionSheet(DetailActionSheetPanel.Archive);
+    if (this.archiveList.items.length === 0) {
       await this.loadArchiveList();
     }
   }
 
   private async loadArchiveList(): Promise<void> {
+    if (this.archiveLoading) {
+      return;
+    }
+    const generation = this.detailPanelGeneration;
     this.archiveLoading = true;
     this.archiveStatus = '正在加载 Archive / H@H 选项...';
     try {
-      this.archiveList = await NativeEhClient.fetchArchiveList(
+      const list = await NativeEhClient.fetchArchiveList(
         this.siteMode,
         this.nativeDetail.archiveUrl,
         this.nativeDetail.gid,
         this.nativeDetail.token
       );
+      if (generation !== this.detailPanelGeneration) {
+        return;
+      }
+      this.archiveList = list;
       this.archiveStatus = this.archiveList.items.length > 0 ?
         `已加载 ${this.archiveList.items.length} 个 H@H 选项` :
         '没有解析到 H@H 选项，可使用网页 Archive fallback';
     } catch (error) {
-      this.archiveStatus = `${error}`.replace('Error: ', '');
-      this.toast('Archive 选项加载失败');
+      if (generation === this.detailPanelGeneration) {
+        this.archiveStatus = `${error}`.replace('Error: ', '');
+        this.toast('Archive 选项加载失败');
+      }
     } finally {
-      this.archiveLoading = false;
+      if (generation === this.detailPanelGeneration) {
+        this.archiveLoading = false;
+      }
     }
   }
 
@@ -11659,6 +11784,7 @@ struct Index {
     if (!this.ensureDetailAccountCredential()) {
       return;
     }
+    const generation = this.detailPanelGeneration;
     this.archiveStatus = `正在提交 ${item.name}...`;
     try {
       await NativeEhClient.submitArchiveDownload(
@@ -11668,10 +11794,14 @@ struct Index {
         this.archiveList.formParamOr,
         item.res
       );
-      this.archiveStatus = 'Archive 请求已提交；如果配置了 H@H 客户端，站点会开始处理下载。';
+      if (generation === this.detailPanelGeneration) {
+        this.archiveStatus = 'Archive 请求已提交；如果配置了 H@H 客户端，站点会开始处理下载。';
+      }
       this.toast('Archive 请求已提交');
     } catch (error) {
-      this.archiveStatus = `${error}`.replace('Error: ', '');
+      if (generation === this.detailPanelGeneration) {
+        this.archiveStatus = `${error}`.replace('Error: ', '');
+      }
       this.toast('Archive 请求失败，可使用网页 fallback');
     }
   }
@@ -11680,6 +11810,7 @@ struct Index {
     if (this.nativeDetail.archiveUrl.length === 0) {
       return;
     }
+    this.detailActionSheetVisible = false;
     this.openFullScreenWeb(this.nativeDetail.archiveUrl, 'Archive 下载', '');
   }
 
@@ -11741,16 +11872,26 @@ struct Index {
   }
 
   private goBackToNativeDetail(): void {
+    const returningFromPreviews = this.nativeViewMode === 'previews';
+    if (returningFromPreviews && this.nativeAllPreviewLoading) {
+      this.nativeAllPreviewLoadSerial++;
+      this.nativeAllPreviewLoading = false;
+    }
     this.stopReaderRuntimeState();
     this.clearReaderTransitionSnapshot();
     this.readerReturnViewMode = 'detail';
     this.pendingReaderReturnViewMode = '';
     this.routeNativeMode = ROUTE_NATIVE_DETAIL;
     this.routeReaderPageUrl = '';
-    this.runGalleryCoverTransition((): void => {
+    const showDetail = (): void => {
       this.nativeViewMode = 'detail';
       this.restoreNativeDetailScrollOffset();
-    });
+    };
+    if (returningFromPreviews) {
+      this.runNativeRouteTransition(showDetail);
+    } else {
+      this.runGalleryCoverTransition(showDetail);
+    }
   }
 
   private prepareTagSearchReturnDetail(): void {
@@ -12033,7 +12174,7 @@ struct Index {
         void this.loadLocalSideData();
       } else if (this.libraryPanel === LIBRARY_DOWNLOADS) {
         if (!this.downloadWorkerRunning) {
-          void this.syncDownloadStateFromDatabase(false);
+          void this.syncDownloadStateFromDatabase();
         }
       }
       return;
@@ -12157,7 +12298,7 @@ struct Index {
   private openMyPage(page: string, title: string): void {
     this.pushMyPageRoute(page, title);
     if (!this.downloadWorkerRunning) {
-      void this.syncDownloadStateFromDatabase(false);
+      void this.syncDownloadStateFromDatabase();
     }
   }
 
@@ -12254,7 +12395,7 @@ struct Index {
   }
 
   private sharedDownloadItemByKey(key: string): DownloadQueueItem | undefined {
-    for (const item of sharedDownloadItemsSnapshot) {
+    for (const item of downloadRuntime.itemsSnapshot) {
       if (this.downloadKey(item.gid, item.site) === key) {
         return item;
       }
@@ -12269,38 +12410,38 @@ struct Index {
 
   private isDownloadKeyCancelled(key: string): boolean {
     return this.downloadCancelKeys.has(key) ||
-      sharedDownloadCancelKeys.has(key) ||
+      downloadRuntime.cancelKeys.has(key) ||
       this.isRuntimeStringArrayMarked(DOWNLOAD_RUNTIME_CANCEL_KEYS_KEY, key);
   }
 
   private isDownloadKeyRemoved(key: string): boolean {
     return this.downloadRemovedKeys.has(key) ||
-      sharedDownloadRemovedKeys.has(key) ||
+      downloadRuntime.removedKeys.has(key) ||
       this.isRuntimeStringArrayMarked(DOWNLOAD_RUNTIME_REMOVED_KEYS_KEY, key);
   }
 
   private markDownloadKeyRemoved(key: string): void {
     this.downloadRemovedKeys.add(key);
-    sharedDownloadRemovedKeys.add(key);
+    downloadRuntime.removedKeys.add(key);
     this.updateRuntimeStringArray(DOWNLOAD_RUNTIME_REMOVED_KEYS_KEY, key, true, true);
     this.downloadCancelKeys.add(key);
-    sharedDownloadCancelKeys.add(key);
+    downloadRuntime.cancelKeys.add(key);
     this.updateRuntimeStringArray(DOWNLOAD_RUNTIME_CANCEL_KEYS_KEY, key, true);
     this.downloadStartRequestedKeys.delete(key);
-    sharedDownloadStartRequestedKeys.delete(key);
+    downloadRuntime.startRequestedKeys.delete(key);
     this.downloadWaitKeys = this.downloadWaitKeys.filter((entry: string) => entry !== key);
     this.removeSharedDownloadWaitKey(key);
     if (this.downloadActiveKey === key) {
       this.downloadActiveKey = '';
     }
-    if (sharedDownloadActiveKey === key) {
-      sharedDownloadActiveKey = '';
+    if (downloadRuntime.activeKey === key) {
+      downloadRuntime.activeKey = '';
     }
   }
 
   private clearDownloadKeyRemoved(key: string): void {
     this.downloadRemovedKeys.delete(key);
-    sharedDownloadRemovedKeys.delete(key);
+    downloadRuntime.removedKeys.delete(key);
     this.updateRuntimeStringArray(DOWNLOAD_RUNTIME_REMOVED_KEYS_KEY, key, false, true);
   }
 
@@ -12312,7 +12453,7 @@ struct Index {
     if (key.length <= 0 || this.isDownloadKeyCancelled(key) || this.isDownloadKeyRemoved(key)) {
       return false;
     }
-    return sharedDownloadWorkerRunning && sharedDownloadActiveKey === key;
+    return downloadRuntime.workerRunning && downloadRuntime.activeKey === key;
   }
 
   private latestDownloadItem(item: DownloadQueueItem): DownloadQueueItem {
@@ -12321,7 +12462,7 @@ struct Index {
   }
 
   private activeDownloadRuntimeKey(): string {
-    return sharedDownloadWorkerRunning ? sharedDownloadActiveKey : '';
+    return downloadRuntime.workerRunning ? downloadRuntime.activeKey : '';
   }
 
   private shouldUseSharedDownloadItem(sharedItem: DownloadQueueItem, localItem: DownloadQueueItem | undefined): boolean {
@@ -12347,9 +12488,11 @@ struct Index {
     // Runtime snapshots are authoritative across every routed Index instance.
     // A second-resolution timestamp or a larger stale count cannot override a
     // newer pause/start command from another page.
-    this.downloadRuntimeRevision;
-    this.downloadRuntimeItemsJson;
-    const snapshot = sharedDownloadItemsInitialized ? sharedDownloadItemsSnapshot : this.downloadItems;
+    if (!this.downloadPageDetached) {
+      this.downloadRuntimeRevision;
+      this.downloadRuntimeItemsJson;
+    }
+    const snapshot = downloadRuntime.itemsInitialized ? downloadRuntime.itemsSnapshot : this.downloadItems;
     const items: DownloadQueueItem[] = [];
     for (const item of snapshot) {
       if (!this.isDownloadKeyRemoved(this.downloadKey(item.gid, item.site))) {
@@ -12388,28 +12531,33 @@ struct Index {
     return item;
   }
 
-  private publishSharedDownloadItems(): void {
+  private publishSharedDownloadItems(items: DownloadQueueItem[] = this.downloadItems): void {
     const snapshot: DownloadQueueItem[] = [];
-    for (const item of this.downloadItems) {
+    for (const item of items) {
       snapshot.push(this.cloneDownloadItem(item));
     }
-    sharedDownloadItemsSnapshot = snapshot;
-    sharedDownloadItemsInitialized = true;
+    downloadRuntime.itemsSnapshot = snapshot;
+    downloadRuntime.itemsInitialized = true;
     this.publishDownloadRuntimeStorage(snapshot);
-    this.bumpDownloadQueueRevision();
+    if (!this.downloadPageDetached) {
+      if (items !== this.downloadItems) {
+        this.downloadItems = items;
+      }
+      this.bumpDownloadQueueRevision();
+    }
   }
 
   private enqueueSharedDownloadWaitKey(key: string, front: boolean = false): void {
-    sharedDownloadWaitKeys = sharedDownloadWaitKeys.filter((entry: string) => entry !== key);
+    downloadRuntime.waitKeys = downloadRuntime.waitKeys.filter((entry: string) => entry !== key);
     if (front) {
-      sharedDownloadWaitKeys = [key, ...sharedDownloadWaitKeys];
+      downloadRuntime.waitKeys = [key, ...downloadRuntime.waitKeys];
     } else {
-      sharedDownloadWaitKeys = [...sharedDownloadWaitKeys, key];
+      downloadRuntime.waitKeys = [...downloadRuntime.waitKeys, key];
     }
   }
 
   private removeSharedDownloadWaitKey(key: string): void {
-    sharedDownloadWaitKeys = sharedDownloadWaitKeys.filter((entry: string) => entry !== key);
+    downloadRuntime.waitKeys = downloadRuntime.waitKeys.filter((entry: string) => entry !== key);
   }
 
   private isRecordQueued(record: LocalGalleryRecord): boolean {
@@ -12433,17 +12581,17 @@ struct Index {
 
   private promptDownloadImageQuality(record: LocalGalleryRecord, onSelected: (quality: string) => void): void {
     const key = this.downloadKey(record.gid, record.site);
-    if (sharedDownloadQualityPromptKeys.has(key)) {
+    if (downloadRuntime.qualityPromptKeys.has(key)) {
       return;
     }
-    sharedDownloadQualityPromptKeys.add(key);
+    downloadRuntime.qualityPromptKeys.add(key);
     let settled = false;
     const finish = (): boolean => {
       if (settled) {
         return false;
       }
       settled = true;
-      sharedDownloadQualityPromptKeys.delete(key);
+      downloadRuntime.qualityPromptKeys.delete(key);
       return true;
     };
     const selectQuality = (quality: string): void => {
@@ -12518,7 +12666,7 @@ struct Index {
     }
     this.clearDownloadKeyRemoved(key);
     this.downloadCancelKeys.delete(key);
-    sharedDownloadCancelKeys.delete(key);
+    downloadRuntime.cancelKeys.delete(key);
     this.updateRuntimeStringArray(DOWNLOAD_RUNTIME_CANCEL_KEYS_KEY, key, false);
     const nextItem = this.toDownloadItem(
       record,
@@ -12629,7 +12777,7 @@ struct Index {
     this.markDownloadKeyRemoved(key);
     this.downloadItems = this.downloadItemsSource().filter((entry: DownloadQueueItem) =>
       !(entry.gid === current.gid && entry.site === current.site));
-    sharedDownloadItemsSnapshot = sharedDownloadItemsSnapshot.filter((entry: DownloadQueueItem) =>
+    downloadRuntime.itemsSnapshot = downloadRuntime.itemsSnapshot.filter((entry: DownloadQueueItem) =>
       this.downloadKey(entry.gid, entry.site) !== key);
     const runtimeSnapshot = this.runtimeDownloadItemsSnapshot().filter((entry: DownloadQueueItem) =>
       this.downloadKey(entry.gid, entry.site) !== key);
@@ -12637,7 +12785,7 @@ struct Index {
     this.downloadWaitKeys = this.downloadWaitKeys.filter((entry: string) => entry !== key);
     this.downloadStartRequestedKeys.delete(key);
     this.removeSharedDownloadWaitKey(key);
-    sharedDownloadStartRequestedKeys.delete(key);
+    downloadRuntime.startRequestedKeys.delete(key);
     this.saveDownloadItems();
     this.scheduleDownloadItemDelete(current);
     this.removeDownloadedFilesForItem(current);
@@ -12670,13 +12818,13 @@ struct Index {
     if (!replaced) {
       nextItems.unshift(nextItem);
     }
-    this.downloadItems = nextItems;
+    // A routed page may have been destroyed while its HTTP request was in flight.
+    // Publish the worker's new snapshot directly, without round-tripping through @State.
     if (persist) {
-      this.saveDownloadItems();
+      this.saveDownloadItems(nextItems);
     } else {
-      this.publishSharedDownloadItems();
+      this.publishSharedDownloadItems(nextItems);
     }
-    this.reconcileDownloadViewMode();
   }
 
   private updateDownloadProgress(
@@ -12720,7 +12868,7 @@ struct Index {
     ), persist);
     const key = this.downloadKey(item.gid, item.site);
     const activeKey = this.activeDownloadRuntimeKey();
-    if (key === activeKey && lastAction.length > 0) {
+    if (!this.downloadPageDetached && key === activeKey && lastAction.length > 0) {
       this.downloadManagerStatus = lastAction;
     }
     this.refreshDownloadRuntimeState(status !== DOWNLOAD_STATUS_DOWNLOADING);
@@ -12790,8 +12938,8 @@ struct Index {
     }
     this.downloadActiveRequests.delete(key);
     for (const request of requests) {
-      const cancelSignal = sharedDownloadRequestCancelSignals.get(request);
-      sharedDownloadRequestCancelSignals.delete(request);
+      const cancelSignal = downloadRuntime.requestCancelSignals.get(request);
+      downloadRuntime.requestCancelSignals.delete(request);
       if (cancelSignal) {
         cancelSignal();
       }
@@ -12861,9 +13009,9 @@ struct Index {
 
   private isDownloadItemQueued(item: DownloadQueueItem): boolean {
     const key = this.downloadKey(item.gid, item.site);
-    return item.status === DOWNLOAD_STATUS_QUEUED && sharedDownloadWorkerRunning &&
+    return item.status === DOWNLOAD_STATUS_QUEUED && downloadRuntime.workerRunning &&
       !this.isDownloadKeyCancelled(key) && !this.isDownloadKeyRemoved(key) &&
-      (sharedDownloadWaitKeys.indexOf(key) >= 0 || sharedDownloadStartRequestedKeys.has(key));
+      (downloadRuntime.waitKeys.indexOf(key) >= 0 || downloadRuntime.startRequestedKeys.has(key));
   }
 
   private activeDownloadItem(): DownloadQueueItem | undefined {
@@ -12875,7 +13023,7 @@ struct Index {
   }
 
   private downloadRuntimeActive(): boolean {
-    return sharedDownloadWorkerRunning && this.downloadNotificationItems().length > 0;
+    return downloadRuntime.workerRunning && this.downloadNotificationItems().length > 0;
   }
 
   private shortDownloadNotificationText(text: string, limit: number): string {
@@ -12962,7 +13110,7 @@ struct Index {
   }
 
   private downloadNotificationIdForKey(key: string): number {
-    const cached = sharedDownloadNotificationIds.get(key);
+    const cached = downloadRuntime.notificationIds.get(key);
     if (cached !== undefined) {
       return cached;
     }
@@ -12971,18 +13119,18 @@ struct Index {
       hash = (hash * 31 + key.charCodeAt(index)) & 0x7fffffff;
     }
     const id = DOWNLOAD_NOTIFICATION_BASE_ID + (hash % 1000000);
-    sharedDownloadNotificationIds.set(key, id);
+    downloadRuntime.notificationIds.set(key, id);
     return id;
   }
 
   private downloadNotificationLabelForKey(key: string): string {
-    const cached = sharedDownloadNotificationLabels.get(key);
+    const cached = downloadRuntime.notificationLabels.get(key);
     if (cached !== undefined) {
       return cached;
     }
     const safeKey = key.replace(/[^0-9A-Za-z_]/g, '_');
     const label = `${DOWNLOAD_NOTIFICATION_LABEL_PREFIX}${safeKey}`;
-    sharedDownloadNotificationLabels.set(key, label);
+    downloadRuntime.notificationLabels.set(key, label);
     return label;
   }
 
@@ -13037,17 +13185,17 @@ struct Index {
     const key = this.downloadKey(item.gid, item.site);
     const runGeneration = this.currentDownloadRunGeneration(key);
     let current = this.currentDownloadNotificationItem(key, runGeneration);
-    if (!current || !sharedDownloadBackgroundRunning || sharedDownloadBackgroundNotificationId < 0) {
+    if (!current || !downloadRuntime.backgroundRunning || downloadRuntime.backgroundNotificationId < 0) {
       return;
     }
-    const id = sharedDownloadBackgroundNotificationId;
+    const id = downloadRuntime.backgroundNotificationId;
     const label = '';
-    sharedDownloadNotificationIds.set(key, id);
-    sharedDownloadNotificationLabels.set(key, label);
+    downloadRuntime.notificationIds.set(key, id);
+    downloadRuntime.notificationLabels.set(key, label);
     let stateKey = this.downloadNotificationStateKey(current);
     const now = Date.now();
-    const lastAt = sharedDownloadNotificationLastAt.get(key) || 0;
-    if (!force && stateKey === sharedDownloadNotificationStates.get(key)) {
+    const lastAt = downloadRuntime.notificationLastAt.get(key) || 0;
+    if (!force && stateKey === downloadRuntime.notificationStates.get(key)) {
       return;
     }
     if (!force && now - lastAt < DOWNLOAD_NOTIFICATION_INTERVAL_MS) {
@@ -13111,8 +13259,8 @@ struct Index {
     try {
       await notificationManager.publish(request);
       // A previous cleanup may have removed the handles while publish was awaiting the service.
-      sharedDownloadNotificationIds.set(key, id);
-      sharedDownloadNotificationLabels.set(key, label);
+      downloadRuntime.notificationIds.set(key, id);
+      downloadRuntime.notificationLabels.set(key, label);
       if (!this.currentDownloadNotificationItem(key, runGeneration)) {
         if (!this.downloadRuntimeActive()) {
           await this.stopDownloadBackgroundTask();
@@ -13120,18 +13268,18 @@ struct Index {
         await this.cancelDownloadNotificationByKey(key);
         return;
       }
-      sharedDownloadNotificationStates.set(key, stateKey);
-      sharedDownloadNotificationLastAt.set(key, now);
+      downloadRuntime.notificationStates.set(key, stateKey);
+      downloadRuntime.notificationLastAt.set(key, now);
     } catch (error) {
       hilog.warn(DIAG_DOMAIN, DIAG_TAG, 'Download notification publish failed: %{public}s', JSON.stringify(error));
     }
   }
 
   private async cancelDownloadNotificationByKey(key: string): Promise<void> {
-    const id = sharedDownloadNotificationIds.get(key);
-    const label = sharedDownloadNotificationLabels.get(key);
+    const id = downloadRuntime.notificationIds.get(key);
+    const label = downloadRuntime.notificationLabels.get(key);
     if (id !== undefined && label !== undefined) {
-      if (sharedDownloadBackgroundRunning && id === sharedDownloadBackgroundNotificationId) {
+      if (downloadRuntime.backgroundRunning && id === downloadRuntime.backgroundNotificationId) {
         // The shared system notification follows the current gallery until its background task stops.
         if (!this.downloadRuntimeActive()) {
           this.scheduleDownloadRuntimeCleanupRetry();
@@ -13154,7 +13302,7 @@ struct Index {
             absent = existing === undefined;
             if (existing && label.length === 0 && existing.label) {
               // Background-task notifications have a service-generated label, unlike progress-update requests.
-              sharedDownloadNotificationLabels.set(key, existing.label);
+              downloadRuntime.notificationLabels.set(key, existing.label);
               await notificationManager.cancel(id, existing.label);
               cancelled = true;
             }
@@ -13168,14 +13316,14 @@ struct Index {
         }
       }
     }
-    sharedDownloadNotificationStates.delete(key);
-    sharedDownloadNotificationLastAt.delete(key);
-    sharedDownloadNotificationIds.delete(key);
-    sharedDownloadNotificationLabels.delete(key);
+    downloadRuntime.notificationStates.delete(key);
+    downloadRuntime.notificationLastAt.delete(key);
+    downloadRuntime.notificationIds.delete(key);
+    downloadRuntime.notificationLabels.delete(key);
   }
 
   private async cancelStaleDownloadNotifications(): Promise<void> {
-    const knownKeys = Array.from(sharedDownloadNotificationIds.keys());
+    const knownKeys = Array.from(downloadRuntime.notificationIds.keys());
     for (const key of knownKeys) {
       if (!this.currentDownloadNotificationItem(key)) {
         await this.cancelDownloadNotificationByKey(key);
@@ -13196,7 +13344,7 @@ struct Index {
   }
 
   private async cancelAllDownloadNotifications(): Promise<void> {
-    const knownKeys = Array.from(sharedDownloadNotificationIds.keys());
+    const knownKeys = Array.from(downloadRuntime.notificationIds.keys());
     for (const key of knownKeys) {
       if (!this.currentDownloadNotificationItem(key)) {
         await this.cancelDownloadNotificationByKey(key);
@@ -13205,7 +13353,7 @@ struct Index {
   }
 
   private async recoverStaleDownloadNotifications(): Promise<void> {
-    if (sharedDownloadNotificationRecoveryChecked) {
+    if (downloadRuntime.notificationRecoveryChecked) {
       return;
     }
     try {
@@ -13221,17 +13369,17 @@ struct Index {
         if (notification.id === undefined || (!legacyDownload && !downloadLiveView)) {
           continue;
         }
-        if (downloadLiveView && sharedDownloadBackgroundRunning &&
-          notification.id === sharedDownloadBackgroundNotificationId) {
+        if (downloadLiveView && downloadRuntime.backgroundRunning &&
+          notification.id === downloadRuntime.backgroundNotificationId) {
           continue;
         }
         // Downloads now update the service-provided live notification; old app-created IDs are obsolete.
         const key = `orphan:${notification.id}:${label}`;
-        sharedDownloadNotificationIds.set(key, notification.id);
-        sharedDownloadNotificationLabels.set(key, label);
+        downloadRuntime.notificationIds.set(key, notification.id);
+        downloadRuntime.notificationLabels.set(key, label);
         await this.cancelDownloadNotificationByKey(key);
       }
-      sharedDownloadNotificationRecoveryChecked = true;
+      downloadRuntime.notificationRecoveryChecked = true;
     } catch (error) {
       hilog.warn(DIAG_DOMAIN, DIAG_TAG, 'Download notification recovery failed: %{public}s', JSON.stringify(error));
       this.scheduleDownloadRuntimeCleanupRetry();
@@ -13239,36 +13387,36 @@ struct Index {
   }
 
   private async startDownloadBackgroundTask(): Promise<void> {
-    if (!this.downloadRuntimeActive() || sharedDownloadBackgroundStarting) {
+    if (!this.downloadRuntimeActive() || downloadRuntime.backgroundStarting) {
       return;
     }
-    sharedDownloadBackgroundStarting = true;
+    downloadRuntime.backgroundStarting = true;
     try {
       this.subscribeDownloadBackgroundCancellation();
-      const recoveredId = Array.from(sharedDownloadBackgroundTaskHandles.keys())[0];
-      const context = this.uiAbilityContext() || sharedDownloadBackgroundContext ||
-        sharedDownloadBackgroundTaskHandles.get(recoveredId);
+      const recoveredId = Array.from(downloadRuntime.backgroundTaskHandles.keys())[0];
+      const context = this.downloadWorkerContext || this.uiAbilityContext() || downloadRuntime.backgroundContext ||
+        downloadRuntime.backgroundTaskHandles.get(recoveredId);
       if (!context) {
-        if (sharedDownloadBackgroundRetiredIds.size > 0) {
+        if (downloadRuntime.backgroundRetiredIds.size > 0) {
           this.scheduleDownloadRuntimeCleanupRetry();
         }
         return;
       }
       // Recover service-owned tasks before creating another task after a process restart.
-      if (!sharedDownloadBackgroundRecoveryChecked) {
+      if (!downloadRuntime.backgroundRecoveryChecked) {
         await this.recoverDownloadBackgroundTasks(context);
-        if (!sharedDownloadBackgroundRecoveryChecked) {
+        if (!downloadRuntime.backgroundRecoveryChecked) {
           return;
         }
       }
-      if (sharedDownloadBackgroundRetiredIds.size > 0) {
+      if (downloadRuntime.backgroundRetiredIds.size > 0) {
         await this.stopDownloadBackgroundTask(true);
-        if (sharedDownloadBackgroundRetiredIds.size > 0) {
+        if (downloadRuntime.backgroundRetiredIds.size > 0) {
           this.scheduleDownloadRuntimeCleanupRetry();
           return;
         }
       }
-      if (!this.downloadRuntimeActive() || sharedDownloadBackgroundRunning) {
+      if (!this.downloadRuntimeActive() || downloadRuntime.backgroundRunning) {
         return;
       }
       const agent = await this.createDownloadWantAgent();
@@ -13280,41 +13428,43 @@ struct Index {
       request.backgroundTaskSubmodes = [backgroundTaskManager.BackgroundTaskSubmode.SUBMODE_LIVE_VIEW_NOTIFICATION];
       request.combinedTaskNotification = false;
       request.wantAgent = agent;
-      sharedDownloadBackgroundPendingCancelIds.clear();
+      downloadRuntime.backgroundPendingCancelIds.clear();
       const notification: backgroundTaskManager.ContinuousTaskNotification =
         await backgroundTaskManager.startBackgroundRunning(context, request);
-      sharedDownloadBackgroundTaskId = notification.continuousTaskId === undefined ? -1 : notification.continuousTaskId;
-      sharedDownloadBackgroundNotificationId = notification.notificationId;
-      sharedDownloadBackgroundContext = context;
-      sharedDownloadNotificationIds.set(`background:${sharedDownloadBackgroundTaskId}`, notification.notificationId);
-      sharedDownloadNotificationLabels.set(`background:${sharedDownloadBackgroundTaskId}`, '');
-      if (sharedDownloadBackgroundPendingCancelIds.has(sharedDownloadBackgroundTaskId)) {
-        sharedDownloadBackgroundPendingCancelIds.delete(sharedDownloadBackgroundTaskId);
+      downloadRuntime.backgroundTaskId = notification.continuousTaskId === undefined ? -1 : notification.continuousTaskId;
+      downloadRuntime.backgroundNotificationId = notification.notificationId;
+      downloadRuntime.backgroundContext = context;
+      downloadRuntime.notificationIds.set(`background:${downloadRuntime.backgroundTaskId}`, notification.notificationId);
+      downloadRuntime.notificationLabels.set(`background:${downloadRuntime.backgroundTaskId}`, '');
+      if (downloadRuntime.backgroundPendingCancelIds.has(downloadRuntime.backgroundTaskId)) {
+        downloadRuntime.backgroundPendingCancelIds.delete(downloadRuntime.backgroundTaskId);
         this.refreshDownloadBackgroundHandle();
         this.pauseAllDownloads();
-        this.downloadManagerStatus = '后台任务已停止，点继续恢复下载';
+        if (!this.downloadPageDetached) {
+          this.downloadManagerStatus = '后台任务已停止，点继续恢复下载';
+        }
         this.queueDownloadRuntimeStateSync(true);
         return;
       }
-      sharedDownloadBackgroundRunning = true;
-      if (sharedDownloadBackgroundTaskId >= 0) {
-        sharedDownloadBackgroundTaskHandles.set(sharedDownloadBackgroundTaskId, context);
-        sharedDownloadBackgroundNotificationIds.set(sharedDownloadBackgroundTaskId, notification.notificationId);
-        sharedDownloadBackgroundRetiredIds.delete(sharedDownloadBackgroundTaskId);
+      downloadRuntime.backgroundRunning = true;
+      if (downloadRuntime.backgroundTaskId >= 0) {
+        downloadRuntime.backgroundTaskHandles.set(downloadRuntime.backgroundTaskId, context);
+        downloadRuntime.backgroundNotificationIds.set(downloadRuntime.backgroundTaskId, notification.notificationId);
+        downloadRuntime.backgroundRetiredIds.delete(downloadRuntime.backgroundTaskId);
       }
-      hilog.info(DIAG_DOMAIN, DIAG_TAG, 'Download background task started: %{public}d', sharedDownloadBackgroundTaskId);
+      hilog.info(DIAG_DOMAIN, DIAG_TAG, 'Download background task started: %{public}d', downloadRuntime.backgroundTaskId);
       if (!this.downloadRuntimeActive()) {
         await this.stopDownloadBackgroundTask();
       }
     } catch (error) {
       hilog.warn(DIAG_DOMAIN, DIAG_TAG, 'Download background task start failed: %{public}s', JSON.stringify(error));
     } finally {
-      sharedDownloadBackgroundStarting = false;
+      downloadRuntime.backgroundStarting = false;
     }
   }
 
   private async recoverDownloadBackgroundTasks(context: common.UIAbilityContext): Promise<void> {
-    if (sharedDownloadBackgroundRecoveryChecked) {
+    if (downloadRuntime.backgroundRecoveryChecked) {
       return;
     }
     try {
@@ -13323,14 +13473,14 @@ struct Index {
         if (task.abilityName === APP_ABILITY_NAME && !task.isFromWebView &&
           task.backgroundModes.indexOf(DOWNLOAD_BACKGROUND_MODE) >= 0 &&
           task.wantAgentBundleName === APP_BUNDLE_NAME && task.wantAgentAbilityName === APP_ABILITY_NAME) {
-          sharedDownloadBackgroundTaskHandles.set(task.continuousTaskId, context);
-          sharedDownloadBackgroundNotificationIds.set(task.continuousTaskId, task.notificationId);
-          sharedDownloadBackgroundRetiredIds.add(task.continuousTaskId);
-          sharedDownloadNotificationIds.set(`background:${task.continuousTaskId}`, task.notificationId);
-          sharedDownloadNotificationLabels.set(`background:${task.continuousTaskId}`, '');
+          downloadRuntime.backgroundTaskHandles.set(task.continuousTaskId, context);
+          downloadRuntime.backgroundNotificationIds.set(task.continuousTaskId, task.notificationId);
+          downloadRuntime.backgroundRetiredIds.add(task.continuousTaskId);
+          downloadRuntime.notificationIds.set(`background:${task.continuousTaskId}`, task.notificationId);
+          downloadRuntime.notificationLabels.set(`background:${task.continuousTaskId}`, '');
         }
       }
-      sharedDownloadBackgroundRecoveryChecked = true;
+      downloadRuntime.backgroundRecoveryChecked = true;
     } catch (error) {
       hilog.warn(DIAG_DOMAIN, DIAG_TAG, 'Download background recovery failed: %{public}s', JSON.stringify(error));
       this.scheduleDownloadRuntimeCleanupRetry();
@@ -13341,32 +13491,32 @@ struct Index {
     if (!force && this.downloadRuntimeActive()) {
       return;
     }
-    const firstTaskId = Array.from(sharedDownloadBackgroundTaskHandles.keys())[0];
-    const context = sharedDownloadBackgroundContext || sharedDownloadBackgroundTaskHandles.get(firstTaskId) ||
+    const firstTaskId = Array.from(downloadRuntime.backgroundTaskHandles.keys())[0];
+    const context = downloadRuntime.backgroundContext || downloadRuntime.backgroundTaskHandles.get(firstTaskId) ||
       this.uiAbilityContext();
     if (!context) {
-      if (sharedDownloadBackgroundRunning || sharedDownloadBackgroundTaskHandles.size > 0 ||
-        !sharedDownloadBackgroundRecoveryChecked) {
+      if (downloadRuntime.backgroundRunning || downloadRuntime.backgroundTaskHandles.size > 0 ||
+        !downloadRuntime.backgroundRecoveryChecked) {
         this.scheduleDownloadRuntimeCleanupRetry();
       }
       return;
     }
     await this.recoverDownloadBackgroundTasks(context);
-    if (!sharedDownloadBackgroundRecoveryChecked || (!force && this.downloadRuntimeActive())) {
+    if (!downloadRuntime.backgroundRecoveryChecked || (!force && this.downloadRuntimeActive())) {
       return;
     }
-    const taskIds = Array.from(sharedDownloadBackgroundTaskHandles.keys());
+    const taskIds = Array.from(downloadRuntime.backgroundTaskHandles.keys());
     for (const taskId of taskIds) {
-      if (force && !sharedDownloadBackgroundRetiredIds.has(taskId)) {
+      if (force && !downloadRuntime.backgroundRetiredIds.has(taskId)) {
         continue;
       }
-      const ownerContext = sharedDownloadBackgroundTaskHandles.get(taskId);
+      const ownerContext = downloadRuntime.backgroundTaskHandles.get(taskId);
       if (!ownerContext || (!force && this.downloadRuntimeActive())) {
         continue;
       }
       let stopped = false;
-      sharedDownloadBackgroundRetiredIds.add(taskId);
-      sharedDownloadBackgroundStoppingIds.add(taskId);
+      downloadRuntime.backgroundRetiredIds.add(taskId);
+      downloadRuntime.backgroundStoppingIds.add(taskId);
       try {
         await backgroundTaskManager.stopBackgroundRunning(ownerContext, taskId);
         stopped = true;
@@ -13383,19 +13533,19 @@ struct Index {
           this.scheduleDownloadRuntimeCleanupRetry();
         }
       } finally {
-        sharedDownloadBackgroundStoppingIds.delete(taskId);
+        downloadRuntime.backgroundStoppingIds.delete(taskId);
       }
       if (stopped) {
-        sharedDownloadBackgroundTaskHandles.delete(taskId);
-        sharedDownloadBackgroundNotificationIds.delete(taskId);
-        sharedDownloadBackgroundRetiredIds.delete(taskId);
+        downloadRuntime.backgroundTaskHandles.delete(taskId);
+        downloadRuntime.backgroundNotificationIds.delete(taskId);
+        downloadRuntime.backgroundRetiredIds.delete(taskId);
       }
     }
-    if (sharedDownloadBackgroundRunning && sharedDownloadBackgroundTaskId < 0) {
+    if (downloadRuntime.backgroundRunning && downloadRuntime.backgroundTaskId < 0) {
       // A successful start without an ID can only be stopped through its original UIAbility.
       try {
         await backgroundTaskManager.stopBackgroundRunning(context);
-        sharedDownloadBackgroundRunning = false;
+        downloadRuntime.backgroundRunning = false;
       } catch (error) {
         this.scheduleDownloadRuntimeCleanupRetry();
         return;
@@ -13405,63 +13555,65 @@ struct Index {
   }
 
   private refreshDownloadBackgroundHandle(): void {
-    const activeIds = Array.from(sharedDownloadBackgroundTaskHandles.keys())
-      .filter((taskId: number): boolean => !sharedDownloadBackgroundRetiredIds.has(taskId));
+    const activeIds = Array.from(downloadRuntime.backgroundTaskHandles.keys())
+      .filter((taskId: number): boolean => !downloadRuntime.backgroundRetiredIds.has(taskId));
     if (activeIds.length === 0) {
-      sharedDownloadBackgroundRunning = false;
-      sharedDownloadBackgroundTaskId = -1;
-      sharedDownloadBackgroundNotificationId = -1;
-      sharedDownloadBackgroundContext = undefined;
+      downloadRuntime.backgroundRunning = false;
+      downloadRuntime.backgroundTaskId = -1;
+      downloadRuntime.backgroundNotificationId = -1;
+      downloadRuntime.backgroundContext = undefined;
     } else {
       const taskId = activeIds[0];
-      sharedDownloadBackgroundRunning = true;
-      sharedDownloadBackgroundTaskId = taskId;
-      const notificationId = sharedDownloadBackgroundNotificationIds.get(taskId);
-      sharedDownloadBackgroundNotificationId = notificationId === undefined ? -1 : notificationId;
-      sharedDownloadBackgroundContext = sharedDownloadBackgroundTaskHandles.get(taskId);
+      downloadRuntime.backgroundRunning = true;
+      downloadRuntime.backgroundTaskId = taskId;
+      const notificationId = downloadRuntime.backgroundNotificationIds.get(taskId);
+      downloadRuntime.backgroundNotificationId = notificationId === undefined ? -1 : notificationId;
+      downloadRuntime.backgroundContext = downloadRuntime.backgroundTaskHandles.get(taskId);
     }
   }
 
   private subscribeDownloadBackgroundCancellation(): void {
-    if (sharedDownloadBackgroundCancelSubscribed) {
+    if (downloadRuntime.backgroundCancelSubscribed) {
       return;
     }
     try {
       backgroundTaskManager.on('continuousTaskCancel', (info: backgroundTaskManager.ContinuousTaskCancelInfo): void => {
-        if (!sharedDownloadBackgroundTaskHandles.has(info.id)) {
-          if (sharedDownloadBackgroundStarting) {
-            sharedDownloadBackgroundPendingCancelIds.add(info.id);
+        if (!downloadRuntime.backgroundTaskHandles.has(info.id)) {
+          if (downloadRuntime.backgroundStarting) {
+            downloadRuntime.backgroundPendingCancelIds.add(info.id);
           }
           return;
         }
-        const requestedStop = sharedDownloadBackgroundStoppingIds.has(info.id);
-        const wasActive = info.id === sharedDownloadBackgroundTaskId && !sharedDownloadBackgroundRetiredIds.has(info.id);
-        sharedDownloadBackgroundTaskHandles.delete(info.id);
-        sharedDownloadBackgroundNotificationIds.delete(info.id);
-        sharedDownloadBackgroundRetiredIds.delete(info.id);
+        const requestedStop = downloadRuntime.backgroundStoppingIds.has(info.id);
+        const wasActive = info.id === downloadRuntime.backgroundTaskId && !downloadRuntime.backgroundRetiredIds.has(info.id);
+        downloadRuntime.backgroundTaskHandles.delete(info.id);
+        downloadRuntime.backgroundNotificationIds.delete(info.id);
+        downloadRuntime.backgroundRetiredIds.delete(info.id);
         this.refreshDownloadBackgroundHandle();
         if (!requestedStop && wasActive) {
           // A system or notification action revokes the task; reflect it in the real download controls.
           this.pauseAllDownloads();
-          this.downloadManagerStatus = '后台任务已停止，点继续恢复下载';
+          if (!this.downloadPageDetached) {
+            this.downloadManagerStatus = '后台任务已停止，点继续恢复下载';
+          }
           this.queueDownloadRuntimeStateSync(true);
         }
       });
-      sharedDownloadBackgroundCancelSubscribed = true;
+      downloadRuntime.backgroundCancelSubscribed = true;
     } catch (error) {
       hilog.warn(DIAG_DOMAIN, DIAG_TAG, 'Download background cancellation listener failed: %{public}s', JSON.stringify(error));
     }
   }
 
   private scheduleDownloadRuntimeCleanupRetry(): void {
-    sharedDownloadRuntimeCleanupNeeded = true;
-    if (sharedDownloadRuntimeCleanupTimerId >= 0) {
+    downloadRuntime.runtimeCleanupNeeded = true;
+    if (downloadRuntime.runtimeCleanupTimerId >= 0) {
       return;
     }
-    const delay = Math.min(1000 * Math.pow(2, sharedDownloadRuntimeCleanupRetryCount), 30000);
-    sharedDownloadRuntimeCleanupRetryCount = Math.min(sharedDownloadRuntimeCleanupRetryCount + 1, 5);
-    sharedDownloadRuntimeCleanupTimerId = Number(setTimeout(() => {
-      sharedDownloadRuntimeCleanupTimerId = -1;
+    const delay = Math.min(1000 * Math.pow(2, downloadRuntime.runtimeCleanupRetryCount), 30000);
+    downloadRuntime.runtimeCleanupRetryCount = Math.min(downloadRuntime.runtimeCleanupRetryCount + 1, 5);
+    downloadRuntime.runtimeCleanupTimerId = Number(setTimeout(() => {
+      downloadRuntime.runtimeCleanupTimerId = -1;
       this.queueDownloadRuntimeStateSync(true);
     }, delay));
   }
@@ -13472,35 +13624,35 @@ struct Index {
   }
 
   private queueDownloadRuntimeStateSync(force: boolean): void {
-    sharedDownloadRuntimeSyncPending = true;
-    sharedDownloadRuntimeSyncPendingForce = sharedDownloadRuntimeSyncPendingForce || force;
-    if (sharedDownloadRuntimeSyncInFlight) {
+    downloadRuntime.runtimeSyncPending = true;
+    downloadRuntime.runtimeSyncPendingForce = downloadRuntime.runtimeSyncPendingForce || force;
+    if (downloadRuntime.runtimeSyncInFlight) {
       return;
     }
-    sharedDownloadRuntimeSyncInFlight = true;
+    downloadRuntime.runtimeSyncInFlight = true;
     void this.drainDownloadRuntimeStateSync();
   }
 
   private async drainDownloadRuntimeStateSync(): Promise<void> {
     try {
-      while (sharedDownloadRuntimeSyncPending) {
-        const force = sharedDownloadRuntimeSyncPendingForce;
-        sharedDownloadRuntimeSyncPending = false;
-        sharedDownloadRuntimeSyncPendingForce = false;
-        sharedDownloadRuntimeCleanupNeeded = false;
+      while (downloadRuntime.runtimeSyncPending) {
+        const force = downloadRuntime.runtimeSyncPendingForce;
+        downloadRuntime.runtimeSyncPending = false;
+        downloadRuntime.runtimeSyncPendingForce = false;
+        downloadRuntime.runtimeCleanupNeeded = false;
         await this.syncDownloadRuntimeState(force);
-        if (!sharedDownloadRuntimeCleanupNeeded) {
-          if (sharedDownloadRuntimeCleanupTimerId >= 0) {
-            clearTimeout(sharedDownloadRuntimeCleanupTimerId);
-            sharedDownloadRuntimeCleanupTimerId = -1;
+        if (!downloadRuntime.runtimeCleanupNeeded) {
+          if (downloadRuntime.runtimeCleanupTimerId >= 0) {
+            clearTimeout(downloadRuntime.runtimeCleanupTimerId);
+            downloadRuntime.runtimeCleanupTimerId = -1;
           }
-          sharedDownloadRuntimeCleanupRetryCount = 0;
+          downloadRuntime.runtimeCleanupRetryCount = 0;
         }
       }
     } finally {
-      sharedDownloadRuntimeSyncInFlight = false;
-      if (sharedDownloadRuntimeSyncPending) {
-        this.queueDownloadRuntimeStateSync(sharedDownloadRuntimeSyncPendingForce);
+      downloadRuntime.runtimeSyncInFlight = false;
+      if (downloadRuntime.runtimeSyncPending) {
+        this.queueDownloadRuntimeStateSync(downloadRuntime.runtimeSyncPendingForce);
       }
     }
   }
@@ -13520,7 +13672,7 @@ struct Index {
   }
 
   private updateDownloadStatePolling(): void {
-    if (this.isReady && !this.downloadWorkerRunning) {
+    if (!this.downloadPageDetached && this.isReady && !this.downloadWorkerRunning) {
       this.startDownloadStatePolling();
     } else {
       this.stopDownloadStatePolling();
@@ -13536,7 +13688,7 @@ struct Index {
         this.stopDownloadStatePolling();
         return;
       }
-      void this.syncDownloadStateFromDatabase(false);
+      void this.syncDownloadStateFromDatabase();
     }, DOWNLOAD_STATE_POLL_INTERVAL_MS);
     this.downloadStatePollTimerId = Number(handle);
   }
@@ -13560,14 +13712,14 @@ struct Index {
   }
 
   private currentDownloadRunGeneration(key: string): number {
-    const generation = sharedDownloadRunGenerations.get(key);
+    const generation = downloadRuntime.runGenerations.get(key);
     return generation === undefined ? 0 : generation;
   }
 
   private bumpDownloadRunGeneration(key: string): number {
     const nextGeneration = this.currentDownloadRunGeneration(key) + 1;
     this.downloadRunGenerations.set(key, nextGeneration);
-    sharedDownloadRunGenerations.set(key, nextGeneration);
+    downloadRuntime.runGenerations.set(key, nextGeneration);
     return nextGeneration;
   }
 
@@ -13596,10 +13748,10 @@ struct Index {
     const key = this.downloadKey(item.gid, item.site);
     this.bumpDownloadRunGeneration(key);
     this.downloadCancelKeys.delete(key);
-    sharedDownloadCancelKeys.delete(key);
+    downloadRuntime.cancelKeys.delete(key);
     this.updateRuntimeStringArray(DOWNLOAD_RUNTIME_CANCEL_KEYS_KEY, key, false);
     this.downloadStartRequestedKeys.add(key);
-    sharedDownloadStartRequestedKeys.add(key);
+    downloadRuntime.startRequestedKeys.add(key);
     this.enqueueDownloadWaitKey(key);
     const runnable = this.toDownloadItem(
       current,
@@ -13665,10 +13817,10 @@ struct Index {
     this.clearDownloadTransferProgress(current);
     this.cancelDownloadActiveRequests(key);
     this.downloadCancelKeys.add(key);
-    sharedDownloadCancelKeys.add(key);
+    downloadRuntime.cancelKeys.add(key);
     this.updateRuntimeStringArray(DOWNLOAD_RUNTIME_CANCEL_KEYS_KEY, key, true);
     this.downloadStartRequestedKeys.delete(key);
-    sharedDownloadStartRequestedKeys.delete(key);
+    downloadRuntime.startRequestedKeys.delete(key);
     this.downloadWaitKeys = this.downloadWaitKeys.filter((entry: string) => entry !== key);
     this.removeSharedDownloadWaitKey(key);
     this.replaceDownloadItem(this.toDownloadItem(
@@ -13737,10 +13889,10 @@ struct Index {
       }
       this.bumpDownloadRunGeneration(key);
       this.downloadCancelKeys.delete(key);
-      sharedDownloadCancelKeys.delete(key);
+      downloadRuntime.cancelKeys.delete(key);
       this.updateRuntimeStringArray(DOWNLOAD_RUNTIME_CANCEL_KEYS_KEY, key, false);
       this.downloadStartRequestedKeys.add(key);
-      sharedDownloadStartRequestedKeys.add(key);
+      downloadRuntime.startRequestedKeys.add(key);
       this.enqueueDownloadWaitKey(key);
       nextItems.push(this.toDownloadItem(
         item,
@@ -13781,10 +13933,10 @@ struct Index {
       this.clearDownloadTransferProgress(item);
       this.cancelDownloadActiveRequests(key);
       this.downloadCancelKeys.add(key);
-      sharedDownloadCancelKeys.add(key);
+      downloadRuntime.cancelKeys.add(key);
       this.updateRuntimeStringArray(DOWNLOAD_RUNTIME_CANCEL_KEYS_KEY, key, true);
       this.downloadStartRequestedKeys.delete(key);
-      sharedDownloadStartRequestedKeys.delete(key);
+      downloadRuntime.startRequestedKeys.delete(key);
       this.downloadWaitKeys = this.downloadWaitKeys.filter((entry: string) => entry !== key);
       this.removeSharedDownloadWaitKey(key);
       nextItems.push(this.toDownloadItem(
@@ -13808,8 +13960,7 @@ struct Index {
         item.pageErrors
       ));
     }
-    this.downloadItems = nextItems;
-    this.saveDownloadItems();
+    this.saveDownloadItems(nextItems);
     this.refreshDownloadRuntimeState(true);
   }
 
@@ -13853,12 +14004,12 @@ struct Index {
     }
 
     this.downloadWaitKeys = this.downloadWaitKeys.filter((entry: string) => removedKeys.indexOf(entry) < 0);
-    sharedDownloadWaitKeys = sharedDownloadWaitKeys.filter((entry: string) => removedKeys.indexOf(entry) < 0);
+    downloadRuntime.waitKeys = downloadRuntime.waitKeys.filter((entry: string) => removedKeys.indexOf(entry) < 0);
     if (removedKeys.indexOf(this.downloadActiveKey) >= 0) {
       this.downloadActiveKey = '';
     }
-    if (removedKeys.indexOf(sharedDownloadActiveKey) >= 0) {
-      sharedDownloadActiveKey = '';
+    if (removedKeys.indexOf(downloadRuntime.activeKey) >= 0) {
+      downloadRuntime.activeKey = '';
     }
     this.downloadItems = [];
     this.saveDownloadItems();
@@ -13896,11 +14047,11 @@ struct Index {
   }
 
   private nextRunnableDownload(): DownloadQueueItem | undefined {
-    while (sharedDownloadWaitKeys.length > 0) {
-      const key = sharedDownloadWaitKeys[0];
-      sharedDownloadWaitKeys = sharedDownloadWaitKeys.slice(1);
+    while (downloadRuntime.waitKeys.length > 0) {
+      const key = downloadRuntime.waitKeys[0];
+      downloadRuntime.waitKeys = downloadRuntime.waitKeys.slice(1);
       this.downloadWaitKeys = this.downloadWaitKeys.filter((entry: string) => entry !== key);
-      if (this.downloadCancelKeys.has(key) || sharedDownloadCancelKeys.has(key)) {
+      if (this.downloadCancelKeys.has(key) || downloadRuntime.cancelKeys.has(key)) {
         continue;
       }
       const item = this.findDownloadItemByKey(key);
@@ -13909,7 +14060,7 @@ struct Index {
       }
       if (item.status === DOWNLOAD_STATUS_QUEUED ||
         this.downloadStartRequestedKeys.has(key) ||
-        sharedDownloadStartRequestedKeys.has(key)) {
+        downloadRuntime.startRequestedKeys.has(key)) {
         return item;
       }
     }
@@ -13917,8 +14068,8 @@ struct Index {
   }
 
   private hasRunnableDownload(): boolean {
-    for (const key of sharedDownloadWaitKeys) {
-      if (this.downloadCancelKeys.has(key) || sharedDownloadCancelKeys.has(key)) {
+    for (const key of downloadRuntime.waitKeys) {
+      if (this.downloadCancelKeys.has(key) || downloadRuntime.cancelKeys.has(key)) {
         continue;
       }
       const item = this.findDownloadItemByKey(key);
@@ -13927,58 +14078,74 @@ struct Index {
       }
       if (item.status === DOWNLOAD_STATUS_QUEUED ||
         this.downloadStartRequestedKeys.has(key) ||
-        sharedDownloadStartRequestedKeys.has(key)) {
+        downloadRuntime.startRequestedKeys.has(key)) {
         return true;
       }
     }
     return false;
   }
 
-  private ensureDownloadWorker(): void {
-    if (this.downloadWorkerRunning || sharedDownloadWorkerRunning) {
+  private ensureDownloadWorker(context?: common.UIAbilityContext): void {
+    if (this.downloadWorkerRunning || downloadRuntime.workerRunning) {
       this.updateDownloadStatePolling();
       return;
     }
+    this.downloadWorkerContext = context ?? this.uiAbilityContext();
     this.downloadWorkerRunning = true;
-    sharedDownloadWorkerRunning = true;
+    downloadRuntime.workerRunning = true;
     this.refreshDownloadRuntimeState(true);
-    void this.runDownloadWorker();
+    // The shared queue can outlive the routed page that started it.
+    void this.runDownloadWorker(this.downloadWorkerContext);
   }
 
-  private async runDownloadWorker(): Promise<void> {
+  private async runDownloadWorker(context?: common.UIAbilityContext): Promise<void> {
     try {
       while (true) {
         const item = this.nextRunnableDownload();
         if (!item) {
-          this.downloadManagerStatus = '下载器空闲';
+          if (!this.downloadPageDetached) {
+            this.downloadManagerStatus = '下载器空闲';
+          }
           this.downloadActiveKey = '';
-          sharedDownloadActiveKey = '';
+          downloadRuntime.activeKey = '';
           this.publishDownloadRuntimeStorage();
           return;
         }
         this.downloadActiveKey = this.downloadKey(item.gid, item.site);
-        sharedDownloadActiveKey = this.downloadActiveKey;
-        sharedDownloadWorkerRunning = true;
+        downloadRuntime.activeKey = this.downloadActiveKey;
+        downloadRuntime.workerRunning = true;
         this.publishDownloadRuntimeStorage();
         this.refreshDownloadRuntimeState(true);
         const runGeneration = this.currentDownloadRunGeneration(this.downloadActiveKey);
-        const runningItem = this.markDownloadItemRunning(item);
-        await this.runGalleryDownload(runningItem, runGeneration);
+        try {
+          const runningItem = this.markDownloadItemRunning(item);
+          await this.runGalleryDownload(runningItem, runGeneration, context);
+        } catch (error) {
+          // Preparation and cleanup can also throw outside the gallery transfer's own handler.
+          const current = this.findDownloadItem(item.gid, item.site);
+          if (current && (current.status === DOWNLOAD_STATUS_DOWNLOADING || current.status === DOWNLOAD_STATUS_QUEUED) &&
+            !this.shouldStopDownload(current, runGeneration)) {
+            this.updateDownloadProgress(current, DOWNLOAD_STATUS_FAILED, current.downloaded, current.total,
+              Math.max(1, current.failedCount), '下载失败', current.currentPage, 0, -1, current.downloadDir,
+              String(error), current.pageErrors);
+          }
+        }
       }
     } finally {
       this.downloadWorkerRunning = false;
-      sharedDownloadWorkerRunning = false;
-      this.publishDownloadRuntimeStorage(sharedDownloadItemsSnapshot, true);
+      this.downloadWorkerContext = undefined;
+      downloadRuntime.workerRunning = false;
+      this.publishDownloadRuntimeStorage(downloadRuntime.itemsSnapshot, true);
       if (this.hasRunnableDownload()) {
-        this.ensureDownloadWorker();
+        this.ensureDownloadWorker(context);
       } else {
         this.refreshDownloadRuntimeState(true);
       }
     }
   }
 
-  private downloadSiteReady(site: string): boolean {
-    if (site === GallerySite.EX && !this.hasExCookie) {
+  private downloadSiteReady(item: DownloadQueueItem): boolean {
+    if (item.site === GallerySite.EX && !NativeEhClient.hasExCredential(item.detailUrl)) {
       this.toast('EX 下载需要有效 EX Cookie');
       return false;
     }
@@ -13996,11 +14163,11 @@ struct Index {
       onStart: (request: http.HttpRequest): void => {
         this.assertDownloadRunActive(item, runGeneration);
         this.registerDownloadActiveRequest(key, request);
-        sharedDownloadRequestCancelSignals.set(request, cancelRequest);
+        downloadRuntime.requestCancelSignals.set(request, cancelRequest);
       },
       onFinish: (request: http.HttpRequest): void => {
         this.unregisterDownloadActiveRequest(key, request);
-        sharedDownloadRequestCancelSignals.delete(request);
+        downloadRuntime.requestCancelSignals.delete(request);
       },
       isCancelled: (): boolean => this.shouldStopDownload(item, runGeneration)
     };
@@ -14056,7 +14223,7 @@ struct Index {
   }
 
   private downloadRoot(): string {
-    return this.downloadDirectoryPath.trim();
+    return (this.downloadPageDetached ? this.preparedDownloadRoot : this.downloadDirectoryPath).trim();
   }
 
   private galleryDownloadDir(item: DownloadQueueItem): string {
@@ -14476,18 +14643,21 @@ struct Index {
     }
   }
 
-  private async runGalleryDownload(seed: DownloadQueueItem, runGeneration: number): Promise<void> {
-    if (!this.downloadSiteReady(seed.site)) {
+  private async runGalleryDownload(seed: DownloadQueueItem, runGeneration: number,
+    context?: common.UIAbilityContext): Promise<void> {
+    const key = this.downloadKey(seed.gid, seed.site);
+    this.downloadStartRequestedKeys.delete(key);
+    downloadRuntime.startRequestedKeys.delete(key);
+    if (!this.downloadSiteReady(seed)) {
       this.updateDownloadStatus(seed.gid, seed.site, DOWNLOAD_STATUS_FAILED);
       return;
     }
-    const key = this.downloadKey(seed.gid, seed.site);
-    this.downloadStartRequestedKeys.delete(key);
-    sharedDownloadStartRequestedKeys.delete(key);
     this.downloadActiveKey = key;
-    sharedDownloadActiveKey = key;
-    sharedDownloadWorkerRunning = true;
-    this.downloadManagerStatus = `正在下载 ${seed.title.length > 0 ? seed.title : seed.gid}`;
+    downloadRuntime.activeKey = key;
+    downloadRuntime.workerRunning = true;
+    if (!this.downloadPageDetached) {
+      this.downloadManagerStatus = `正在下载 ${seed.title.length > 0 ? seed.title : seed.gid}`;
+    }
     let item = this.findDownloadItem(seed.gid, seed.site) || seed;
     this.updateDownloadProgress(
       item,
@@ -14507,8 +14677,8 @@ struct Index {
     try {
       item = this.findDownloadItem(seed.gid, seed.site) || item;
       item = this.restoreExistingDownloadDirectory(item);
-      if (!await this.preparePublicDownloadDirectory() && item.downloadDir.trim().length === 0) {
-        throw new Error(this.downloadDirectoryStatus);
+      if (!await this.preparePublicDownloadDirectory(context) && item.downloadDir.trim().length === 0) {
+        throw new Error(this.downloadPageDetached ? '公共下载目录不可用' : this.downloadDirectoryStatus);
       }
       item = this.findDownloadItem(seed.gid, seed.site) || item;
       if (this.shouldStopDownload(item, runGeneration)) {
@@ -14760,7 +14930,9 @@ struct Index {
           }
         }
       };
-      const workerCount = clampNumber(this.downloadConcurrency, 1, DOWNLOAD_MAX_CONCURRENCY);
+      const concurrency = this.downloadPageDetached ?
+        this.readNumber('download_concurrency', DOWNLOAD_DEFAULT_CONCURRENCY) : this.downloadConcurrency;
+      const workerCount = clampNumber(concurrency, 1, DOWNLOAD_MAX_CONCURRENCY);
       const workers: Promise<void>[] = [];
       for (let index = 0; index < workerCount; index++) {
         workers.push(runPageWorker());
@@ -14831,14 +15003,14 @@ struct Index {
       this.clearDownloadTransferProgress(seed);
       if (this.currentDownloadRunGeneration(key) === runGeneration) {
         this.downloadCancelKeys.delete(key);
-        sharedDownloadCancelKeys.delete(key);
+        downloadRuntime.cancelKeys.delete(key);
         this.updateRuntimeStringArray(DOWNLOAD_RUNTIME_CANCEL_KEYS_KEY, key, false);
       }
       if (this.downloadActiveKey === key) {
         this.downloadActiveKey = '';
       }
-      if (sharedDownloadActiveKey === key) {
-        sharedDownloadActiveKey = '';
+      if (downloadRuntime.activeKey === key) {
+        downloadRuntime.activeKey = '';
       }
       const completedRunItem = this.findDownloadItem(seed.gid, seed.site);
       if (completedRunItem && completedRunItem.status !== DOWNLOAD_STATUS_DELETED) {
@@ -15153,7 +15325,7 @@ struct Index {
     this.prepareMySubPageLocal(MY_PAGE_DOWNLOADS, '下载');
     this.setDownloadViewMode(DOWNLOAD_VIEW_ACTIVE);
     if (!this.downloadWorkerRunning) {
-      void this.syncDownloadStateFromDatabase(false);
+      void this.syncDownloadStateFromDatabase();
     }
     return true;
   }
@@ -15341,7 +15513,7 @@ struct Index {
 	              } else if (this.libraryPanel === LIBRARY_HISTORY) {
 	                void this.loadLocalSideData();
 	              } else if (!this.downloadWorkerRunning) {
-                void this.syncDownloadStateFromDatabase(false);
+                void this.syncDownloadStateFromDatabase();
               }
             }
           }
@@ -15592,7 +15764,52 @@ struct Index {
   }
 
   private downloadNavigationMenuContent(): HdsNavigationMenuContentOptions {
-    return this.emptyNavigationMenuContent();
+    if (this.effectiveDownloadViewMode() !== DOWNLOAD_VIEW_ACTIVE) {
+      return this.emptyNavigationMenuContent();
+    }
+    let canStart = false;
+    let canPause = false;
+    for (const item of this.downloadItemsSource()) {
+      if (item.status === DOWNLOAD_STATUS_DONE || item.status === DOWNLOAD_STATUS_DELETED) {
+        continue;
+      }
+      if (this.isDownloadItemRunning(item) || this.isDownloadItemQueued(item)) {
+        canPause = true;
+      } else {
+        canStart = true;
+      }
+      if (canStart && canPause) {
+        break;
+      }
+    }
+    if (!canStart && !canPause) {
+      return this.emptyNavigationMenuContent();
+    }
+    return {
+      value: [
+        {
+          content: {
+            label: '全部开始',
+            icon: this.neutralTitleBarMenuSymbol($r('sys.symbol.play_fill')),
+            isEnabled: canStart,
+            action: (): void => {
+              this.startAllDownloads();
+            }
+          }
+        },
+        {
+          content: {
+            label: '全部暂停',
+            icon: this.neutralTitleBarMenuSymbol($r('sys.symbol.pause_fill')),
+            isEnabled: canPause,
+            action: (): void => {
+              this.pauseAllDownloads();
+            }
+          }
+        }
+      ],
+      maxCount: 2
+    };
   }
 
   private nativeCommentsTitle(): string {
@@ -15669,6 +15886,10 @@ struct Index {
   }
 
   private handleNativeTitleBarBack(): void {
+    if (this.detailActionSheetVisible) {
+      this.detailActionSheetVisible = false;
+      return;
+    }
     if (this.hasTagSearchReturnDetail()) {
       this.goBackToTagSearchReturnDetail();
       return;
@@ -15885,7 +16106,7 @@ struct Index {
               mainTitle: this.currentNavigationTitle()
             },
             backIcon: this.navigationBackIconOptions(),
-            menu: this.emptyNavigationMenuContent(),
+            menu: this.downloadNavigationMenuContent(),
             bottomBuilder: {
               builder: (): void => {
                 this.DownloadTitleBarSegment();
@@ -15977,11 +16198,11 @@ struct Index {
   }
 
   @Builder
-  private PageContentStartSpacer(followingGap: number): void {
+  private PageContentStartSpacer(followingGap: number, extraHeight: number = 0): void {
     if (this.shouldUsePageContentStartSpacer()) {
       Blank()
         .width('100%')
-        .height(this.pageContentStartSpacerHeight(followingGap));
+        .height(this.pageContentStartSpacerHeight(followingGap) + extraHeight);
     }
   }
 
@@ -15989,7 +16210,7 @@ struct Index {
   private TopListContentStartSpacer(): void {
     Blank()
       .width('100%')
-      .height(this.pageContentStartOffset() + TOP_LIST_TITLE_BAR_CLEARANCE);
+      .height(this.pageContentStartOffset() + Math.max(TOP_LIST_TITLE_BAR_CLEARANCE, this.appUpdateBannerClearance()));
   }
 
   private pageContentEndOffset(): number {
@@ -17372,6 +17593,67 @@ struct Index {
 
   @Builder
   private HomeSection(): void {
+    Stack({ alignContent: Alignment.Top }) {
+      this.HomeSectionContent();
+      Row() {
+      }
+        .width('100%')
+        .height(1)
+        .position({ x: 0, y: this.pageContentStartOffset() })
+        .hitTestBehavior(HitTestMode.None)
+        .bindPopup(this.shouldPresentAppUpdatePopup(), {
+          builder: this.HomeAppUpdatePopupContent,
+          placement: Placement.Bottom,
+          width: Math.min(560, this.waterfallContentWidth()),
+          targetSpace: APP_UPDATE_BANNER_GAP,
+          radius: 22,
+          levelMode: LevelMode.EMBEDDED,
+          enableArrow: false,
+          mask: false,
+          autoCancel: false,
+          onWillDismiss: false,
+          systemMaterial: uiMaterial.isImmersiveMaterialSupported() ? APP_UPDATE_BANNER_MATERIAL : undefined,
+          popupColor: uiMaterial.isImmersiveMaterialSupported() ? undefined : '#F8E4ED',
+          backgroundBlurStyle: uiMaterial.isImmersiveMaterialSupported() ? undefined : BlurStyle.NONE
+        });
+    }
+    .layoutWeight(1)
+    .width('100%')
+    .height('100%');
+  }
+
+  @Builder
+  private HomeAppUpdatePopupContent(): void {
+    AppUpdateBanner({
+      version: this.homeUpdateRelease?.version ?? '',
+      onDetails: (): void => this.showAppUpdateDetails(this.homeUpdateRelease),
+      onUpdate: (): void => {
+        void this.openAppReleaseInBrowser(this.homeUpdateRelease);
+      },
+      onDismiss: (): void => this.snoozeHomeAppUpdate()
+    })
+      .onAreaChange((_oldValue: Area, newValue: Area): void => {
+        this.updateBannerHeight = this.viewportLengthToNumber(newValue.height);
+      });
+  }
+
+  private shouldPresentAppUpdatePopup(): boolean {
+    return this.shouldShowAppUpdateBanner() && this.updatePopupPageVisible &&
+      this.pageViewportWidth > PAGE_SIDE_GUTTER * 2 && !this.updateDetailsVisible &&
+      !this.shouldShowLoginGate() && !this.shouldShowAppLockOverlay();
+  }
+
+  private shouldShowAppUpdateBanner(): boolean {
+    return this.homeUpdateRelease !== undefined && this.activeSection === NAV_HOME &&
+      this.nativeViewMode === 'list' && !this.shouldShowNativeRouteLoading();
+  }
+
+  private appUpdateBannerClearance(): number {
+    return this.shouldShowAppUpdateBanner() ? this.updateBannerHeight + APP_UPDATE_BANNER_GAP * 2 : 0;
+  }
+
+  @Builder
+  private HomeSectionContent(): void {
     if (this.homePage === HOME_PAGE_TOP) {
       Scroll(this.currentHomeScroller()) {
         Column({ space: 0 }) {
@@ -17428,7 +17710,7 @@ struct Index {
       Refresh({ refreshing: $$this.isHomeRefreshing, offset: 64 }) {
         Scroll(this.homeScroller) {
           Column({ space: 12 }) {
-            this.PageContentStartSpacer(12);
+            this.PageContentStartSpacer(12, this.appUpdateBannerClearance());
             this.NativeGalleryListHost();
           }
           .width('100%')
@@ -17506,7 +17788,7 @@ struct Index {
         .layoutWeight(1)
         .fontSize(14)
         .fontWeight(FontWeight.Medium)
-        .fontColor('#2B2027')
+        .fontColor($r('sys.color.font_primary'))
         .maxLines(1);
 
       Text('历史')
@@ -17519,7 +17801,7 @@ struct Index {
     }
     .width('100%')
     .padding(10)
-    .backgroundColor('#FFFFFF')
+    .backgroundColor($r('sys.color.comp_background_tertiary'))
     .borderRadius(8)
     .onClick(() => {
       this.applyHistorySuggestion(query);
@@ -17533,12 +17815,12 @@ struct Index {
         Text(item.key)
           .fontSize(14)
           .fontWeight(FontWeight.Medium)
-          .fontColor('#2B2027')
+          .fontColor($r('sys.color.font_primary'))
           .maxLines(1);
         if (item.translation.length > 0) {
           Text(item.translation)
             .fontSize(11)
-            .fontColor('#7C6470')
+            .fontColor($r('sys.color.font_secondary'))
             .maxLines(1);
         }
       }
@@ -17555,7 +17837,7 @@ struct Index {
     }
     .width('100%')
     .padding(10)
-    .backgroundColor('#FFFFFF')
+    .backgroundColor($r('sys.color.comp_background_tertiary'))
     .borderRadius(8)
     .onClick(() => {
       this.applyTagSuggestion(item);
@@ -17678,7 +17960,28 @@ struct Index {
     .width('100%')
     .padding({ left: PAGE_SIDE_GUTTER, right: PAGE_SIDE_GUTTER, top: 6, bottom: 10 })
     .justifyContent(FlexAlign.Center)
-    .alignItems(HorizontalAlign.Center);
+    .alignItems(HorizontalAlign.Center)
+    .bindPopup(this.shouldShowSearchSuggestionOverlay(), {
+      builder: this.SearchSuggestionPopupContent,
+      placement: Placement.Bottom,
+      targetSpace: SEARCH_SUGGESTION_OVERLAY_GAP,
+      width: Math.max(1, this.pageViewportWidth - (PAGE_SIDE_GUTTER + 6) * 2),
+      radius: 12,
+      levelMode: LevelMode.EMBEDDED,
+      enableArrow: false,
+      mask: false,
+      focusable: false,
+      autoCancel: false,
+      followTransformOfTarget: true,
+      keyboardAvoidMode: KeyboardAvoidMode.DEFAULT,
+      avoidTarget: AvoidanceMode.AVOID_AROUND_TARGET,
+      systemMaterial: IMMERSIVE_MENU_MATERIAL,
+      transition: this.searchSuggestionOverlayTransition(),
+      onWillDismiss: (action: DismissPopupAction): void => {
+        this.hideSearchSuggestionOverlay();
+        action.dismiss();
+      }
+    });
   }
 
   @Builder
@@ -17881,18 +18184,18 @@ struct Index {
   }
 
   @Builder
-  private SearchSectionCardHeader(title: string, secondaryTitle: string = ''): void {
+  private SearchSectionCardHeader(title: string, secondaryTitle: string = '', followPopupTheme: boolean = false): void {
     Row({ space: 8 }) {
       Text(title)
         .layoutWeight(1)
         .fontSize(15)
         .fontWeight(FontWeight.Bold)
-        .fontColor('#2B2027')
+        .fontColor(followPopupTheme ? $r('sys.color.font_primary') : '#2B2027')
         .maxLines(1);
       if (secondaryTitle.length > 0) {
         Text(secondaryTitle)
           .fontSize(11)
-          .fontColor('#7C6470')
+          .fontColor(followPopupTheme ? $r('sys.color.font_secondary') : '#7C6470')
           .maxLines(1);
       }
     }
@@ -17908,7 +18211,7 @@ struct Index {
         .layoutWeight(1)
         .fontSize(15)
         .fontWeight(FontWeight.Bold)
-        .fontColor('#2B2027')
+        .fontColor($r('sys.color.font_primary'))
         .maxLines(1);
       if (this.shouldShowSearchHistoryExpandButton()) {
         Button(this.searchHistoryExpandButtonLabel())
@@ -17947,7 +18250,7 @@ struct Index {
         .layoutWeight(1)
         .fontSize(14)
         .fontWeight(FontWeight.Medium)
-        .fontColor('#2B2027')
+        .fontColor($r('sys.color.font_primary'))
         .maxLines(1)
         .onClick(() => {
           this.applyHistorySuggestion(query);
@@ -17970,7 +18273,7 @@ struct Index {
     }
     .width('100%')
     .padding(10)
-    .backgroundColor('#FFFFFF')
+    .backgroundColor($r('sys.color.comp_background_tertiary'))
     .borderRadius(8)
     .transition(this.searchHistoryRecordTransition());
   }
@@ -18043,15 +18346,12 @@ struct Index {
       this.nativeViewMode !== 'list' ||
       !this.searchInputFocused ||
       this.shouldShowLoginGate() ||
+      this.shouldShowAppLockOverlay() ||
       this.searchFilterSheetVisible ||
       this.shouldShowNativeRouteLoading()) {
       return false;
     }
     return this.shouldShowSearchHistoryOverlay() || this.shouldShowSearchAutoCompleteOverlay();
-  }
-
-  private searchSuggestionOverlayTop(): number {
-    return this.pageContentStartOffset() + SEARCH_SUGGESTION_OVERLAY_GAP;
   }
 
   private searchSuggestionOverlayTransition(): TransitionEffect {
@@ -18103,7 +18403,7 @@ struct Index {
     } else {
       if (this.searchHistorySuggestions.length > 0) {
         Column({ space: 4 }) {
-          this.SearchSectionCardHeader('历史搜索', `${this.searchHistorySuggestions.length} 条`);
+          this.SearchSectionCardHeader('历史搜索', `${this.searchHistorySuggestions.length} 条`, true);
           ForEach(this.searchHistorySuggestions, (item: string) => {
             this.HistorySuggestionRow(item);
           }, (item: string) => item);
@@ -18114,7 +18414,7 @@ struct Index {
 
       if (this.tagSuggestions.length > 0) {
         Column({ space: 4 }) {
-          this.SearchSectionCardHeader('标签联想', `${this.tagSuggestions.length} 条`);
+          this.SearchSectionCardHeader('标签联想', `${this.tagSuggestions.length} 条`, true);
           ForEach(this.tagSuggestions, (item: TagTranslationSuggestion) => {
             this.TagSuggestionRow(item);
           }, (item: TagTranslationSuggestion) => item.key);
@@ -18125,54 +18425,28 @@ struct Index {
     }
   }
 
-  private searchSuggestionOverlayMaxHeight(): number {
+  private searchSuggestionPopupMaxHeight(): number {
     if (this.pageViewportHeight <= 1) {
       return 520;
     }
-    const availableHeight = this.pageViewportHeight - this.searchSuggestionOverlayTop();
-    return Math.max(160, Math.floor(availableHeight));
-  }
-
-  private searchSuggestionOverlayBottomSpacerHeight(): number {
-    if (this.shouldShowSearchHistoryOverlay() && !this.searchHistoryExpanded) {
-      return 0;
-    }
-    return this.shouldShowBottomTabs() ? this.pageContentEndOffset() : 0;
+    const popupTop = this.pageContentStartOffset() + SEARCH_SUGGESTION_OVERLAY_GAP;
+    return Math.max(1, Math.floor(this.pageViewportHeight - popupTop - this.pageContentEndOffset()));
   }
 
   @Builder
-  private SearchSuggestionOverlay(): void {
-    if (this.shouldShowSearchSuggestionOverlay()) {
-      Scroll() {
-        Column({ space: 0 }) {
-          Column({ space: 8 }) {
-            this.SearchSuggestionOverlayContent();
-          }
-          .width('100%')
-          .padding(8)
-          .backgroundColor('#FFFFFF')
-          .borderRadius(12)
-          .border({ width: 1, color: '#E8C8D6' })
-          .alignItems(HorizontalAlign.Start);
-
-          if (this.searchSuggestionOverlayBottomSpacerHeight() > 0) {
-            Blank()
-              .width('100%')
-              .height(this.searchSuggestionOverlayBottomSpacerHeight());
-          }
-        }
-        .width('100%')
-        .alignItems(HorizontalAlign.Start);
+  private SearchSuggestionPopupContent(): void {
+    Scroll() {
+      Column({ space: 8 }) {
+        this.SearchSuggestionOverlayContent();
       }
       .width('100%')
-      .constraintSize({ maxHeight: this.searchSuggestionOverlayMaxHeight() })
-      .scrollBar(BarState.Auto)
-      .edgeEffect(EdgeEffect.Spring)
-      .padding({ left: PAGE_SIDE_GUTTER + 4, right: PAGE_SIDE_GUTTER + 8 })
-      .position({ x: 0, y: this.searchSuggestionOverlayTop() })
-      .transition(this.searchSuggestionOverlayTransition())
-      .zIndex(30);
+      .padding(8)
+      .alignItems(HorizontalAlign.Start);
     }
+    .width('100%')
+    .constraintSize({ maxHeight: this.searchSuggestionPopupMaxHeight() })
+    .scrollBar(BarState.Auto)
+    .edgeEffect(EdgeEffect.Spring);
   }
 
   @Builder
@@ -18903,8 +19177,6 @@ struct Index {
       .contentStartOffset(this.pageContentContainerStartOffset())
       .contentEndOffset(this.pageContentEndOffset())
       .edgeEffect(EdgeEffect.Spring);
-
-      this.SearchSuggestionOverlay();
     }
     .width('100%')
     .height('100%');
@@ -19341,24 +19613,30 @@ struct Index {
     return columns.join(' ');
   }
 
-  private previewSpriteWidth(item: NativeGalleryPreview): number {
-    let width = Math.max(item.thumbWidth, item.thumbOffsetX + item.thumbWidth);
-    for (const preview of this.activePreviewItemsForLayout()) {
-      if (preview.thumbUrl === item.thumbUrl && preview.thumbWidth > 0) {
-        width = Math.max(width, preview.thumbOffsetX + preview.thumbWidth);
+  private previewSpriteSize(item: NativeGalleryPreview): NativePreviewSpriteSize {
+    const items = this.activePreviewItemsForLayout();
+    if (items !== this.previewSpriteLayoutItems) {
+      this.previewSpriteLayoutItems = items;
+      this.previewSpriteSizes.clear();
+      for (const preview of items) {
+        const measured = this.previewSpriteSizes.get(preview.thumbUrl);
+        const width = preview.thumbWidth > 0 ? preview.thumbOffsetX + preview.thumbWidth : 0;
+        const height = preview.thumbHeight > 0 ? preview.thumbOffsetY + preview.thumbHeight : 0;
+        this.previewSpriteSizes.set(preview.thumbUrl, {
+          width: Math.max(measured?.width ?? 0, width),
+          height: Math.max(measured?.height ?? 0, height)
+        });
       }
     }
-    return width;
+    const measured = this.previewSpriteSizes.get(item.thumbUrl);
+    return {
+      width: Math.max(item.thumbWidth, item.thumbOffsetX + item.thumbWidth, measured?.width ?? 0),
+      height: Math.max(item.thumbHeight, item.thumbOffsetY + item.thumbHeight, measured?.height ?? 0)
+    };
   }
 
-  private previewSpriteHeight(item: NativeGalleryPreview): number {
-    let height = Math.max(item.thumbHeight, item.thumbOffsetY + item.thumbHeight);
-    for (const preview of this.activePreviewItemsForLayout()) {
-      if (preview.thumbUrl === item.thumbUrl && preview.thumbHeight > 0) {
-        height = Math.max(height, preview.thumbOffsetY + preview.thumbHeight);
-      }
-    }
-    return height;
+  private nativePreviewTransitionId(item: NativeGalleryPreview): string {
+    return `gallery-preview:${this.nativeDetail.gid}:${this.nativeDetail.token}:${item.pageUrl}`;
   }
 
   private previewThumbScale(item: NativeGalleryPreview): number {
@@ -19382,8 +19660,8 @@ struct Index {
       if (item.thumbWidth > 0 && item.thumbHeight > 0) {
         Stack({ alignContent: Alignment.TopStart }) {
           Image(this.galleryImageDisplayUrl(item.thumbUrl))
-            .width(this.previewSpriteWidth(item) * this.previewThumbScale(item))
-            .height(this.previewSpriteHeight(item) * this.previewThumbScale(item))
+            .width(this.previewSpriteSize(item).width * this.previewThumbScale(item))
+            .height(this.previewSpriteSize(item).height * this.previewThumbScale(item))
             .objectFit(ImageFit.Fill)
             .translate({
               x: this.previewThumbInsetX(item) - item.thumbOffsetX * this.previewThumbScale(item),
@@ -19393,14 +19671,16 @@ struct Index {
         .width(PREVIEW_THUMB_WIDTH)
         .height(PREVIEW_THUMB_HEIGHT)
         .clip(true)
-        .borderRadius(6);
+        .borderRadius(6)
+        .geometryTransition(this.nativePreviewTransitionId(item));
       } else {
         Image(this.galleryImageDisplayUrl(item.thumbUrl))
           .width(PREVIEW_THUMB_WIDTH)
           .height(PREVIEW_THUMB_HEIGHT)
           .objectFit(ImageFit.Contain)
           .backgroundColor('#F3E3EA')
-          .borderRadius(6);
+          .borderRadius(6)
+          .geometryTransition(this.nativePreviewTransitionId(item));
       }
     } else {
       Column() {
@@ -19412,7 +19692,8 @@ struct Index {
       .height(PREVIEW_THUMB_HEIGHT)
       .justifyContent(FlexAlign.Center)
       .backgroundColor('#EDEDED')
-      .borderRadius(6);
+      .borderRadius(6)
+      .geometryTransition(this.nativePreviewTransitionId(item));
     }
   }
 
@@ -19431,9 +19712,9 @@ struct Index {
           .backgroundColor('#F8E4ED')
           .fontColor('#2B2027')
           .borderRadius(8)
-          .enabled(this.nativePreviewItems.length > 0 || this.nativePreviewPageCount > 0)
+          .enabled(!this.nativeLoading && (this.nativePreviewItems.length > 0 || this.nativePreviewPageCount > 0))
           .onClick(() => {
-            void this.openNativeAllPreviews();
+            this.showNativeAllPreviewPage();
           });
       }
       .width('100%');
@@ -19517,7 +19798,7 @@ struct Index {
             .fontColor('#2B2027')
             .borderRadius(8)
             .onClick(() => {
-              void this.loadNativeAllPreviewPages();
+              this.requestNativeAllPreviewPages();
             });
         }
       }
@@ -19583,6 +19864,23 @@ struct Index {
     }
     .width('100%')
     .alignItems(HorizontalAlign.Start);
+  }
+
+  @Builder
+  private NativeAllPreviewsSection(): void {
+    Scroll(this.nativePreviewsScroller) {
+      Column({ space: 12 }) {
+        this.PageContentStartSpacer(12);
+        this.NativeAllPreviewPage();
+      }
+      .width('100%')
+      .padding({ left: PAGE_SIDE_GUTTER, right: PAGE_SIDE_GUTTER });
+    }
+    .width('100%')
+    .height('100%')
+    .contentEndOffset(this.pageContentEndOffset())
+    .edgeEffect(EdgeEffect.Spring)
+    .transition(feedbackTransition());
   }
 
   private detailFavoriteSelectedIndex(): number {
@@ -19694,7 +19992,8 @@ struct Index {
         .font({ size: FAVORITE_BAR_FONT_SIZE })
         .fontColor($r('sys.color.font_primary'))
         .selectedOptionFont({ size: FAVORITE_BAR_FONT_SIZE, weight: FontWeight.Medium })
-        .selectedOptionFontColor($r('sys.color.font_primary'))
+        .selectedOptionFontColor('#A85474')
+        .selectedOptionBgColor('rgba(200,107,140,0.18)')
         .optionFont({ size: FAVORITE_BAR_FONT_SIZE })
         .optionFontColor($r('sys.color.font_primary'))
         .borderRadius(8)
@@ -19823,7 +20122,8 @@ struct Index {
           .font({ size: 13 })
           .fontColor($r('sys.color.font_primary'))
           .selectedOptionFont({ size: 13, weight: FontWeight.Medium })
-          .selectedOptionFontColor($r('sys.color.font_primary'))
+          .selectedOptionFontColor('#A85474')
+          .selectedOptionBgColor('rgba(200,107,140,0.18)')
           .optionFont({ size: 13 })
           .optionFontColor($r('sys.color.font_primary'))
           .borderRadius(8)
@@ -19889,195 +20189,199 @@ struct Index {
   }
 
   @Builder
-  private NativeRatingPanel(): void {
-    if (this.ratingPanelVisible) {
-      Column({ space: 10 }) {
-        Row() {
-          Text('提交评分')
-            .fontSize(16)
-            .fontWeight(FontWeight.Bold)
-            .fontColor('#2B2027');
-          Text(`${this.selectedRating.toFixed(1)} / 5`)
-            .fontSize(13)
-            .fontColor('#A85474');
-        }
-        .width('100%')
-        .justifyContent(FlexAlign.SpaceBetween);
+  private NativeDetailActionSheetTitle(): void {
+    Text(this.detailActionSheetPanel === DetailActionSheetPanel.Rating ? '提交评分' :
+      (this.detailActionSheetPanel === DetailActionSheetPanel.Torrent ? 'Torrent' : 'Archive / H@H'))
+      .width('100%')
+      .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+      .fontSize(18)
+      .fontWeight(FontWeight.Bold)
+      .fontColor($r('sys.color.font_primary'));
+  }
 
-        Row({ space: 8 }) {
-          Button('-0.5')
-            .layoutWeight(1)
-            .height(28)
-            .backgroundColor('#F3E3EA')
-            .borderRadius(8)
-            .onClick(() => {
-              this.adjustSelectedRating(-0.5);
-            });
-          Button('+0.5')
-            .layoutWeight(1)
-            .height(28)
-            .backgroundColor('#F3E3EA')
-            .borderRadius(8)
-            .onClick(() => {
-              this.adjustSelectedRating(0.5);
-            });
-          Button('提交')
-            .layoutWeight(1)
-            .height(28)
-            .fontColor('#FFFFFF')
-            .backgroundColor('#C86B8C')
-            .borderRadius(8)
-            .onClick(() => {
-              void this.submitSelectedRating();
-            });
+  @Builder
+  private NativeDetailActionSheetContent(): void {
+    Scroll() {
+      Column() {
+        if (this.detailActionSheetPanel === DetailActionSheetPanel.Rating) {
+          this.NativeRatingPanel();
+        } else if (this.detailActionSheetPanel === DetailActionSheetPanel.Torrent) {
+          this.NativeTorrentPanel();
+        } else {
+          this.NativeArchivePanel();
         }
-        .width('100%');
       }
       .width('100%')
-      .padding(10)
-      .backgroundColor('#FFFFFF')
-      .borderRadius(8)
-      .alignItems(HorizontalAlign.Start)
-      .transition(feedbackTransition());
+      .padding({ left: 16, right: 16, top: 12, bottom: 24 });
     }
+    .width('100%')
+    .height('100%')
+    .align(Alignment.Top)
+    .scrollBar(BarState.Auto)
+    .edgeEffect(EdgeEffect.Spring);
+  }
+
+  @Builder
+  private NativeRatingPanel(): void {
+    Column({ space: 12 }) {
+      Text(`${this.selectedRating.toFixed(1)} / 5`)
+        .fontSize(24)
+        .fontWeight(FontWeight.Bold)
+        .fontColor($r('sys.color.font_primary'));
+
+      Row({ space: 8 }) {
+        Button('-0.5')
+          .layoutWeight(1)
+          .height(40)
+          .fontColor($r('sys.color.font_primary'))
+          .backgroundColor($r('sys.color.comp_background_tertiary'))
+          .enabled(!this.detailActionLoading)
+          .onClick(() => {
+            this.adjustSelectedRating(-0.5);
+          });
+        Button('+0.5')
+          .layoutWeight(1)
+          .height(40)
+          .fontColor($r('sys.color.font_primary'))
+          .backgroundColor($r('sys.color.comp_background_tertiary'))
+          .enabled(!this.detailActionLoading)
+          .onClick(() => {
+            this.adjustSelectedRating(0.5);
+          });
+        Button('提交')
+          .layoutWeight(1)
+          .height(40)
+          .fontColor('#FFFFFF')
+          .backgroundColor('#A85474')
+          .enabled(!this.detailActionLoading)
+          .onClick(() => {
+            void this.submitSelectedRating();
+          });
+      }
+      .width('100%');
+
+      if (this.detailActionStatus.length > 0) {
+        Text(this.detailActionStatus)
+          .width('100%')
+          .fontSize(13)
+          .fontColor($r('sys.color.font_secondary'));
+      }
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start);
   }
 
   @Builder
   private NativeTorrentPanel(): void {
-    if (this.torrentPanelVisible) {
-      Column({ space: 10 }) {
-        Row() {
-          Text('Torrent')
-            .fontSize(16)
-            .fontWeight(FontWeight.Bold)
-            .fontColor('#2B2027');
-          Button('刷新')
-            .height(28)
-            .fontSize(12)
-            .backgroundColor('#F8E4ED')
-            .borderRadius(8)
-            .onClick(() => {
-              void this.loadTorrentList();
-            });
-        }
-        .width('100%')
-        .justifyContent(FlexAlign.SpaceBetween);
-
-        if (this.torrentLoading) {
-          LoadingProgress()
-            .width(28)
-            .height(28);
-        }
-        if (this.torrentStatus.length > 0) {
-          Text(this.torrentStatus)
-            .width('100%')
-            .fontSize(12)
-            .fontColor('#6F5964')
-            .maxLines(3);
-        }
-
-        ForEach(this.torrentItems, (item: NativeTorrentItem) => {
-          Column({ space: 6 }) {
-            Text(item.name)
-              .fontSize(13)
-              .fontWeight(FontWeight.Medium)
-              .fontColor('#2B2027')
-              .maxLines(2);
-            Text(this.torrentMetaLine(item))
-              .fontSize(11)
-              .fontColor('#7C6470')
-              .maxLines(1);
-          }
-          .width('100%')
-          .padding(10)
-          .backgroundColor('#FFFFFF')
-          .borderRadius(8)
-          .alignItems(HorizontalAlign.Start)
+    Column({ space: 10 }) {
+      Row({ space: 12 }) {
+        Text(this.torrentStatus)
+          .layoutWeight(1)
+          .fontSize(13)
+          .fontColor($r('sys.color.font_secondary'));
+        Button('刷新')
+          .height(36)
+          .fontSize(13)
+          .fontColor($r('sys.color.font_primary'))
+          .backgroundColor($r('sys.color.comp_background_tertiary'))
+          .enabled(!this.torrentLoading)
           .onClick(() => {
-            void this.downloadTorrentItem(item);
+            void this.loadTorrentList();
           });
-        }, (item: NativeTorrentItem) => item.url);
       }
       .width('100%')
-      .padding(10)
-      .backgroundColor('#FFFFFF')
-      .borderRadius(8)
-      .alignItems(HorizontalAlign.Start)
-      .transition(feedbackTransition());
+      .alignItems(VerticalAlign.Center);
+
+      if (this.torrentLoading) {
+        LoadingProgress()
+          .width(28)
+          .height(28);
+      }
+
+      ForEach(this.torrentItems, (item: NativeTorrentItem) => {
+        Column({ space: 6 }) {
+          Text(item.name)
+            .fontSize(15)
+            .fontWeight(FontWeight.Medium)
+            .fontColor($r('sys.color.font_primary'))
+            .maxLines(2);
+          Text(this.torrentMetaLine(item))
+            .fontSize(12)
+            .fontColor($r('sys.color.font_secondary'))
+            .maxLines(2);
+        }
+        .width('100%')
+        .padding(12)
+        .backgroundColor($r('sys.color.comp_background_tertiary'))
+        .borderRadius(12)
+        .alignItems(HorizontalAlign.Start)
+        .onClick(() => {
+          void this.downloadTorrentItem(item);
+        });
+      }, (item: NativeTorrentItem) => item.url);
     }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start);
   }
 
   @Builder
   private NativeArchivePanel(): void {
-    if (this.archivePanelVisible) {
-      Column({ space: 10 }) {
-        Row() {
-          Text('Archive / H@H')
-            .fontSize(16)
-            .fontWeight(FontWeight.Bold)
-            .fontColor('#2B2027');
-          Button('网页')
-            .height(28)
-            .fontSize(12)
-            .backgroundColor('#F8E4ED')
-            .borderRadius(8)
-            .onClick(() => {
-              this.openArchiveWebFallback();
-            });
-        }
-        .width('100%')
-        .justifyContent(FlexAlign.SpaceBetween);
-
-        if (this.archiveLoading) {
-          LoadingProgress()
-            .width(28)
-            .height(28);
-        }
-        if (this.archiveStatus.length > 0) {
-          Text(this.archiveStatus)
-            .width('100%')
-            .fontSize(12)
-            .fontColor('#6F5964')
-            .maxLines(4);
-        }
-
-        ForEach(this.archiveList.items, (item: NativeArchiveItem) => {
-          Row({ space: 10 }) {
-            Column({ space: 4 }) {
-              Text(item.name)
-                .fontSize(13)
-                .fontWeight(FontWeight.Medium)
-                .fontColor('#2B2027')
-                .maxLines(2);
-              Text(item.res === 'org' ? '原图' : `分辨率 ${item.res}`)
-                .fontSize(11)
-                .fontColor('#7C6470');
-            }
-            .layoutWeight(1)
-            .alignItems(HorizontalAlign.Start);
-            Text('提交')
-              .fontSize(11)
-              .fontColor('#FFFFFF')
-              .padding({ left: 10, right: 10, top: 6, bottom: 6 })
-              .backgroundColor('#C86B8C')
-              .borderRadius(8);
-          }
-          .width('100%')
-          .padding(10)
-          .backgroundColor('#FFFFFF')
-          .borderRadius(8)
+    Column({ space: 10 }) {
+      Row({ space: 12 }) {
+        Text(this.archiveStatus)
+          .layoutWeight(1)
+          .fontSize(13)
+          .fontColor($r('sys.color.font_secondary'));
+        Button('网页')
+          .height(36)
+          .fontSize(13)
+          .fontColor($r('sys.color.font_primary'))
+          .backgroundColor($r('sys.color.comp_background_tertiary'))
           .onClick(() => {
-            void this.submitArchiveItem(item);
+            this.openArchiveWebFallback();
           });
-        }, (item: NativeArchiveItem) => `${item.res}-${item.name}`);
       }
       .width('100%')
-      .padding(10)
-      .backgroundColor('#FFFFFF')
-      .borderRadius(8)
-      .alignItems(HorizontalAlign.Start)
-      .transition(feedbackTransition());
+      .alignItems(VerticalAlign.Center);
+
+      if (this.archiveLoading) {
+        LoadingProgress()
+          .width(28)
+          .height(28);
+      }
+
+      ForEach(this.archiveList.items, (item: NativeArchiveItem) => {
+        Row({ space: 10 }) {
+          Column({ space: 4 }) {
+            Text(item.name)
+              .fontSize(15)
+              .fontWeight(FontWeight.Medium)
+              .fontColor($r('sys.color.font_primary'))
+              .maxLines(2);
+            Text(item.res === 'org' ? '原图' : `分辨率 ${item.res}`)
+              .fontSize(12)
+              .fontColor($r('sys.color.font_secondary'));
+          }
+          .layoutWeight(1)
+          .alignItems(HorizontalAlign.Start)
+          Text('提交')
+            .fontSize(12)
+            .fontColor('#FFFFFF')
+            .padding({ left: 12, right: 12, top: 7, bottom: 7 })
+            .backgroundColor('#A85474')
+            .borderRadius(14);
+        }
+        .width('100%')
+        .padding(12)
+        .backgroundColor($r('sys.color.comp_background_tertiary'))
+        .borderRadius(12)
+        .onClick(() => {
+          void this.submitArchiveItem(item);
+        });
+      }, (item: NativeArchiveItem) => `${item.res}-${item.name}`);
     }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start);
   }
 
   @Builder
@@ -20265,6 +20569,25 @@ struct Index {
   }
 
   @Builder
+  private NativeCommentsSection(): void {
+    Scroll(this.nativeCommentsScroller) {
+      Column({ space: 12 }) {
+        this.PageContentStartSpacer(12);
+        this.NativeGalleryListHost();
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Start)
+      .padding({ left: PAGE_SIDE_GUTTER, right: PAGE_SIDE_GUTTER });
+    }
+    .layoutWeight(1)
+    .width('100%')
+    .height('100%')
+    .initialOffset({ xOffset: 0, yOffset: 0 })
+    .contentEndOffset(this.pageContentEndOffset())
+    .edgeEffect(EdgeEffect.Spring);
+  }
+
+  @Builder
   private NativeCommentsPage(): void {
     Column({ space: 12 }) {
       if (this.nativeCommentsLoading) {
@@ -20339,15 +20662,6 @@ struct Index {
       favoritePanelContent: (): void => {
         this.NativeFavoritePanel();
       },
-      ratingPanelContent: (): void => {
-        this.NativeRatingPanel();
-      },
-      torrentPanelContent: (): void => {
-        this.NativeTorrentPanel();
-      },
-      archivePanelContent: (): void => {
-        this.NativeArchivePanel();
-      },
       commentsContent: (): void => {
         this.NativeDetailComments();
       },
@@ -20361,6 +20675,22 @@ struct Index {
         this.NativeDetailMetadata();
       }
     })
+      .onDisAppear(() => {
+        this.detailActionSheetVisible = false;
+      })
+      .bindSheet($$this.detailActionSheetVisible, this.NativeDetailActionSheetContent(), {
+        mode: SheetMode.OVERLAY,
+        height: SheetSize.MEDIUM,
+        detents: [SheetSize.MEDIUM, SheetSize.LARGE],
+        scrollSizeMode: ScrollSizeMode.CONTINUOUS,
+        systemMaterial: IMMERSIVE_SHEET_MATERIAL,
+        dragBar: true,
+        showClose: true,
+        preferType: SheetType.BOTTOM,
+        title: (): void => {
+          this.NativeDetailActionSheetTitle();
+        }
+      })
       .transition(this.nativeDetailPageTransition());
   }
 
@@ -21003,7 +21333,7 @@ struct Index {
               }
             }
             .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-            .systemMaterial(IMMERSIVE_TOOLBAR_MATERIAL)
+            .systemMaterial(IMMERSIVE_READER_TOP_INFO_MATERIAL)
             .borderRadius(14);
           }
 
@@ -21018,7 +21348,7 @@ struct Index {
               .fontColor($r('sys.color.font_primary'))
               .textAlign(TextAlign.End)
               .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-              .systemMaterial(IMMERSIVE_TOOLBAR_MATERIAL)
+              .systemMaterial(IMMERSIVE_READER_TOP_INFO_MATERIAL)
               .borderRadius(14);
           } else {
             Text(this.readerPageInfoText())
@@ -21027,7 +21357,7 @@ struct Index {
               .fontColor($r('sys.color.font_primary'))
               .textAlign(TextAlign.End)
               .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-              .systemMaterial(IMMERSIVE_TOOLBAR_MATERIAL)
+              .systemMaterial(IMMERSIVE_READER_TOP_INFO_MATERIAL)
               .borderRadius(14);
           }
         }
@@ -21067,8 +21397,10 @@ struct Index {
             .height(28)
             .fontSize(12)
             .fontColor($r('sys.color.font_primary'))
-            .backgroundColor('#B54708')
+            .backgroundColor(uiMaterial.isImmersiveMaterialSupported() ?
+              Color.Transparent : $r('sys.color.comp_background_tertiary'))
             .borderRadius(6)
+            .systemMaterial(IMMERSIVE_READER_RETRY_MATERIAL)
             .onClick(() => {
               this.retryCurrentReaderPage();
             });
@@ -21120,9 +21452,11 @@ struct Index {
           .selectedBackgroundColor('rgba(200,107,140,0.24)')
           .layoutWeight(1)
           .height(34)
-          .backgroundColor($r('sys.color.comp_background_tertiary'))
+          .backgroundColor(uiMaterial.isImmersiveMaterialSupported() ?
+            Color.Transparent : $r('sys.color.comp_background_tertiary'))
           .fontColor($r('sys.color.font_primary'))
           .borderRadius(6)
+          .systemMaterial(IMMERSIVE_SEARCH_FIELD_MATERIAL)
           .fontSize(13)
           .onChange((value: string) => {
             this.readerJumpInput = value;
@@ -21520,12 +21854,6 @@ struct Index {
         isItemQueued: (item: DownloadQueueItem): boolean => this.isDownloadItemQueued(item),
         onViewModeChange: (value: string): void => {
           this.setDownloadViewMode(value);
-        },
-        onStartAll: (): void => {
-          this.startAllDownloads();
-        },
-        onPauseAll: (): void => {
-          this.pauseAllDownloads();
         },
         onStartItem: (item: DownloadQueueItem): void => {
           this.startDownloadItem(item);
@@ -22713,6 +23041,33 @@ struct Index {
         this.MyControlRow('退出登录', $r('sys.symbol.trash'), 'logout', true);
       }
     }
+    ListItemGroup({ style: ListItemGroupStyle.CARD }) {
+      this.SettingsActionItem(this.manualUpdateChecking ? '正在检查更新…' : '检查更新', (): void => {
+        void this.checkForAppUpdateManually();
+      });
+    }
+  }
+
+  @Builder
+  private AppUpdateSheetTitle(): void {
+    Text(`新版本 v${this.updateDetailsRelease?.version ?? ''}`)
+      .width('100%')
+      .fontSize(18)
+      .fontWeight(FontWeight.Bold)
+      .fontColor($r('sys.color.font_primary'))
+      .padding({ left: 16, right: 16, top: 8, bottom: 8 });
+  }
+
+  @Builder
+  private AppUpdateSheetContent(): void {
+    AppUpdateDetails({
+      publishedAt: this.updateDetailsRelease?.publishedAt ?? '',
+      notes: this.updateDetailsRelease?.notes ?? '',
+      onUpdate: (): void => {
+        void this.openAppReleaseInBrowser(this.updateDetailsRelease);
+      },
+      onIgnore: (): void => this.ignoreAppUpdateVersion()
+    });
   }
 
   @Builder
@@ -23621,7 +23976,11 @@ struct Index {
 
   @Builder
   private CurrentPrimarySection(): void {
-    if (this.activeSection === NAV_HOME) {
+    if (this.nativeViewMode === 'comments' && this.nativeDetail.gid > 0) {
+      this.NativeCommentsSection();
+    } else if (this.nativeViewMode === 'previews' && this.nativeDetail.gid > 0) {
+      this.NativeAllPreviewsSection();
+    } else if (this.activeSection === NAV_HOME) {
       this.HomeSection();
     } else if (this.activeSection === NAV_SEARCH) {
       this.SearchSection();
@@ -23737,6 +24096,19 @@ struct Index {
         .height('100%')
         .padding({ left: 0, right: 0, top: 0, bottom: 0 })
         .backgroundColor('#FFFFFF')
+        .bindSheet($$this.updateDetailsVisible, this.AppUpdateSheetContent(), {
+          mode: SheetMode.OVERLAY,
+          height: SheetSize.MEDIUM,
+          detents: [SheetSize.MEDIUM, SheetSize.LARGE],
+          scrollSizeMode: ScrollSizeMode.CONTINUOUS,
+          systemMaterial: IMMERSIVE_SHEET_MATERIAL,
+          dragBar: true,
+          showClose: true,
+          preferType: SheetType.BOTTOM,
+          title: (): void => {
+            this.AppUpdateSheetTitle();
+          }
+        })
         .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM]);
       }
 

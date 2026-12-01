@@ -2,8 +2,15 @@ import http from '@ohos.net.http';
 import webview from '@ohos.web.webview';
 import fileIo from '@ohos.file.fs';
 import url from '@ohos.url';
+import util from '@ohos.util';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { AppNetworkProxy } from '../network/AppNetworkProxy';
+import {
+  EhTagUpstreamDatabase,
+  fetchEhTagUpstreamDatabase,
+  fetchEhTagUpstreamRevision,
+  parseEhTagUpstreamDatabase
+} from './EhTagUpstream';
 
 const DOMAIN = 0x0000;
 const LOG_TAG = 'EhNative';
@@ -471,15 +478,7 @@ const TORRENT_ROW_PATTERN: RegExp = /<tr[^>]*>([\s\S]*?)<\/tr>/gi;
 const TORRENT_LINK_PATTERN: RegExp = /<a[^>]+href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/i;
 const ARCHIVE_FORM_PATTERN: RegExp = /<form id=["']hathdl_form["'] action=["'][^"']*?or=([^="']*?)["'] method=["']post["']>/i;
 const ARCHIVE_ITEM_PATTERN: RegExp = /<a href=["'][^"']*["'] onclick=["']return do_hathdl\(['"]([0-9]+|org)['"]\)["']>([^<]+)<\/a>/gi;
-const TAG_TRANSLATION_SOURCE_URL: string =
-  'https://raw.githubusercontent.com/xiaojieonly/EhTagTranslation/main/tag-translations/tag-translations-zh-rCN.json';
-const TAG_TRANSLATION_SHA1_URL: string =
-  'https://raw.githubusercontent.com/xiaojieonly/EhTagTranslation/main/tag-translations/tag-translations-zh-rCN.json.sha1';
-const TAG_TRANSLATION_BACKUP_SOURCE_URL: string =
-  'https://raw.githubusercontent.com/Mapaler/EhViewer/tag-translations/tag-translations/tag-translations-zh-rCN';
-const TAG_TRANSLATION_BACKUP_SHA1_URL: string =
-  'https://raw.githubusercontent.com/Mapaler/EhViewer/tag-translations/tag-translations/tag-translations-zh-rCN.sha1';
-const TAG_TRANSLATION_BUNDLED_SHA1: string = 'fe57518cec3a79604631a96f742ff0d33c1359c8';
+const LEGACY_TAG_TRANSLATION_HEADER_BYTES: number = 4;
 const BASE64_ALPHABET: string = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 
 const TAG_NAMESPACE_PREFIXES: Array<Array<string>> = [
@@ -490,6 +489,7 @@ const TAG_NAMESPACE_PREFIXES: Array<Array<string>> = [
   ['female', 'f:'],
   ['group', 'g:'],
   ['language', 'l:'],
+  ['location', 'loc:'],
   ['male', 'm:'],
   ['misc', ''],
   ['mixed', 'x:'],
@@ -570,17 +570,11 @@ function splitTagKey(key: string): Array<string> {
 }
 
 function normalizeTranslationKey(key: string): string {
-  const parts = splitTagKey(key);
-  const prefix = parts[0];
-  const tag = parts[1];
-  if (prefix === 'n') {
-    return key;
-  }
-  const namespace = prefixToNamespace(`${prefix}:`);
-  if (namespace && namespace.length > 0) {
-    return `${namespace}:${tag}`;
-  }
-  return key;
+  const parts = splitTagKey(key.trim().toLowerCase());
+  const prefix = parts[0].trim();
+  const tag = parts[1].trim();
+  const namespace = prefixToNamespace(`${prefix}:`) ?? (prefix || 'misc');
+  return tag.length > 0 ? `${namespace}:${tag}` : '';
 }
 
 function decodeUtf8Bytes(bytes: number[]): string {
@@ -2253,23 +2247,17 @@ function formUrlEncode(values: NativeFormField[]): string {
 }
 
 export class EhTagTranslator {
-  private static translations: Record<string, string> = {};
-  private static entryKeys: Record<string, boolean> = {};
+  private static translations: Map<string, string> = new Map();
+  private static aliases: Map<string, string[]> = new Map();
   private static entries: TagTranslationSuggestion[] = [];
   private static fallbackReady: boolean = false;
   private static loaded: boolean = false;
   private static loading?: Promise<boolean> = undefined;
   private static lastError: string = '';
   private static cacheDir: string = '';
-  private static cacheSha1: string = '';
   private static bundledRaw: string = '';
-  private static bundledSha1: string = TAG_TRANSLATION_BUNDLED_SHA1;
-  private static loadedFromCache: boolean = false;
-  private static loadedFromBundled: boolean = false;
-  private static checkedRemote: boolean = false;
-  private static updatedFromRemote: boolean = false;
-  private static selectedSourceUrl: string = TAG_TRANSLATION_SOURCE_URL;
-  private static selectedSourceLabel: string = 'primary';
+  private static upstreamRevision: string = '';
+  private static loadedSource: string = '';
 
   private static ensureFallback(): void {
     if (EhTagTranslator.fallbackReady) {
@@ -2282,25 +2270,19 @@ export class EhTagTranslator {
   }
 
   private static resetTranslations(): void {
-    EhTagTranslator.translations = {};
-    EhTagTranslator.entryKeys = {};
+    EhTagTranslator.translations.clear();
+    EhTagTranslator.aliases.clear();
     EhTagTranslator.entries = [];
     EhTagTranslator.fallbackReady = false;
-    EhTagTranslator.ensureFallback();
   }
 
   private static cacheRoot(): string {
     return EhTagTranslator.cacheDir.length > 0 ? `${EhTagTranslator.cacheDir}/tag-translations` : '';
   }
 
-  private static cacheDataPath(): string {
+  private static upstreamCachePath(): string {
     const root = EhTagTranslator.cacheRoot();
-    return root.length > 0 ? `${root}/tag-translations-zh-rCN` : '';
-  }
-
-  private static cacheSha1Path(): string {
-    const root = EhTagTranslator.cacheRoot();
-    return root.length > 0 ? `${root}/tag-translations-zh-rCN.sha1` : '';
+    return root.length > 0 ? `${root}/upstream.json` : '';
   }
 
   private static ensureCacheRoot(): boolean {
@@ -2337,105 +2319,91 @@ export class EhTagTranslator {
     }
   }
 
-  private static writeTextFile(path: string, value: string): boolean {
-    if (path.length === 0 || !EhTagTranslator.ensureCacheRoot()) {
-      return false;
+  private static saveUpstreamCache(raw: string): void {
+    if (!EhTagTranslator.ensureCacheRoot()) {
+      return;
     }
+    const path = EhTagTranslator.upstreamCachePath();
+    const temporary = `${path}.tmp`;
     let file: fileIo.File | undefined = undefined;
     try {
-      file = fileIo.openSync(path, fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC);
-      fileIo.writeSync(file.fd, value);
-      return true;
+      const bytes = new util.TextEncoder().encodeInto(raw);
+      file = fileIo.openSync(temporary, fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC);
+      const written = fileIo.writeSync(file.fd, bytes.buffer, { length: bytes.byteLength });
+      if (written !== bytes.byteLength || fileIo.statSync(file.fd).size !== bytes.byteLength) {
+        throw new Error('Incomplete tag translation cache write');
+      }
+      fileIo.fsyncSync(file.fd);
+      fileIo.closeSync(file.fd);
+      file = undefined;
+      fileIo.renameSync(temporary, path);
     } catch (error) {
-      return false;
-    } finally {
+      hilog.warn(DOMAIN, LOG_TAG, 'Failed to save tag translation cache. Cause: %{public}s', `${error}`);
       if (file) {
         try {
-          fileIo.closeSync(file);
+          fileIo.closeSync(file.fd);
         } catch (closeError) {
         }
+      }
+      try {
+        fileIo.unlinkSync(temporary);
+      } catch (cleanupError) {
       }
     }
   }
 
-  private static normalizeSha1(value: string): string {
-    const match = /[0-9a-fA-F]{40}/.exec(value);
-    return match && match[0] ? match[0].toLowerCase() : value.trim().toLowerCase();
-  }
-
-  private static loadCachedRaw(): string {
-    if (!EhTagTranslator.ensureCacheRoot()) {
-      return '';
-    }
-    EhTagTranslator.cacheSha1 = EhTagTranslator.normalizeSha1(EhTagTranslator.readTextFile(EhTagTranslator.cacheSha1Path()));
-    return EhTagTranslator.readTextFile(EhTagTranslator.cacheDataPath());
-  }
-
-  private static saveCache(raw: string, sha1: string): void {
-    if (raw.length === 0) {
-      return;
-    }
-    EhTagTranslator.writeTextFile(EhTagTranslator.cacheDataPath(), raw);
-    const normalizedSha1 = EhTagTranslator.normalizeSha1(sha1);
-    if (normalizedSha1.length > 0) {
-      EhTagTranslator.cacheSha1 = normalizedSha1;
-      EhTagTranslator.writeTextFile(EhTagTranslator.cacheSha1Path(), normalizedSha1);
-    }
-  }
-
-  private static loadRaw(raw: string, fromCache: boolean, fromBundled: boolean = false): boolean {
+  private static loadLegacyData(raw: string, startIndex: number, source: string): boolean {
     if (raw.length === 0) {
       return false;
     }
     EhTagTranslator.resetTranslations();
-    const count = EhTagTranslator.parseLegacyData(raw);
-    if (count <= 0) {
-      EhTagTranslator.resetTranslations();
-      EhTagTranslator.loaded = false;
-      EhTagTranslator.loadedFromCache = false;
-      EhTagTranslator.loadedFromBundled = false;
-      return false;
-    }
-    EhTagTranslator.loaded = true;
-    EhTagTranslator.loadedFromCache = fromCache;
-    EhTagTranslator.loadedFromBundled = fromBundled;
-    EhTagTranslator.updatedFromRemote = false;
-    EhTagTranslator.lastError = '';
-    return true;
+    EhTagTranslator.parseLegacyData(raw, startIndex);
+    EhTagTranslator.loaded = EhTagTranslator.entries.length > 0;
+    EhTagTranslator.loadedSource = EhTagTranslator.loaded ? source : '';
+    EhTagTranslator.ensureFallback();
+    return EhTagTranslator.loaded;
   }
 
   private static addTranslation(rawKey: string, translation: string): void {
-    const key = rawKey.trim();
+    const key = normalizeTranslationKey(rawKey);
     const readable = translation.trim();
     if (key.length === 0 || readable.length === 0) {
       return;
     }
-    EhTagTranslator.translations[key] = readable;
-    const normalizedKey = normalizeTranslationKey(key);
-    EhTagTranslator.translations[normalizedKey] = readable;
-    if (key.startsWith('n:')) {
+    const preferred = EhTagTranslator.translations.get(key);
+    if (preferred !== undefined) {
+      if (preferred !== readable) {
+        const aliases = EhTagTranslator.aliases.get(key) ?? [];
+        if (!aliases.includes(readable)) {
+          aliases.push(readable);
+          EhTagTranslator.aliases.set(key, aliases);
+        }
+      }
       return;
     }
-    if (EhTagTranslator.entryKeys[normalizedKey]) {
-      return;
+    EhTagTranslator.translations.set(key, readable);
+    if (!key.startsWith('rows:')) {
+      const parts = splitTagKey(key);
+      EhTagTranslator.entries.push({
+        key,
+        translation: readable,
+        display: `${readable}  ·  ${key}`,
+        namespace: parts[0],
+        tag: parts[1]
+      });
     }
-    const parts = splitTagKey(normalizedKey);
-    const namespace = parts[0].length > 0 ? parts[0] : 'misc';
-    const tag = parts[1];
-    EhTagTranslator.entryKeys[normalizedKey] = true;
-    EhTagTranslator.entries.push({
-      key: normalizedKey,
-      translation: readable,
-      display: readable.length > 0 ? `${readable}  ·  ${normalizedKey}` : normalizedKey,
-      namespace,
-      tag
-    });
   }
 
   private static findTranslationStart(raw: string): number {
-    const candidates: string[] = ['a:', 'c:', 'cos:', 'f:', 'g:', 'l:', 'm:', 'n:', 'o:', 'p:', 'r:', 'x:'];
+    if (raw.charCodeAt(0) !== 0) {
+      return 0;
+    }
     let startIndex = -1;
-    for (const candidate of candidates) {
+    for (const namespace of TAG_NAMESPACE_PREFIXES) {
+      const candidate = namespace[1];
+      if (candidate.length === 0) {
+        continue;
+      }
       const index = raw.indexOf(candidate);
       if (index >= 0 && (startIndex < 0 || index < startIndex)) {
         const endIndex = raw.indexOf('\n', index);
@@ -2448,10 +2416,8 @@ export class EhTagTranslator {
     return startIndex >= 0 ? startIndex : 0;
   }
 
-  private static parseLegacyData(raw: string): number {
-    const startIndex = EhTagTranslator.findTranslationStart(raw);
+  private static parseLegacyData(raw: string, startIndex: number): void {
     const lines = raw.substring(startIndex).split('\n');
-    let count = 0;
     for (const line of lines) {
       const delimiterIndex = line.indexOf('\r');
       if (delimiterIndex <= 0) {
@@ -2467,143 +2433,65 @@ export class EhTagTranslator {
         continue;
       }
       EhTagTranslator.addTranslation(key, translation);
-      count++;
-    }
-    return count;
-  }
-
-  private static async requestTextFromUrl(url: string, usingCache: boolean): Promise<string> {
-    const request = http.createHttp();
-    try {
-      const response = await request.request(url, {
-        method: http.RequestMethod.GET,
-        expectDataType: http.HttpDataType.STRING,
-        usingCache,
-        usingProxy: AppNetworkProxy.requestProxy(),
-        readTimeout: 30000,
-        connectTimeout: 15000,
-        header: {
-          'Accept': '*/*',
-          'User-Agent': NativeEhClient.USER_AGENT
-        }
-      });
-      const code = Number(response.responseCode);
-      if (code < 200 || code >= 400) {
-        throw new Error(`HTTP ${code}`);
-      }
-      return typeof response.result === 'string' ? response.result : '';
-    } catch (error) {
-      const message = nativeRequestErrorMessage(error, 'Tag translation network request failed');
-      hilog.error(DOMAIN, LOG_TAG, 'Tag translation request failed. Url=%{public}s Cause=%{public}s', url, message);
-      throw new Error(message);
-    } finally {
-      request.destroy();
     }
   }
 
-  private static async requestSource(): Promise<string> {
-    return EhTagTranslator.requestTextFromUrl(EhTagTranslator.selectedSourceUrl, false);
-  }
-
-  private static async requestRemoteSha1(): Promise<string> {
-    try {
-      const sha1 = EhTagTranslator.normalizeSha1(await EhTagTranslator.requestTextFromUrl(TAG_TRANSLATION_SHA1_URL, false));
-      EhTagTranslator.selectedSourceUrl = TAG_TRANSLATION_SOURCE_URL;
-      EhTagTranslator.selectedSourceLabel = 'primary';
-      return sha1;
-    } catch (primaryError) {
-      const sha1 = EhTagTranslator.normalizeSha1(
-        await EhTagTranslator.requestTextFromUrl(TAG_TRANSLATION_BACKUP_SHA1_URL, false)
-      );
-      EhTagTranslator.selectedSourceUrl = TAG_TRANSLATION_BACKUP_SOURCE_URL;
-      EhTagTranslator.selectedSourceLabel = 'backup';
-      return sha1;
+  private static loadUpstreamData(database: EhTagUpstreamDatabase, source: string): void {
+    EhTagTranslator.resetTranslations();
+    for (const entry of database.entries) {
+      EhTagTranslator.addTranslation(`${entry.namespace}:${entry.tag}`, entry.translation);
     }
-  }
-
-  static async update(): Promise<boolean> {
     EhTagTranslator.ensureFallback();
-    if (EhTagTranslator.loading) {
-      return EhTagTranslator.loading;
-    }
-    EhTagTranslator.loading = new Promise<boolean>(async (resolve) => {
-      let cachedRaw = '';
-      let localRaw = '';
-      let localFromCache = false;
-      let localFromBundled = false;
-      let cacheAvailable = false;
+    EhTagTranslator.loaded = true;
+    EhTagTranslator.loadedSource = source;
+    EhTagTranslator.upstreamRevision = database.revision;
+  }
+
+  private static loadLocalTranslations(): void {
+    const cached = EhTagTranslator.readTextFile(EhTagTranslator.upstreamCachePath());
+    if (cached.length > 0) {
       try {
-        cachedRaw = EhTagTranslator.loadCachedRaw();
-        cacheAvailable = EhTagTranslator.loadRaw(cachedRaw, true, false);
-        if (cacheAvailable) {
-          localRaw = cachedRaw;
-          localFromCache = true;
-        }
-        if (!cacheAvailable) {
-          const bundledRaw = EhTagTranslator.bundledRaw;
-          cacheAvailable = EhTagTranslator.loadRaw(bundledRaw, false, true);
-          if (cacheAvailable) {
-            localRaw = bundledRaw;
-            localFromBundled = true;
-            EhTagTranslator.cacheSha1 = EhTagTranslator.bundledSha1;
-            EhTagTranslator.saveCache(bundledRaw, EhTagTranslator.bundledSha1);
-          }
-        }
-        let remoteSha1 = '';
-        try {
-          remoteSha1 = await EhTagTranslator.requestRemoteSha1();
-          EhTagTranslator.checkedRemote = true;
-        } catch (sha1Error) {
-          EhTagTranslator.checkedRemote = false;
-          if (cacheAvailable) {
-            EhTagTranslator.updatedFromRemote = false;
-            const localLabel = localFromBundled ? '随包内置' : '本地缓存';
-            EhTagTranslator.lastError = `远端版本检查失败，已使用${localLabel}：${`${sha1Error}`.replace('Error: ', '')}`;
-            resolve(true);
-            return;
-          }
-        }
-        if (cacheAvailable && remoteSha1.length > 0 && remoteSha1 === EhTagTranslator.cacheSha1) {
-          EhTagTranslator.updatedFromRemote = false;
-          EhTagTranslator.lastError = '';
-          resolve(true);
-          return;
-        }
-
-        const raw = await EhTagTranslator.requestSource();
-        if (!EhTagTranslator.loadRaw(raw, false, false)) {
-          if (cacheAvailable) {
-            EhTagTranslator.loadRaw(localRaw, localFromCache, localFromBundled);
-            const localLabel = localFromBundled ? '随包内置' : '本地缓存';
-            EhTagTranslator.lastError = `远端翻译库解析失败，已使用${localLabel}`;
-            resolve(true);
-            return;
-          }
-          EhTagTranslator.lastError = 'No translation rows parsed';
-          resolve(false);
-          return;
-        }
-
-        EhTagTranslator.saveCache(raw, remoteSha1);
-        EhTagTranslator.updatedFromRemote = true;
-        resolve(EhTagTranslator.loaded);
+        EhTagTranslator.loadUpstreamData(parseEhTagUpstreamDatabase(cached), '本地缓存');
+        return;
       } catch (error) {
-        if (!cacheAvailable && cachedRaw.length > 0) {
-          cacheAvailable = EhTagTranslator.loadRaw(cachedRaw, true, false);
-        }
-        if (!cacheAvailable && EhTagTranslator.bundledRaw.length > 0) {
-          cacheAvailable = EhTagTranslator.loadRaw(EhTagTranslator.bundledRaw, false, true);
-        }
-        EhTagTranslator.lastError = `${error}`.replace('Error: ', '');
-        if (cacheAvailable) {
-          resolve(true);
-        } else {
-          resolve(false);
-        }
-      } finally {
-        EhTagTranslator.loading = undefined;
+        hilog.warn(DOMAIN, LOG_TAG, 'Ignoring invalid cached tag translations. Cause: %{public}s', `${error}`);
       }
-    });
+    }
+    if (EhTagTranslator.loadLegacyData(EhTagTranslator.bundledRaw, LEGACY_TAG_TRANSLATION_HEADER_BYTES, '随包内置')) {
+      return;
+    }
+    const root = EhTagTranslator.cacheRoot();
+    if (root.length > 0) {
+      const legacy = EhTagTranslator.readTextFile(`${root}/tag-translations-zh-rCN`);
+      EhTagTranslator.loadLegacyData(legacy, EhTagTranslator.findTranslationStart(legacy), '旧版缓存');
+    }
+    EhTagTranslator.ensureFallback();
+  }
+
+  private static async updateFromUpstream(): Promise<boolean> {
+    if (!EhTagTranslator.loaded) {
+      EhTagTranslator.loadLocalTranslations();
+    }
+    try {
+      const revision = await fetchEhTagUpstreamRevision();
+      if (revision !== EhTagTranslator.upstreamRevision) {
+        const database = await fetchEhTagUpstreamDatabase(revision);
+        EhTagTranslator.loadUpstreamData(database, '上游');
+        EhTagTranslator.saveUpstreamCache(database.raw);
+      }
+      EhTagTranslator.lastError = '';
+    } catch (error) {
+      EhTagTranslator.lastError = nativeRequestErrorMessage(error, '无法读取上游词库');
+    }
+    return EhTagTranslator.loaded;
+  }
+
+  static update(): Promise<boolean> {
+    if (!EhTagTranslator.loading) {
+      EhTagTranslator.loading = EhTagTranslator.updateFromUpstream().finally((): void => {
+        EhTagTranslator.loading = undefined;
+      });
+    }
     return EhTagTranslator.loading;
   }
 
@@ -2615,12 +2503,10 @@ export class EhTagTranslator {
     EhTagTranslator.cacheDir = filesDir;
   }
 
-  static configureBundledRaw(raw: string, sha1: string = TAG_TRANSLATION_BUNDLED_SHA1): void {
-    if (raw.length === 0) {
-      return;
+  static configureBundledRaw(raw: string): void {
+    if (raw.length > 0) {
+      EhTagTranslator.bundledRaw = raw;
     }
-    EhTagTranslator.bundledRaw = raw;
-    EhTagTranslator.bundledSha1 = EhTagTranslator.normalizeSha1(sha1);
   }
 
   static count(): number {
@@ -2629,33 +2515,9 @@ export class EhTagTranslator {
   }
 
   static statusLabel(): string {
-    EhTagTranslator.ensureFallback();
-    if (EhTagTranslator.loaded) {
-      if (EhTagTranslator.updatedFromRemote) {
-        return `标签翻译已更新 ${EhTagTranslator.entries.length} 条（${EhTagTranslator.selectedSourceLabel}）`;
-      }
-      if (EhTagTranslator.loadedFromCache) {
-        if (EhTagTranslator.lastError.length > 0) {
-          return `使用本地缓存标签翻译 ${EhTagTranslator.entries.length} 条；${EhTagTranslator.lastError}`;
-        }
-        return EhTagTranslator.checkedRemote ?
-          `标签翻译缓存已是最新 ${EhTagTranslator.entries.length} 条` :
-          `使用本地缓存标签翻译 ${EhTagTranslator.entries.length} 条`;
-      }
-      if (EhTagTranslator.loadedFromBundled) {
-        if (EhTagTranslator.lastError.length > 0) {
-          return `使用随包内置标签翻译 ${EhTagTranslator.entries.length} 条；${EhTagTranslator.lastError}`;
-        }
-        return EhTagTranslator.checkedRemote ?
-          `随包内置标签翻译已是最新 ${EhTagTranslator.entries.length} 条` :
-          `使用随包内置标签翻译 ${EhTagTranslator.entries.length} 条`;
-      }
-      return `标签翻译已加载 ${EhTagTranslator.entries.length} 条`;
-    }
-    if (EhTagTranslator.lastError.length > 0) {
-      return `使用内置翻译，完整库未加载：${EhTagTranslator.lastError}`;
-    }
-    return `使用内置翻译，可更新完整标签库`;
+    const message = EhTagTranslator.loaded ?
+      `使用${EhTagTranslator.loadedSource}标签翻译 ${EhTagTranslator.count()} 条` : '使用内置常用标签翻译';
+    return EhTagTranslator.lastError.length > 0 ? `${message}；${EhTagTranslator.lastError}` : message;
   }
 
   static namespaceToPrefix(namespace: string): string | undefined {
@@ -2664,16 +2526,12 @@ export class EhTagTranslator {
 
   static translateNamespace(namespace: string): string {
     EhTagTranslator.ensureFallback();
-    const translated = EhTagTranslator.translations[`n:${namespace}`];
-    return translated && translated.length > 0 ? translated : namespace;
+    return EhTagTranslator.translations.get(normalizeTranslationKey(`rows:${namespace}`)) ?? namespace;
   }
 
   static translateTag(namespace: string, tag: string): string {
     EhTagTranslator.ensureFallback();
-    const prefix = namespaceToPrefix(namespace);
-    const lookupKey = prefix !== undefined ? `${prefix}${tag}` : `${namespace}:${tag}`;
-    const translated = EhTagTranslator.translations[lookupKey] || EhTagTranslator.translations[`${namespace}:${tag}`];
-    return translated && translated.length > 0 ? translated : tag;
+    return EhTagTranslator.translations.get(normalizeTranslationKey(`${namespace}:${tag}`)) ?? tag;
   }
 
   static translateFullTag(tag: string): string {
@@ -2690,7 +2548,7 @@ export class EhTagTranslator {
 
   static suggest(keyword: string, limit: number): TagTranslationSuggestion[] {
     EhTagTranslator.ensureFallback();
-    const query = keyword.trim();
+    const query = keyword.trim().toLowerCase();
     if (query.length === 0 || limit <= 0) {
       return [];
     }
@@ -2699,8 +2557,20 @@ export class EhTagTranslator {
       if (result.length >= limit) {
         break;
       }
-      if (item.key.indexOf(query) >= 0 || item.translation.indexOf(query) >= 0) {
+      if (item.key.includes(query) || item.translation.toLowerCase().includes(query)) {
         result.push(item);
+        continue;
+      }
+      const alias = EhTagTranslator.aliases.get(item.key)?.find((name: string): boolean =>
+        name.toLowerCase().includes(query));
+      if (alias !== undefined) {
+        result.push({
+          key: item.key,
+          translation: alias,
+          display: `${alias}  ·  ${item.key}`,
+          namespace: item.namespace,
+          tag: item.tag
+        });
       }
     }
     return result;
@@ -2845,6 +2715,11 @@ export class NativeEhClient {
       NativeEhClient.appendCookieHeader('nw=1', names, values);
     }
     return values.join('; ');
+  }
+
+  public static hasExCredential(detailUrl: string): boolean {
+    return NativeEhClient.readCookie(detailUrl, GallerySite.EX).split(';')
+      .some((piece: string): boolean => piece.trim().startsWith('igneous='));
   }
 
   public static async fetchOriginalImageUrl(

@@ -124,6 +124,25 @@ test('a cached directory is checked for read/write access and directory type bef
   for (const call of module.accessCalls) assert.equal(call.mode, 6);
 });
 
+test('a detached download worker can join authorization and reuse the granted directory', async () => {
+  const module = createModule();
+  const selection = deferred();
+  module.saveResults.push(selection.promise);
+  const pending = module.getPublicDownloadDirectory({});
+  assert.equal(module.getPublicDownloadDirectory(), pending);
+  selection.resolve([ROOT_URI]);
+  assert.equal(await module.getPublicDownloadDirectory(), await pending);
+  assert.equal(module.saveCalls.length, 1);
+});
+
+test('a context-free request cannot prevent a routed page from authorizing the directory', async () => {
+  const module = createModule();
+  const missingContext = assert.rejects(module.getPublicDownloadDirectory(), /无法取得当前应用上下文/);
+  assert.equal((await module.getPublicDownloadDirectory({})).path, ROOT_PATH);
+  await missingContext;
+  assert.equal(module.saveCalls.length, 1);
+});
+
 test('a rejected shared request clears the in-flight promise so callers can retry', async () => {
   const module = createModule();
   const selection = deferred();

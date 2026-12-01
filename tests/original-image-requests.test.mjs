@@ -148,6 +148,18 @@ function createNative({ rejectOnDestroy = false } = {}) {
     cookieSaves: () => cookieSaves, errors, proxy, timers, timerDelays };
 }
 
+test('EX download credentials come from the same shared sources as native HTTP requests', () => {
+  const native = createNative();
+  const detailUrl = `${native.domains.DOMAIN_EX}g/123/token/`;
+  native.client.configureCookieHeader('ipb_member_id=42; igneous=mystery');
+  assert.equal(native.client.hasExCredential(detailUrl), false);
+  native.cookieStore.set(detailUrl, 'igneous=active');
+  assert.equal(native.client.hasExCredential(detailUrl), true);
+  native.cookieStore.delete(detailUrl);
+  native.client.configureCookieHeader('igneous=active');
+  assert.equal(native.client.hasExCredential(detailUrl), true);
+});
+
 test('the real Android HTML distinguishes the display image from the decoded full-size original link', () => {
   const native = createNative();
   const page = native.parse(androidHtml, pageUrl);

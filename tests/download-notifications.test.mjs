@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import test from 'node:test';
 import vm from 'node:vm';
+import { createDownloadRuntime } from './download-runtime-fixture.mjs';
 
 // Execute Index's production notification/background synchronization methods.
 // Deferred service replies and deterministic timers model races across routed
@@ -22,7 +23,7 @@ function productionMethod(name) {
 }
 
 const globals = source.split('\n')
-  .filter((line) => /^(?:let|const) (?:sharedDownload\w+|DOWNLOAD_RUNTIME_\w+|DIAG_DOMAIN|DIAG_TAG)\b/.test(line)).join('\n');
+  .filter((line) => /^(?:let|const) (?:DOWNLOAD_RUNTIME_\w+|DIAG_DOMAIN|DIAG_TAG)\b/.test(line)).join('\n');
 const constants = [...modelSource.split('\n'), ...appSource.split('\n')]
   .filter((line) => /^export const (?:DOWNLOAD_(?:STATUS_\w+|DEFAULT_LABEL|NOTIFICATION_\w+|BACKGROUND_MODE|ROUTE_ACTION_\w+)|APP_(?:BUNDLE|ABILITY)_NAME|LIBRARY_DOWNLOADS)\b/.test(line))
   .join('\n').replace(/^export /gm, '');
@@ -68,28 +69,28 @@ const harnessSource = stripTypeScriptTypes(`(() => {
       ${runtimeMethods}
     },
     seed(items: DownloadQueueItem[], running: boolean = false, activeKey: string = '', waitKeys: string[] = []): void {
-      sharedDownloadItemsSnapshot = items;
-      sharedDownloadItemsInitialized = true;
-      sharedDownloadWorkerRunning = running;
-      sharedDownloadActiveKey = activeKey;
-      sharedDownloadWaitKeys = waitKeys;
+      downloadRuntime.itemsSnapshot = items;
+      downloadRuntime.itemsInitialized = true;
+      downloadRuntime.workerRunning = running;
+      downloadRuntime.activeKey = activeKey;
+      downloadRuntime.waitKeys = waitKeys;
     },
     tracking(key: string): object {
-      return { id: sharedDownloadNotificationIds.get(key), label: sharedDownloadNotificationLabels.get(key),
-        state: sharedDownloadNotificationStates.get(key), lastAt: sharedDownloadNotificationLastAt.get(key) };
+      return { id: downloadRuntime.notificationIds.get(key), label: downloadRuntime.notificationLabels.get(key),
+        state: downloadRuntime.notificationStates.get(key), lastAt: downloadRuntime.notificationLastAt.get(key) };
     },
     background(): object {
-      return { running: sharedDownloadBackgroundRunning, starting: sharedDownloadBackgroundStarting,
-        taskId: sharedDownloadBackgroundTaskId, context: sharedDownloadBackgroundContext,
-        notificationId: sharedDownloadBackgroundNotificationId,
-        handles: Array.from(sharedDownloadBackgroundTaskHandles.entries()),
-        retired: Array.from(sharedDownloadBackgroundRetiredIds),
-        notificationIds: Array.from(sharedDownloadBackgroundNotificationIds.entries()) };
+      return { running: downloadRuntime.backgroundRunning, starting: downloadRuntime.backgroundStarting,
+        taskId: downloadRuntime.backgroundTaskId, context: downloadRuntime.backgroundContext,
+        notificationId: downloadRuntime.backgroundNotificationId,
+        handles: Array.from(downloadRuntime.backgroundTaskHandles.entries()),
+        retired: Array.from(downloadRuntime.backgroundRetiredIds),
+        notificationIds: Array.from(downloadRuntime.backgroundNotificationIds.entries()) };
     },
-    trackingKeys(): string[] { return Array.from(sharedDownloadNotificationIds.keys()); },
+    trackingKeys(): string[] { return Array.from(downloadRuntime.notificationIds.keys()); },
     syncing(): object {
-      return { inFlight: sharedDownloadRuntimeSyncInFlight, pending: sharedDownloadRuntimeSyncPending,
-        force: sharedDownloadRuntimeSyncPendingForce };
+      return { inFlight: downloadRuntime.runtimeSyncInFlight, pending: downloadRuntime.runtimeSyncPending,
+        force: downloadRuntime.runtimeSyncPendingForce };
     },
     config: { group: DOWNLOAD_NOTIFICATION_GROUP, prefix: DOWNLOAD_NOTIFICATION_LABEL_PREFIX,
       backgroundMode: DOWNLOAD_BACKGROUND_MODE, bundle: APP_BUNDLE_NAME, ability: APP_ABILITY_NAME }
@@ -160,6 +161,7 @@ function createRuntime(options = {}) {
   }
   class ContinuousTaskRequest {}
   runtime = vm.runInNewContext(harnessSource, {
+    downloadRuntime: createDownloadRuntime(),
     AppStorage: {
       get: (key) => storage.get(key), setOrCreate: (key, value) => storage.set(key, value)
     },

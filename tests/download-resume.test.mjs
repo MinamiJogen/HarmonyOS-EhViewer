@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import test from 'node:test';
 import vm from 'node:vm';
+import { createDownloadRuntime } from './download-runtime-fixture.mjs';
 
 // Execute production collection, gallery workers, retries, progress accounting,
 // and cancellation guards. Network/page commits are controlled doubles; these
@@ -22,7 +23,7 @@ function productionMethod(name) {
 }
 
 const constants = [...source.split('\n'), ...modelSource.split('\n'), ...appSource.split('\n')]
-  .filter((line) => /^(?:export )?(?:const|let) (?:sharedDownload(?:WorkerRunning|ActiveKey|CancelKeys|RemovedKeys|StartRequestedKeys|RunGenerations|PageTransferFractions)|DOWNLOAD_RUNTIME_(?:CANCEL|REMOVED)_KEYS_KEY|READER_IMAGE_EXTENSIONS|DOWNLOAD_STATUS_[A-Z_]+|DOWNLOAD_(?:PAGE_RETRY_LIMIT|DEFAULT_LABEL|MAX_CONCURRENCY|PROGRESS_UI_INTERVAL_MS|PROGRESS_PERSIST_INTERVAL_MS))\b/.test(line))
+  .filter((line) => /^(?:export )?(?:const|let) (?:DOWNLOAD_RUNTIME_(?:CANCEL|REMOVED)_KEYS_KEY|READER_IMAGE_EXTENSIONS|DOWNLOAD_STATUS_[A-Z_]+|DOWNLOAD_(?:PAGE_RETRY_LIMIT|DEFAULT_LABEL|MAX_CONCURRENCY|PROGRESS_UI_INTERVAL_MS|PROGRESS_PERSIST_INTERVAL_MS))\b/.test(line))
   .join('\n').replace(/^export /gm, '');
 const fieldNames = ['downloadPageUrlCache', 'downloadPageTransferFractions'];
 const fields = fieldNames.map((name) => {
@@ -35,7 +36,7 @@ const methods = [
   'shouldStopDownload', 'assertDownloadRunActive', 'toDownloadItem', 'cloneDownloadItem',
   'normalizeDownloadStatus', 'updateDownloadProgress', 'updateDownloadPageTransferFraction',
   'clearDownloadPageTransferFraction', 'clearDownloadTransferProgress', 'downloadPageTransferFractionSum',
-  'fetchDownloadDetail', 'collectDownloadPageUrls', 'downloadPageWithRetry', 'runGalleryDownload',
+  'fetchDownloadDetail', 'collectDownloadPageUrls', 'downloadPageWithRetry', 'runGalleryDownload', 'downloadSiteReady',
   'existingDownloadPath', 'downloadUsesOriginalImage'
 ];
 const harnessSource = stripTypeScriptTypes(`(() => {
@@ -45,8 +46,9 @@ const harnessSource = stripTypeScriptTypes(`(() => {
       ${fields}
       ${methods.map(productionMethod).join('\n')}
     },
-    generations: sharedDownloadRunGenerations,
-    cancelKeys: sharedDownloadCancelKeys,
+    generations: downloadRuntime.runGenerations,
+    cancelKeys: downloadRuntime.cancelKeys,
+    startRequestedKeys: downloadRuntime.startRequestedKeys,
     retryLimit: DOWNLOAD_PAGE_RETRY_LIMIT,
     runtimeCancelKey: DOWNLOAD_RUNTIME_CANCEL_KEYS_KEY
   };
@@ -85,7 +87,7 @@ async function until(predicate) {
 
 function createGallery({ pages = 3, existing = [], previewPlans = [], singlePlans = {},
   failures = {}, detailPlan = undefined, concurrency = 1, taskOverrides = {},
-  verifiedExisting = existing } = {}) {
+  verifiedExisting = existing, hasExCredential = () => false } = {}) {
   const task = item({ pages, total: pages, ...taskOverrides });
   const detail = { ...task, previewPageCount: 1 };
   const files = new Map(existing.map((index) => [index, { original: true, page: index }]));
@@ -102,6 +104,7 @@ function createGallery({ pages = 3, existing = [], previewPlans = [], singlePlan
   let maxActiveSingles = 0;
   let gallery;
   const production = vm.runInNewContext(harnessSource, {
+    downloadRuntime: createDownloadRuntime(),
     // Directory identity writes and migration are exercised against the real
     // filesystem adapter in gallery-download-directory/download-storage tests.
     writeGalleryDirectoryIdentity: () => true,
@@ -116,7 +119,9 @@ function createGallery({ pages = 3, existing = [], previewPlans = [], singlePlan
     },
     clampNumber: (value, minimum, maximum) => Math.min(Math.max(value, minimum), maximum),
     formatByteSize: (value) => `${value}B`,
+    GallerySite: { E: 'e', EX: 'ex' },
     NativeEhClient: {
+      hasExCredential,
       async fetchGalleryDetail() { return detailPlan ? await detailPlan() : detail; },
       async fetchGalleryPreviewPage(site, detailUrl, pageIndex, control) {
         previewCalls.push({ site, detailUrl, pageIndex, control });
@@ -126,7 +131,7 @@ function createGallery({ pages = 3, existing = [], previewPlans = [], singlePlan
       }
     }
   });
-  const key = 'e-123';
+  const key = `${task.site}-${task.gid}`;
   production.generations.set(key, 4);
   const page = new Proxy(new production.Harness(), {
     set(target, property, value) {
@@ -138,7 +143,7 @@ function createGallery({ pages = 3, existing = [], previewPlans = [], singlePlan
   page.downloadItems = [task];
   page.downloadCancelKeys = new Set();
   page.downloadRemovedKeys = new Set();
-  page.downloadStartRequestedKeys = new Set();
+  page.downloadStartRequestedKeys = production.startRequestedKeys;
   page.downloadConcurrency = concurrency;
   page.downloadDirectoryStatus = '';
   page.downloadActiveKey = '';
@@ -149,7 +154,6 @@ function createGallery({ pages = 3, existing = [], previewPlans = [], singlePlan
   };
   page.findDownloadItem = (gid, site) => page.downloadItems.find((current) => current.gid === gid && current.site === site);
   page.nowLabel = () => 'now';
-  page.downloadSiteReady = () => true;
   page.toNativeSummary = (record) => record;
   page.createDownloadRequestControl = (record, generation) => ({
     isCancelled: () => page.shouldStopDownload(record, generation)
@@ -216,6 +220,26 @@ function createGallery({ pages = 3, existing = [], previewPlans = [], singlePlan
   };
   return gallery;
 }
+
+test('EX download rejects a missing shared credential and can retry from the same stale page', async () => {
+  const detailUrl = 'https://exhentai.org/g/123/token/';
+  let sharedCredential = false;
+  const gallery = createGallery({ taskOverrides: { site: 'ex', detailUrl },
+    hasExCredential: (url) => url === detailUrl && sharedCredential });
+  gallery.page.hasExCookie = false;
+  gallery.page.downloadStartRequestedKeys.add('ex-123');
+  await gallery.run();
+  assert.equal(gallery.current.status, 'failed');
+  assert.equal(gallery.page.downloadStartRequestedKeys.has('ex-123'), false);
+  assert.equal(gallery.singleCalls.length, 0);
+
+  sharedCredential = true;
+  gallery.requeue();
+  gallery.page.downloadStartRequestedKeys.add('ex-123');
+  await gallery.run();
+  assert.equal(gallery.current.status, 'complete');
+  assert.equal(gallery.singleCalls.length, 3);
+});
 
 test('collector preserves a missing middle position and refetches until its cache is complete', async () => {
   const gallery = createGallery({ previewPlans: [

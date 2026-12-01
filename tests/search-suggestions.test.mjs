@@ -71,6 +71,7 @@ function createPage() {
     fullScreenWebUrl: '',
     isReady: true,
     loginGate: false,
+    appLockGate: false,
     routeLoading: false,
     persistedQuery: '',
     writeValue(key, value) {
@@ -85,6 +86,7 @@ function createPage() {
     buildSearchTokenFromSuggestion(item) { return item.token; },
     replaceTagSuggestionTail(token) { return token; },
     shouldShowLoginGate() { return this.loginGate; },
+    shouldShowAppLockOverlay() { return this.appLockGate; },
     shouldShowNativeRouteLoading() { return this.routeLoading; },
     shouldAutoLoadSearchWaterfall() { return false; },
     shouldLoadWaterfallByRemainingContent() { return false; }
@@ -244,6 +246,7 @@ test('typing cannot expose suggestions over unrelated pages or blocking overlays
     ['fullScreenWebUrl', 'https://example.com'],
     ['isReady', false],
     ['loginGate', true],
+    ['appLockGate', true],
     ['routeLoading', true]
   ]) {
     const { page } = createPage();

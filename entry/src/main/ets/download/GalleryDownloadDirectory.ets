@@ -1,4 +1,5 @@
 import { fileIo } from '@kit.CoreFileKit';
+import { READER_IMAGE_EXTENSIONS } from '../constants/AppConstants';
 
 export interface GalleryDirectoryIdentity {
   gid: number;
@@ -80,6 +81,37 @@ function normalizedDirectory(path: string): string {
 
 function childDirectory(parent: string, segment: string): string {
   return parent === '/' ? `/${segment}` : `${parent}/${segment}`;
+}
+
+export async function downloadedCoverPath(directoryValue: string, afterPath: string = ''): Promise<string> {
+  const directory = normalizedDirectory(directoryValue);
+  if (directory.length === 0 || directory === '/') {
+    return '';
+  }
+  try {
+    const names = (await fileIo.listFile(directory)).filter((name: string): boolean => {
+      const dot = name.lastIndexOf('.');
+      const stem = name.substring(0, dot);
+      return /^\d+$/.test(stem) && Number(stem) > 0 &&
+        READER_IMAGE_EXTENSIONS.includes(name.substring(dot).toLowerCase());
+    }).sort((left: string, right: string): number =>
+      parseInt(left, 10) - parseInt(right, 10) || left.localeCompare(right));
+    const start = afterPath ? names.indexOf(afterPath.substring(afterPath.lastIndexOf('/') + 1)) + 1 : 0;
+    for (let index = start; index < names.length; index++) {
+      const path = childDirectory(directory, names[index]);
+      try {
+        const stat = await fileIo.stat(path);
+        if (stat.isFile() && stat.size > 0) {
+          return path;
+        }
+      } catch (error) {
+        // A page may have been removed since the listing.
+      }
+    }
+  } catch (error) {
+    // Imported records can outlive the directory they refer to.
+  }
+  return '';
 }
 
 export function isGalleryDirectory(path: string): boolean {

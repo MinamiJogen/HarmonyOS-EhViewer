@@ -39,6 +39,21 @@ export const IMMERSIVE_TOOLBAR_MATERIAL: uiMaterial.Material = new uiMaterial.Im
   colorInvert: true
 });
 
+export const IMMERSIVE_READER_TOP_INFO_MATERIAL: uiMaterial.Material = new uiMaterial.ImmersiveMaterial({
+  style: uiMaterial.ImmersiveStyle.THIN,
+  colorInvert: true,
+  applyShadow: false
+});
+
+export const IMMERSIVE_READER_RETRY_MATERIAL: uiMaterial.Material = new uiMaterial.ImmersiveMaterial({
+  style: uiMaterial.ImmersiveStyle.THIN,
+  materialColor: 'rgba(181,71,8,0.45)',
+  colorInvert: true,
+  applyShadow: false,
+  interactive: true,
+  lightEffect: {}
+});
+
 export const IMMERSIVE_SEGMENT_MATERIAL: uiMaterial.Material = new uiMaterial.ImmersiveMaterial({
   style: uiMaterial.ImmersiveStyle.THIN,
   colorInvert: true,

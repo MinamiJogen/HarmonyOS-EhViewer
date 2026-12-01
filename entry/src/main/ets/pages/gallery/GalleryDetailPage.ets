@@ -37,9 +37,6 @@ export struct GalleryDetailPage {
   @BuilderParam actionsContent: () => void = this.EmptySlot;
   @BuilderParam statusContent: () => void = this.EmptySlot;
   @BuilderParam favoritePanelContent: () => void = this.EmptySlot;
-  @BuilderParam ratingPanelContent: () => void = this.EmptySlot;
-  @BuilderParam torrentPanelContent: () => void = this.EmptySlot;
-  @BuilderParam archivePanelContent: () => void = this.EmptySlot;
   @BuilderParam commentsContent: () => void = this.EmptySlot;
   @BuilderParam previewPagerContent: () => void = this.EmptySlot;
   @BuilderParam previewStripContent: () => void = this.EmptySlot;
@@ -248,9 +245,6 @@ export struct GalleryDetailPage {
       this.InfoActionBlock();
       this.statusContent();
       this.favoritePanelContent();
-      this.ratingPanelContent();
-      this.torrentPanelContent();
-      this.archivePanelContent();
       this.TagsBlock();
       this.commentsContent();
       this.previewStripContent();

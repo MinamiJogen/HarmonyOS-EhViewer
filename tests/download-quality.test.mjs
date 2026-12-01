@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import test from 'node:test';
 import vm from 'node:vm';
+import { createDownloadRuntime } from './download-runtime-fixture.mjs';
 
 // Run production quality-selection and download-control methods in a shared VM.
 // Dialog delivery, reactive storage, and worker startup are simulated boundaries;
@@ -15,7 +16,7 @@ const queueView = readFileSync(new URL('../entry/src/main/ets/download/DownloadQ
 const parserSource = readFileSync(new URL('../entry/src/main/ets/storage/PreferenceParsers.ets', import.meta.url), 'utf8');
 const recordSource = readFileSync(new URL('../entry/src/main/ets/utils/RecordUtils.ets', import.meta.url), 'utf8');
 const globals = source.split('\n')
-  .filter((line) => /^(?:let|const) (?:sharedDownload\w+|DOWNLOAD_RUNTIME_\w+)\b/.test(line)).join('\n');
+  .filter((line) => /^(?:let|const) (?:DOWNLOAD_RUNTIME_\w+)\b/.test(line)).join('\n');
 const constants = [...appConstants.split('\n'), ...modelConstants.split('\n'), ...queueView.split('\n')]
   .filter((line) => /^export const (?:DOWNLOAD_STATUS_\w+|DOWNLOAD_VIEW_\w+|DOWNLOAD_DEFAULT_LABEL|DOWNLOAD_ROUTE_\w+|LIBRARY_DOWNLOADS)\b/.test(line))
   .join('\n').replace(/^export /gm, '');
@@ -87,20 +88,20 @@ const harnessSource = stripTypeScriptTypes(`(() => {
     },
     seed(items: DownloadQueueItem[], running: boolean, activeKey: string,
       waitKeys: string[] = [], startKeys: string[] = []): void {
-      sharedDownloadItemsSnapshot = items;
-      sharedDownloadItemsInitialized = true;
-      sharedDownloadWorkerRunning = running;
-      sharedDownloadActiveKey = activeKey;
-      sharedDownloadWaitKeys = waitKeys;
-      sharedDownloadStartRequestedKeys.clear();
-      for (const key of startKeys) sharedDownloadStartRequestedKeys.add(key);
+      downloadRuntime.itemsSnapshot = items;
+      downloadRuntime.itemsInitialized = true;
+      downloadRuntime.workerRunning = running;
+      downloadRuntime.activeKey = activeKey;
+      downloadRuntime.waitKeys = waitKeys;
+      downloadRuntime.startRequestedKeys.clear();
+      for (const key of startKeys) downloadRuntime.startRequestedKeys.add(key);
     },
     worker(running: boolean, activeKey: string): void {
-      sharedDownloadWorkerRunning = running;
-      sharedDownloadActiveKey = activeKey;
+      downloadRuntime.workerRunning = running;
+      downloadRuntime.activeKey = activeKey;
     },
     flushPersistence(): Promise<void> {
-      return sharedDownloadPersistQueue;
+      return downloadRuntime.persistQueue;
     }
   };
 })()`);
@@ -128,6 +129,7 @@ function createRuntime() {
   let dialogThrows = false;
   let revision = 0;
   const runtime = vm.runInNewContext(harnessSource, {
+    downloadRuntime: createDownloadRuntime(),
     IMMERSIVE_DIALOG_MATERIAL: selectedMaterial,
     $r: (name) => ({ resource: name }),
     DialogButtonStyle: { DEFAULT: 'default', HIGHLIGHT: 'highlight' },

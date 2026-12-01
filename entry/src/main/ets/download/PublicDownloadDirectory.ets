@@ -43,15 +43,20 @@ function directoryFromUri(uri: string): PublicDownloadDirectory {
   return new PublicDownloadDirectory(uri, path);
 }
 
-async function resolveDirectory(context: common.UIAbilityContext): Promise<PublicDownloadDirectory> {
+async function resolveDirectory(context?: common.UIAbilityContext): Promise<PublicDownloadDirectory> {
   const cached = sharedDirectory;
   if (cached) {
     if (await directoryAvailable(cached)) {
       return cached;
     }
-    sharedDirectory = undefined;
+    if (sharedDirectory === cached) {
+      sharedDirectory = undefined;
+    }
   }
 
+  if (!context) {
+    throw new Error('无法取得当前应用上下文');
+  }
   // DOWNLOAD creates Download/<bundle name> and grants persistent access.
   // The system returns the already-created directory, not a private fallback.
   // https://developer.huawei.com/consumer/cn/doc/harmonyos-guides/save-user-file
@@ -69,10 +74,13 @@ async function resolveDirectory(context: common.UIAbilityContext): Promise<Publi
   return directory;
 }
 
-export function getPublicDownloadDirectory(context: common.UIAbilityContext): Promise<PublicDownloadDirectory> {
+export function getPublicDownloadDirectory(context?: common.UIAbilityContext): Promise<PublicDownloadDirectory> {
   const pending = directoryRequest;
   if (pending) {
     return pending;
+  }
+  if (!context) {
+    return resolveDirectory();
   }
   const request = resolveDirectory(context).finally((): void => {
     directoryRequest = undefined;

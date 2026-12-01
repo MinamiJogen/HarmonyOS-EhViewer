@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import test from 'node:test';
 import vm from 'node:vm';
+import { createDownloadRuntime } from './download-runtime-fixture.mjs';
 
 // Execute the production cancellation, retry, HTTP, and page-commit methods.
 // Also execute the native original-image resolver in the Index page pipeline.
@@ -43,7 +44,7 @@ function nativeFunction(name) {
 }
 
 const constants = [...source.split('\n'), ...modelSource.split('\n'), ...appConstants.split('\n')]
-  .filter((line) => /^(?:export )?const (?:sharedDownload(?:CancelKeys|RemovedKeys|RunGenerations|ActiveRequests|RequestCancelSignals)|DOWNLOAD_RUNTIME_(?:CANCEL|REMOVED)_KEYS_KEY|DOWNLOAD_STATUS_[A-Z_]+|DOWNLOAD_PAGE_RETRY_LIMIT|DOWNLOAD_IMAGE_RESPONSE_MAX_BYTES|READER_IMAGE_EXTENSIONS)\b/.test(line))
+  .filter((line) => /^(?:export )?const (?:DOWNLOAD_RUNTIME_(?:CANCEL|REMOVED)_KEYS_KEY|DOWNLOAD_STATUS_[A-Z_]+|DOWNLOAD_PAGE_RETRY_LIMIT|DOWNLOAD_IMAGE_RESPONSE_MAX_BYTES|READER_IMAGE_EXTENSIONS)\b/.test(line))
   .join('\n').replace(/^export /gm, '');
 const methods = [
   'downloadKey', 'findDownloadIndex', 'findDownloadItem', 'currentDownloadRunGeneration',
@@ -71,15 +72,15 @@ const harnessSource = stripTypeScriptTypes(`(() => {
       ${requestRegistryField}
       ${methods.map(productionMethod).join('\n')}
     },
-    cancelKeys: sharedDownloadCancelKeys,
-    removedKeys: sharedDownloadRemovedKeys,
-    generations: sharedDownloadRunGenerations,
+    cancelKeys: downloadRuntime.cancelKeys,
+    removedKeys: downloadRuntime.removedKeys,
+    generations: downloadRuntime.runGenerations,
     retryLimit: DOWNLOAD_PAGE_RETRY_LIMIT,
     runtimeCancelKey: DOWNLOAD_RUNTIME_CANCEL_KEYS_KEY,
     runtimeRemovedKey: DOWNLOAD_RUNTIME_REMOVED_KEYS_KEY,
     fetchOriginalImageUrl: NativeOriginalRequest.fetchOriginalImageUrl,
-    activeRequests: sharedDownloadActiveRequests,
-    cancelSignals: sharedDownloadRequestCancelSignals
+    activeRequests: downloadRuntime.activeRequests,
+    cancelSignals: downloadRuntime.requestCancelSignals
   };
 })()`);
 
@@ -125,6 +126,7 @@ function createDownload({ plans = [], originalPlans = [], metadata = undefined, 
   let nextDescriptor = 1;
   let harness;
   const production = vm.runInNewContext(harnessSource, {
+    downloadRuntime: createDownloadRuntime(),
     setTimeout, clearTimeout,
     recordOriginalDownloadPage(dir, identity, pageIndex, result) {
       originalReceipts.push({ dir, identity, pageIndex, result });

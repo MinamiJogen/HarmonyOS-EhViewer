@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import test from 'node:test';
 import vm from 'node:vm';
+import { createDownloadRuntime } from './download-runtime-fixture.mjs';
 
 // Execute the production refresh/bootstrap, canonical snapshot, controls, and
 // persistence methods. Deferred DAO reads model routed pages interleaving with
@@ -31,7 +32,7 @@ function productionFunction(text, name) {
 }
 
 const globals = source.split('\n')
-  .filter((line) => /^(?:let|const) (?:sharedDownload\w+|DOWNLOAD_RUNTIME_\w+)\b/.test(line)).join('\n');
+  .filter((line) => /^(?:let|const) (?:DOWNLOAD_RUNTIME_\w+)\b/.test(line)).join('\n');
 const constants = modelSource.split('\n')
   .filter((line) => /^export const (?:DOWNLOAD_STATUS_\w+|DOWNLOAD_DEFAULT_LABEL)\b/.test(line))
   .join('\n').replace(/^export /gm, '');
@@ -81,13 +82,13 @@ const harnessSource = stripTypeScriptTypes(`(() => {
       ${methods.map(productionMethod).join('\n')}
     },
     seed(items: DownloadQueueItem[], running: boolean = false, activeKey: string = ''): void {
-      sharedDownloadItemsSnapshot = items;
-      sharedDownloadItemsInitialized = true;
-      sharedDownloadWorkerRunning = running;
-      sharedDownloadActiveKey = activeKey;
+      downloadRuntime.itemsSnapshot = items;
+      downloadRuntime.itemsInitialized = true;
+      downloadRuntime.workerRunning = running;
+      downloadRuntime.activeKey = activeKey;
     },
-    initialized(): boolean { return sharedDownloadItemsInitialized; },
-    flushPersistence(): Promise<void> { return sharedDownloadPersistQueue; }
+    initialized(): boolean { return downloadRuntime.itemsInitialized; },
+    flushPersistence(): Promise<void> { return downloadRuntime.persistQueue; }
   };
 })()`);
 
@@ -118,6 +119,7 @@ function createRuntime() {
   const viewUpdates = [];
   let revision = 0;
   const runtime = vm.runInNewContext(harnessSource, {
+    downloadRuntime: createDownloadRuntime(),
     AppStorage: {
       has: (key) => storage.has(key), get: (key) => storage.get(key),
       setOrCreate: (key, value) => storage.set(key, value)
@@ -180,7 +182,7 @@ test('adding a sibling while an observer awaits labels preserves the latest cano
   runtime.seed([item()], true, 'e-123');
   const owner = runtime.page();
   const observer = runtime.page([], runtime.dao({ loadLabels: () => labels.promise }));
-  const refresh = observer.syncDownloadStateFromDatabase(false);
+  const refresh = observer.syncDownloadStateFromDatabase();
   assert.equal(observer.downloadStateLoading, true);
   owner.replaceDownloadItem(item({ gid: 456, status: 'waiting', title: 'New sibling' }));
   assert.deepEqual(ids(owner), [123, 456]);
@@ -206,7 +208,7 @@ test('pausing during a label read retains the latest pause command, progress, an
   const observer = runtime.page([], runtime.dao({ loadLabels: () => labels.promise }));
   let destroyed = 0;
   owner.registerDownloadActiveRequest('e-123', { destroy() { destroyed++; } });
-  const refresh = observer.syncDownloadStateFromDatabase(false);
+  const refresh = observer.syncDownloadStateFromDatabase();
   owner.replaceDownloadItem(item({ downloaded: 42, currentPage: 43, currentPageLabel: '43/100' }));
   owner.pauseDownloadItem(item());
   const pausedGeneration = owner.currentDownloadRunGeneration('e-123');
@@ -257,8 +259,8 @@ test('an older refresh resolving last cannot replace newer labels or publish ano
   let calls = 0;
   runtime.seed([item({ status: 'paused' })]);
   const observer = runtime.page([], runtime.dao({ loadLabels: () => ++calls === 1 ? older.promise : newer.promise }));
-  const oldRefresh = observer.syncDownloadStateFromDatabase(false, false);
-  const newRefresh = observer.syncDownloadStateFromDatabase(false, true);
+  const oldRefresh = observer.syncDownloadStateFromDatabase();
+  const newRefresh = observer.syncDownloadStateFromDatabase(true);
   assert.equal(observer.downloadStateLoadSerial, 2);
   newer.resolve([{ label: 'New labels', createdAt: 'new' }]);
   await newRefresh;
@@ -279,8 +281,8 @@ test('an obsolete refresh finishing first cannot clear the newest refresh loadin
   let calls = 0;
   runtime.seed([item({ status: 'paused' })]);
   const observer = runtime.page([], runtime.dao({ loadLabels: () => ++calls === 1 ? older.promise : newer.promise }));
-  const oldRefresh = observer.syncDownloadStateFromDatabase(false);
-  const newRefresh = observer.syncDownloadStateFromDatabase(false);
+  const oldRefresh = observer.syncDownloadStateFromDatabase();
+  const newRefresh = observer.syncDownloadStateFromDatabase();
   older.resolve([{ label: 'Obsolete', createdAt: 'old' }]);
   await oldRefresh;
   assert.equal(observer.downloadStateLoading, true);
@@ -295,7 +297,7 @@ test('an obsolete refresh finishing first cannot clear the newest refresh loadin
 test('a cold page without a DAO cannot publish an empty canonical or bypass a later item DB read', async () => {
   const runtime = createRuntime();
   const observer = runtime.page([], null);
-  await observer.syncDownloadStateFromDatabase(false);
+  await observer.syncDownloadStateFromDatabase();
   assert.equal(runtime.initialized(), false);
   assert.equal(runtime.storage.has('download_runtime_items_snapshot'), false);
   assert.equal(runtime.storage.has('download_runtime_revision'), false);
@@ -303,7 +305,7 @@ test('a cold page without a DAO cannot publish an empty canonical or bypass a la
   assert.equal(observer.downloadStateLoading, false);
   assert.deepEqual(runtime.reads, []);
   observer.localDao = runtime.dao({ loadItems: async () => [item({ status: 'paused', downloaded: 19 })] });
-  await observer.syncDownloadStateFromDatabase(false);
+  await observer.syncDownloadStateFromDatabase();
   assert.deepEqual(runtime.reads, ['items', 'labels']);
   assert.deepEqual(ids(observer), [123]);
   assert.equal(observer.findDownloadItemByKey('e-123').downloaded, 19);
@@ -386,3 +388,22 @@ test('bootstrap falls back to preference tasks without reviving removals or merg
   assert.equal(bootstrap.findDownloadItemByKey('e-789'), undefined);
   assert.equal(runtime.persistence.some((current) => current.gid === 789), false);
 });
+
+for (const source of ['database', 'preferences']) {
+  test(`the first page refresh recovers a stale ${source} task before bootstrap or re-entry can preserve it`, async () => {
+    const runtime = createRuntime();
+    const stored = item({ status: 'downloading', downloaded: 41 });
+    const db = runtime.dao({ loadItems: async () => source === 'database' ? [stored] : [] });
+    if (source === 'preferences') runtime.preferences.set('download_items', JSON.stringify([stored]));
+    const firstPage = runtime.page([], db);
+    await firstPage.syncDownloadStateFromDatabase();
+    await runtime.flushPersistence();
+    assert.equal(runtime.persistence.at(-1).status, 'paused');
+    assert.equal(firstPage.findDownloadItemByKey('e-123').downloaded, 41);
+    const secondPage = runtime.page([], db);
+    await secondPage.loadDownloadState();
+    await secondPage.syncDownloadStateFromDatabase();
+    assert.equal(secondPage.findDownloadItemByKey('e-123').status, 'paused');
+    assert.equal(secondPage.findDownloadItemByKey('e-123').speedBytesPerSecond, 0);
+  });
+}

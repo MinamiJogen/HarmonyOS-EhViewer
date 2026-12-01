@@ -3,6 +3,7 @@ import {
   closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync,
   readdirSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync, writeSync
 } from 'node:fs';
+import { readdir, stat } from 'node:fs/promises';
 import { stripTypeScriptTypes } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -15,9 +16,12 @@ import vm from 'node:vm';
 // and virtual document-provider paths still require a device check.
 const source = readFileSync(new URL(
   '../entry/src/main/ets/download/GalleryDownloadDirectory.ets', import.meta.url), 'utf8');
+const constants = readFileSync(new URL(
+  '../entry/src/main/ets/constants/AppConstants.ets', import.meta.url), 'utf8');
 const harnessSource = stripTypeScriptTypes(`(() => {
+  ${constants.match(/^export (const READER_IMAGE_EXTENSIONS:.*)$/m)[1]}
   ${source.replace(/^import .+;\s*$/gm, '').replace(/\bexport /g, '')}
-  return { galleryDirectorySegment, chooseGalleryDirectory, findGalleryDirectory,
+  return { downloadedCoverPath, galleryDirectorySegment, chooseGalleryDirectory, findGalleryDirectory,
     migrateGalleryDirectory, isGalleryDirectory, writeGalleryDirectoryIdentity };
 })()`);
 const MARKER = '.e-harmony-gallery.json';
@@ -34,6 +38,8 @@ function createModule(t, { root: existingRoot } = {}) {
   const descriptors = new Map();
   const module = vm.runInNewContext(harnessSource, {
     fileIo: {
+      listFile: readdir,
+      stat,
       OpenMode: { READ_WRITE: 2, CREATE: 64, TRUNC: 512 },
       accessSync(path) {
         calls.push({ operation: 'access', path });
@@ -105,6 +111,29 @@ function makeDirectory(module, name, identity) {
 function directoryRenames(module) {
   return module.calls.filter((call) => call.operation === 'rename' && !call.from.endsWith('.json.tmp'));
 }
+
+test('a migrated gallery can display its first downloaded page without remote cover metadata', async (t) => {
+  const module = createModule(t);
+  const old = makeDirectory(module, 'e-123');
+  writeFileSync(join(old, '00000001.jpg'), 'one');
+  writeFileSync(join(old, '00000010.webp'), 'ten');
+  const dir = module.migrateGalleryDirectory(old, item({ title: '封面 #1' }), []);
+  assert.equal(await module.downloadedCoverPath(dir), join(dir, '00000001.jpg'));
+});
+
+test('cover lookup skips temporary and empty files and falls back in numeric page order', async (t) => {
+  const module = createModule(t);
+  const dir = makeDirectory(module, 'ex-123');
+  for (const name of ['00001.jpg.tmp', '.ehviewer', 'cover.jpg', '00001.jpg', '2.WEBP', '10.png']) {
+    writeFileSync(join(dir, name), name === '00001.jpg' ? '' : 'image');
+  }
+  mkdirSync(join(dir, '00001.gif'));
+  assert.equal(await module.downloadedCoverPath(dir), join(dir, '2.WEBP'));
+  assert.equal(await module.downloadedCoverPath(dir, join(dir, '2.WEBP')), join(dir, '10.png'));
+  assert.equal(await module.downloadedCoverPath(dir, join(dir, '10.png')), '');
+  assert.equal(await module.downloadedCoverPath(join(dir, 'missing')), '');
+  assert.equal(await module.downloadedCoverPath(''), '');
+});
 
 test('gallery names retain Chinese, Japanese, spaces and complete emoji', (t) => {
   const module = createModule(t);

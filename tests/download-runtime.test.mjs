@@ -3,9 +3,10 @@ import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import test from 'node:test';
 import vm from 'node:vm';
+import { createDownloadRuntime } from './download-runtime-fixture.mjs';
 
-// Execute Index's production runtime, recovery, and control methods in a shared
-// VM. Multiple harness instances model routed Index views and reactive storage.
+// Re-evaluate Index for each routed view. Ordinary imported modules and
+// AppStorage are shared across views in the same simulated app process.
 // This does not run ArkUI, real network requests, database I/O, or device tasks.
 // Run with Node.js 22.13+: node --test tests/download-runtime.test.mjs
 const source = readFileSync(new URL('../entry/src/main/ets/pages/Index.ets', import.meta.url), 'utf8');
@@ -15,7 +16,7 @@ const queueView = readFileSync(new URL('../entry/src/main/ets/download/DownloadQ
 const parserSource = readFileSync(new URL('../entry/src/main/ets/storage/PreferenceParsers.ets', import.meta.url), 'utf8');
 const recordSource = readFileSync(new URL('../entry/src/main/ets/utils/RecordUtils.ets', import.meta.url), 'utf8');
 const globals = source.split('\n')
-  .filter((line) => /^(?:let|const) (?:sharedDownload\w+|DOWNLOAD_RUNTIME_\w+)\b/.test(line)).join('\n');
+  .filter((line) => /^(?:let|const) (?:DOWNLOAD_RUNTIME_\w+)\b/.test(line)).join('\n');
 const constants = [...appConstants.split('\n'), ...modelConstants.split('\n'), ...queueView.split('\n')]
   .filter((line) => /^export const (?:DOWNLOAD_STATUS_\w+|DOWNLOAD_VIEW_\w+|DOWNLOAD_DEFAULT_LABEL|DOWNLOAD_ROUTE_\w+|LIBRARY_DOWNLOADS)\b/.test(line))
   .join('\n').replace(/^export /gm, '');
@@ -66,9 +67,12 @@ const methods = [
   'recoverInterruptedDownloads', 'replaceDownloadItem', 'replaceDownloadItemInternal', 'updateDownloadProgress',
   'enqueueSharedDownloadWaitKey', 'removeSharedDownloadWaitKey', 'enqueueDownloadWaitKey',
   'currentDownloadRunGeneration', 'bumpDownloadRunGeneration', 'startDownloadItem', 'pauseDownloadItem',
+  'uiAbilityContext', 'ensureDownloadWorker', 'runDownloadWorker', 'nextRunnableDownload',
+  'hasRunnableDownload', 'markDownloadItemRunning',
   'startAllDownloads', 'pauseAllDownloads', 'scheduleDownloadItemPersist', 'scheduleDownloadItemDelete',
   'invalidateDownloadPersistForKey', 'upsertDownloadItemToDatabase', 'deleteDownloadItemFromDatabase',
   'isDownloadItemRunning', 'isDownloadItemQueued', 'updateDownloadPageTransferFraction',
+  'downloadStatusLabel', 'downloadItemStatusLabel',
   'clearDownloadPageTransferFraction', 'clearDownloadTransferProgress', 'downloadPageTransferFractionSum',
   'registerDownloadActiveRequest', 'unregisterDownloadActiveRequest', 'cancelDownloadActiveRequests',
   'toggleGalleryQueue', 'addGalleryDownload', 'importDownloadCsv', 'parseDownloadItems', 'shouldStopDownload',
@@ -85,20 +89,20 @@ const harnessSource = stripTypeScriptTypes(`(() => {
     },
     seed(items: DownloadQueueItem[], running: boolean, activeKey: string,
       waitKeys: string[] = [], startKeys: string[] = []): void {
-      sharedDownloadItemsSnapshot = items;
-      sharedDownloadItemsInitialized = true;
-      sharedDownloadWorkerRunning = running;
-      sharedDownloadActiveKey = activeKey;
-      sharedDownloadWaitKeys = waitKeys;
-      sharedDownloadStartRequestedKeys.clear();
-      for (const key of startKeys) sharedDownloadStartRequestedKeys.add(key);
+      downloadRuntime.itemsSnapshot = items;
+      downloadRuntime.itemsInitialized = true;
+      downloadRuntime.workerRunning = running;
+      downloadRuntime.activeKey = activeKey;
+      downloadRuntime.waitKeys = waitKeys;
+      downloadRuntime.startRequestedKeys.clear();
+      for (const key of startKeys) downloadRuntime.startRequestedKeys.add(key);
     },
     worker(running: boolean, activeKey: string): void {
-      sharedDownloadWorkerRunning = running;
-      sharedDownloadActiveKey = activeKey;
+      downloadRuntime.workerRunning = running;
+      downloadRuntime.activeKey = activeKey;
     },
     flushPersistence(): Promise<void> {
-      return sharedDownloadPersistQueue;
+      return downloadRuntime.persistQueue;
     }
   };
 })()`);
@@ -129,7 +133,8 @@ function createRuntime() {
   const workerStarts = [];
   const toasts = [];
   let revision = 0;
-  const runtime = vm.runInNewContext(harnessSource, {
+  const imports = {
+    downloadRuntime: createDownloadRuntime(),
     AppStorage: {
       has: (key) => storage.has(key),
       get: (key) => storage.get(key),
@@ -139,7 +144,10 @@ function createRuntime() {
     clampNumber: (value, minimum, maximum) => Math.min(Math.max(value, minimum), maximum),
     GallerySite: { E: 'e', EX: 'ex' },
     EhUrl: { galleryDetail: (site, gid, token) => `https://${site}.example/g/${gid}/${token}/` }
-  });
+  };
+  const entry = new vm.Script(harnessSource);
+  const evaluateEntry = () => entry.runInNewContext({ ...imports });
+  const runtime = evaluateEntry();
   const links = {
     downloadRuntimeItemsJson: 'download_runtime_items_snapshot',
     downloadRuntimeActiveKey: 'download_runtime_active_key',
@@ -147,13 +155,22 @@ function createRuntime() {
     downloadRuntimeRevision: 'download_runtime_revision'
   };
 
-  function page(items = [], { realPersistence = false } = {}) {
-    const page = new Proxy(new runtime.Harness(), {
+  function page(items = [], { realPersistence = false, rejectDetachedState = false } = {}) {
+    const disposedProperties = new Set(['downloadItems', 'downloadQueueRevision', 'downloadRuntimeRevision',
+      'downloadRuntimeItemsJson', 'downloadManagerStatus', 'isReady', 'downloadViewMode']);
+    const { Harness } = evaluateEntry();
+    const page = new Proxy(new Harness(), {
       get(target, property, receiver) {
+        if (rejectDetachedState && target.downloadPageDetached && disposedProperties.has(property)) {
+          throw new Error(`Read from popped route: ${property}`);
+        }
         if (links[property] && storage.has(links[property])) return storage.get(links[property]);
         return Reflect.get(target, property, receiver);
       },
       set(target, property, value) {
+        if (rejectDetachedState && target.downloadPageDetached && disposedProperties.has(property)) {
+          throw new Error(`Write to popped route: ${property}`);
+        }
         if (links[property]) storage.set(links[property], value);
         target[property] = value;
         return true;
@@ -177,6 +194,47 @@ function createRuntime() {
   }
   return { ...runtime, page, storage, preferences, persistence, workerStarts, toasts };
 }
+
+test('adding from another page starts the queued download after the worker owner has detached', async () => {
+  const runtime = createRuntime();
+  runtime.seed([], false, '');
+  const owner = runtime.page();
+  const observer = runtime.page();
+  const production = Object.getPrototypeOf(owner);
+  const abilityContext = {};
+  const finishFirst = deferred();
+  const started = [];
+  let workerCompletion;
+  let ownerAttached = true;
+  owner.getUIContext = () => {
+    if (!ownerAttached) throw new Error('page detached');
+    return { getHostContext: () => abilityContext };
+  };
+  owner.runDownloadWorker = (context) => {
+    workerCompletion = production.runDownloadWorker.call(owner, context);
+  };
+  owner.runGalleryDownload = async (task, generation, context) => {
+    started.push({ gid: task.gid, generation, context });
+    if (task.gid === 123) await finishFirst.promise;
+  };
+  owner.ensureDownloadWorker = production.ensureDownloadWorker;
+  observer.ensureDownloadWorker = production.ensureDownloadWorker;
+  observer.updateDownloadStatePolling = () => {};
+
+  owner.addGalleryDownload(item(), 'compressed');
+  assert.deepEqual(started, [{ gid: 123, generation: 1, context: abilityContext }]);
+  ownerAttached = false;
+  observer.addGalleryDownload(item({ gid: 456 }), 'compressed');
+  assert.equal(observer.isDownloadItemQueued(observer.findDownloadItemByKey('e-456')), true);
+  finishFirst.resolve();
+  await workerCompletion;
+
+  assert.deepEqual(started, [
+    { gid: 123, generation: 1, context: abilityContext },
+    { gid: 456, generation: 1, context: abilityContext }
+  ]);
+  assert.equal(runtime.storage.get('download_runtime_worker_running'), false);
+});
 
 test('opening another Index initializes only absent storage keys and preserves active controls', () => {
   const runtime = createRuntime();
@@ -621,4 +679,77 @@ test('the production preferences parser restores every task in a queue beyond th
   assert.equal(parsed.at(-1).downloaded, tasks.at(-1).downloaded);
   assert.equal(parsed.at(-1).downloadDir, tasks.at(-1).downloadDir);
   assert.equal(parsed.at(-1).pageErrors[0].message, 'retry this page');
+});
+
+test('reopening the download page after Continue shows live task details through completion', async () => {
+  const runtime = createRuntime();
+  const interrupted = item({ status: 'paused', pages: 2, total: 2, downloaded: 0,
+    lastAction: '下载中断，点继续恢复' });
+  runtime.seed([interrupted], false, '');
+  const owner = runtime.page([], { rejectDetachedState: true });
+  const production = Object.getPrototypeOf(owner);
+  const firstPage = deferred();
+  const finish = deferred();
+  const progressSaved = deferred();
+  let completion;
+  owner.ensureDownloadWorker = production.ensureDownloadWorker;
+  owner.runDownloadWorker = (context) => { completion = production.runDownloadWorker.call(owner, context); };
+  owner.runGalleryDownload = async (task) => {
+    await firstPage.promise;
+    owner.updateDownloadProgress(task, 'downloading', 1, 2, 0, '已下载第 1 页', 1, 100, 1, task.downloadDir, '', []);
+    progressSaved.resolve();
+    await finish.promise;
+    owner.updateDownloadProgress(task, 'complete', 2, 2, 0, '下载完成', 2, 0, 0, task.downloadDir, '', []);
+  };
+  owner.startDownloadItem(interrupted);
+  assert.equal(runtime.storage.get('download_runtime_worker_running'), true);
+  owner.downloadPageDetached = true;
+  const reopened = runtime.page([interrupted]);
+  assert.notEqual(Object.getPrototypeOf(owner), Object.getPrototypeOf(reopened));
+  firstPage.resolve();
+  await Promise.race([progressSaved.promise, completion]);
+  const active = reopened.findDownloadItemByKey('e-123');
+  assert.equal(reopened.isDownloadItemRunning(active), true);
+  assert.equal(reopened.downloadItemStatusLabel(active), '下载中');
+  assert.equal(active.lastAction, '已下载第 1 页');
+  assert.equal(active.error, '');
+  assert.equal(active.downloaded, 1);
+  finish.resolve();
+  await completion;
+  const reentered = runtime.page([interrupted]);
+  const completed = reentered.findDownloadItemByKey('e-123');
+  assert.equal(completed.status, 'complete');
+  assert.equal(reentered.downloadItemStatusLabel(completed), '完成');
+  assert.equal(completed.lastAction, '下载完成');
+  assert.equal(completed.downloaded, 2);
+  assert.equal(runtime.persistence.at(-1).status, 'complete');
+  assert.equal(runtime.storage.get('download_runtime_worker_running'), false);
+});
+
+test('a worker exception records a retryable failure and continues with the next queued gallery', async () => {
+  const runtime = createRuntime();
+  runtime.seed([], false, '');
+  const owner = runtime.page();
+  const production = Object.getPrototypeOf(owner);
+  const gate = deferred();
+  let completion;
+  owner.ensureDownloadWorker = production.ensureDownloadWorker;
+  owner.updateDownloadStatePolling = () => {};
+  owner.runDownloadWorker = (context) => { completion = production.runDownloadWorker.call(owner, context); };
+  owner.runGalleryDownload = async (task) => {
+    if (task.gid === 123) {
+      await gate.promise;
+      throw new Error('failed to prepare transfer');
+    }
+    owner.updateDownloadProgress(task, 'complete', 100, 100, 0, 'done', 100, 0, 0, task.downloadDir, '', []);
+  };
+  owner.addGalleryDownload(item(), 'compressed');
+  owner.addGalleryDownload(item({ gid: 456 }), 'compressed');
+  gate.resolve();
+  await completion;
+  const first = owner.findDownloadItemByKey('e-123');
+  assert.equal(first.status, 'failed');
+  assert.match(first.error, /failed to prepare transfer/);
+  assert.equal(owner.findDownloadItemByKey('e-456').status, 'complete');
+  assert.equal(runtime.storage.get('download_runtime_active_key'), '');
 });

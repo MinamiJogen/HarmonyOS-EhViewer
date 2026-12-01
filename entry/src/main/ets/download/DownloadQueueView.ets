@@ -8,6 +8,7 @@ import {
   DownloadQueueItem
 } from './DownloadModels';
 import { ContentTransition } from '../components/ContentTransition';
+import { DownloadedGalleryCover } from './DownloadedGalleryCover';
 import { feedbackTransition, listItemTransition } from '../styles/Transitions';
 
 export const DOWNLOAD_VIEW_DOWNLOADED: string = 'downloaded';
@@ -41,7 +42,7 @@ export struct DownloadQueueView {
   @Prop activeLoading: boolean = false;
   activeScroller: Scroller = new Scroller();
   @State private containerWidth: number = 0;
-  private itemsByKey: Map<string, DownloadQueueItem> = new Map();
+  @State private itemsByKey: Map<string, DownloadQueueItem> = new Map();
 
   imageUrlForCover: DownloadQueueStringResolver = (value: string): string => value;
   siteDisplayNameForItem: DownloadQueueItemStringResolver = (item: DownloadQueueItem): string => item.site;
@@ -55,8 +56,6 @@ export struct DownloadQueueView {
   isItemQueued: DownloadQueueItemBooleanResolver = (_item: DownloadQueueItem): boolean => false;
 
   onViewModeChange: DownloadQueueTextChange = (_value: string): void => {};
-  onStartAll: DownloadQueueCommand = (): void => {};
-  onPauseAll: DownloadQueueCommand = (): void => {};
   onOpenDownloadDirectory: DownloadQueueCommand = (): void => {};
   onStartItem: DownloadQueueItemAction = (_item: DownloadQueueItem): void => {};
   onPauseItem: DownloadQueueItemAction = (_item: DownloadQueueItem): void => {};
@@ -78,8 +77,6 @@ export struct DownloadQueueView {
   private latestItem(item: DownloadQueueItem): DownloadQueueItem {
     // Stable ForEach keys retain their initial item closure. Resolve current
     // snapshots without remounting cards on status or progress updates.
-    this.items;
-    this.revision;
     return this.itemsByKey.get(this.itemRenderKey(item)) || item;
   }
 
@@ -223,15 +220,6 @@ export struct DownloadQueueView {
       return '继续';
     }
     return '开始';
-  }
-
-  private canStartAll(): boolean {
-    return this.refreshAwareNumber(
-      this.activeItems().some((item: DownloadQueueItem) => !this.shouldPauseItem(item)) ? 1 : 0) === 1;
-  }
-
-  private canPauseAll(): boolean {
-    return this.activeItems().some((item: DownloadQueueItem) => this.shouldPauseItem(item));
   }
 
   private lengthToNumber(value: Length): number {
@@ -436,32 +424,14 @@ export struct DownloadQueueView {
   }
 
   @Builder
-  private DownloadCover(item: DownloadQueueItem): void {
-    if (item.cover.length > 0) {
-      Image(this.imageUrlForCover(item.cover))
-        .width('100%')
-        .height(this.coverHeight(item))
-        .borderRadius(8)
-        .clip(true)
-        .objectFit(ImageFit.Cover);
-    } else {
-      Column() {
-        Text('无封面')
-          .fontSize(12)
-          .fontColor('#9A7D8A');
-      }
-      .width('100%')
-      .height(154)
-      .justifyContent(FlexAlign.Center)
-      .backgroundColor('#F3E3EA')
-      .borderRadius(8);
-    }
-  }
-
-  @Builder
   private DownloadedCard(item: DownloadQueueItem): void {
     Column({ space: 8 }) {
-      this.DownloadCover(item);
+      DownloadedGalleryCover({
+        directory: this.latestItem(item).downloadDir,
+        fallbackUrl: this.latestItem(item).cover,
+        imageUrlForCover: this.imageUrlForCover,
+        coverHeight: this.coverHeight(item)
+      });
       Text(item.title.length > 0 ? item.title : `${item.gid}`)
         .fontSize(14)
         .fontWeight(FontWeight.Medium)
@@ -790,21 +760,6 @@ export struct DownloadQueueView {
             ListItemGroup({ header: this.GroupHeader('下载概览'), style: ListItemGroupStyle.CARD }) {
               ListItem({ style: ListItemStyle.CARD }) {
                 this.TotalProgressBlock();
-              }
-              .height(undefined);
-              ListItem({ style: ListItemStyle.CARD }) {
-                Row({ space: 12 }) {
-                  this.TextActionButton((): Resource => $r('sys.symbol.play_fill'),
-                    (): string => '全部开始', (): boolean => true, () => {
-                    this.onStartAll();
-                  }, (): boolean => this.canStartAll());
-                  this.TextActionButton((): Resource => $r('sys.symbol.pause_fill'),
-                    (): string => '全部暂停', (): boolean => false, () => {
-                    this.onPauseAll();
-                  }, (): boolean => this.canPauseAll());
-                }
-                .width('100%')
-                .padding({ left: 16, right: 16, top: 4, bottom: 16 });
               }
               .height(undefined);
             }

@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import test from 'node:test';
 import vm from 'node:vm';
+import { createDownloadRuntime } from './download-runtime-fixture.mjs';
 
 // Execute DownloadQueueView's production snapshot methods and item callbacks,
 // plus Index's actual running/pending resolvers against controlled worker state.
@@ -111,7 +112,8 @@ const runtimeHarnessSource = stripTypeScriptTypes(`(() => {
   return class DownloadRuntimeHarness {
     ${runtimeFields.join('\n')}
     ${['downloadKey', 'isRuntimeStringArrayMarked', 'isDownloadKeyCancelled', 'isDownloadKeyRemoved',
-      'isDownloadKeyRunningInCurrentProcess', 'isDownloadItemRunning', 'isDownloadItemQueued'].map(pageMethod).join('\n')}
+      'isDownloadKeyRunningInCurrentProcess', 'isDownloadItemRunning', 'isDownloadItemQueued',
+      'effectiveDownloadViewMode', 'emptyNavigationMenuContent', 'downloadNavigationMenuContent'].map(pageMethod).join('\n')}
     captureRunningResolver() { return ${runtimeResolverBinding('isItemRunning')}; }
     captureQueuedResolver() { return ${runtimeResolverBinding('isItemQueued')}; }
   };
@@ -142,17 +144,16 @@ function createQueue(items) {
   });
   const queue = new Harness();
   const runtimeContext = {
-    sharedDownloadWorkerRunning: false,
-    sharedDownloadActiveKey: '',
-    sharedDownloadWaitKeys: [],
-    sharedDownloadStartRequestedKeys: new Set(),
-    sharedDownloadCancelKeys: new Set(),
-    sharedDownloadRemovedKeys: new Set()
+    $r: (name) => name,
+    downloadRuntime: createDownloadRuntime()
   };
   const RuntimeHarness = vm.runInNewContext(runtimeHarnessSource, runtimeContext);
   const runtime = new RuntimeHarness();
   // Persistent runtime storage is an external input; these tests start unmarked.
   runtime.runtimeStringArray = (_key) => [];
+  runtime.downloadViewMode = 'active';
+  runtime.downloadItemsSource = () => queue.items;
+  runtime.neutralTitleBarMenuSymbol = (symbol) => symbol;
   const actions = [];
   queue.items = items;
   queue.statusLabelForItem = (current) => current.status;
@@ -177,10 +178,11 @@ function createQueue(items) {
     runtimeContext,
     configureRuntime({ workerRunning = false, activeItem, pendingItems = [], startRequestedItems = [] } = {}) {
       const key = (current) => runtime.downloadKey(current.gid, current.site);
-      runtimeContext.sharedDownloadWorkerRunning = workerRunning;
-      runtimeContext.sharedDownloadActiveKey = activeItem ? key(activeItem) : '';
-      runtimeContext.sharedDownloadWaitKeys = pendingItems.map(key);
-      runtimeContext.sharedDownloadStartRequestedKeys = new Set(startRequestedItems.map(key));
+      runtimeContext.downloadRuntime.workerRunning = workerRunning;
+      runtimeContext.downloadRuntime.activeKey = activeItem ? key(activeItem) : '';
+      runtimeContext.downloadRuntime.waitKeys = pendingItems.map(key);
+      runtimeContext.downloadRuntime.startRequestedKeys.clear();
+      for (const entry of startRequestedItems) runtimeContext.downloadRuntime.startRequestedKeys.add(key(entry));
       queue.revision++;
     },
     replaceItems(nextItems) {
@@ -190,6 +192,14 @@ function createQueue(items) {
       queue.revision++;
     }
   };
+}
+
+function canStartAll(runtime) {
+  return runtime.downloadNavigationMenuContent().value.some(({ content }) => content.label === '全部开始' && content.isEnabled);
+}
+
+function canPauseAll(runtime) {
+  return runtime.downloadNavigationMenuContent().value.some(({ content }) => content.label === '全部暂停' && content.isEnabled);
 }
 
 test('retained item closures read replaced status, progress, speed, and remaining snapshots', () => {
@@ -309,16 +319,16 @@ test('cold-start waiting snapshots show start and cannot pause until actually sc
   const command = queue.captureCommandAction(waiting);
   assert.equal(queue.shouldPauseItem(waiting), false);
   assert.equal(queue.itemCommandLabel(waiting), '开始');
-  assert.equal(queue.canStartAll(), true);
-  assert.equal(queue.canPauseAll(), false);
+  assert.equal(canStartAll(harness.runtime), true);
+  assert.equal(canPauseAll(harness.runtime), false);
   command();
   assert.equal(actions.at(-1).kind, 'start');
 
   // A live worker alone does not schedule every persisted waiting snapshot.
   harness.configureRuntime({ workerRunning: true });
   assert.equal(queue.shouldPauseItem(waiting), false);
-  assert.equal(queue.canStartAll(), true);
-  assert.equal(queue.canPauseAll(), false);
+  assert.equal(canStartAll(harness.runtime), true);
+  assert.equal(canPauseAll(harness.runtime), false);
 });
 
 test('actual pending keys and start-requested keys both enable pause and disable redundant start-all', () => {
@@ -332,8 +342,8 @@ test('actual pending keys and start-requested keys both enable pause and disable
     harness.configureRuntime({ workerRunning: true, [schedulingField]: [pending] });
     assert.equal(queue.shouldPauseItem(original), true);
     assert.equal(queue.itemCommandLabel(original), '暂停');
-    assert.equal(queue.canStartAll(), false);
-    assert.equal(queue.canPauseAll(), true);
+    assert.equal(canStartAll(harness.runtime), false);
+    assert.equal(canPauseAll(harness.runtime), true);
     command();
     assert.equal(actions.at(-1).kind, 'pause');
     assert.equal(actions.at(-1).item, pending);
@@ -354,8 +364,8 @@ test('retained waiting callback switches back to start when worker stops despite
   harness.configureRuntime({ pendingItems: [pending], startRequestedItems: [pending] });
   assert.equal(queue.shouldPauseItem(original), false);
   assert.equal(queue.itemCommandLabel(original), '开始');
-  assert.equal(queue.canStartAll(), true);
-  assert.equal(queue.canPauseAll(), false);
+  assert.equal(canStartAll(harness.runtime), true);
+  assert.equal(canPauseAll(harness.runtime), false);
   command();
   assert.equal(actions.at(-1).kind, 'start');
   assert.equal(actions.at(-1).item, pending);
@@ -365,7 +375,7 @@ test('retained waiting callback switches back to start when worker stops despite
   harness.configureRuntime({ pendingItems: [partial] });
   assert.equal(queue.shouldPauseItem(original), false);
   assert.equal(queue.itemCommandLabel(original), '继续');
-  assert.equal(queue.canPauseAll(), false);
+  assert.equal(canPauseAll(harness.runtime), false);
   command();
   assert.equal(actions.at(-1).kind, 'start');
   assert.equal(actions.at(-1).item, partial);
@@ -379,23 +389,44 @@ test('bulk availability follows actual running/pending tasks while paused and fa
   const harness = createQueue([running, pending, complete, deleted]);
   const { queue } = harness;
   harness.configureRuntime({ workerRunning: true, activeItem: running, pendingItems: [pending] });
-  assert.equal(queue.canStartAll(), false);
-  assert.equal(queue.canPauseAll(), true);
+  assert.equal(canStartAll(harness.runtime), false);
+  assert.equal(canPauseAll(harness.runtime), true);
 
   const paused = item({ gid: 5, status: 'paused', downloaded: 10 });
   const failed = item({ gid: 6, status: 'failed', error: 'retry' });
   harness.replaceItems([running, pending, complete, deleted, paused, failed]);
   assert.equal(queue.itemCommandLabel(paused), '继续');
   assert.equal(queue.itemCommandLabel(failed), '重试');
-  assert.equal(queue.canStartAll(), true);
-  assert.equal(queue.canPauseAll(), true);
+  assert.equal(canStartAll(harness.runtime), true);
+  assert.equal(canPauseAll(harness.runtime), true);
 
   harness.replaceItems([paused, failed, complete, deleted]);
-  assert.equal(queue.canStartAll(), true);
-  assert.equal(queue.canPauseAll(), false);
+  assert.equal(canStartAll(harness.runtime), true);
+  assert.equal(canPauseAll(harness.runtime), false);
   harness.replaceItems([complete, deleted]);
-  assert.equal(queue.canStartAll(), false);
-  assert.equal(queue.canPauseAll(), false);
+  assert.equal(canStartAll(harness.runtime), false);
+  assert.equal(canPauseAll(harness.runtime), false);
+});
+
+test('the HDS title menu dispatches the bulk controls only on the active downloads view', () => {
+  const paused = item({ gid: 1, status: 'paused' });
+  const running = item({ gid: 2, status: 'downloading' });
+  const harness = createQueue([paused, running]);
+  const { runtime, actions } = harness;
+  harness.configureRuntime({ workerRunning: true, activeItem: running });
+  runtime.startAllDownloads = () => actions.push('start-all');
+  runtime.pauseAllDownloads = () => actions.push('pause-all');
+
+  runtime.downloadViewMode = 'downloaded';
+  assert.equal(runtime.downloadNavigationMenuContent().value.length, 0);
+  runtime.downloadViewMode = 'active';
+  const menu = runtime.downloadNavigationMenuContent();
+  assert.equal(menu.maxCount, 2);
+  for (const { content } of menu.value) {
+    assert.equal(content.isEnabled, true);
+    content.action();
+  }
+  assert.deepEqual(actions, ['start-all', 'pause-all']);
 });
 
 test('persisted downloading state without an active worker/key is resumable rather than pausable', () => {
@@ -408,8 +439,8 @@ test('persisted downloading state without an active worker/key is resumable rath
     harness.configureRuntime(runtimeState);
     assert.equal(queue.shouldPauseItem(running), false);
     assert.equal(queue.itemCommandLabel(running), '继续');
-    assert.equal(queue.canPauseAll(), false);
-    assert.equal(queue.canStartAll(), true);
+    assert.equal(canPauseAll(harness.runtime), false);
+    assert.equal(canStartAll(harness.runtime), true);
     command();
     assert.equal(actions.at(-1).kind, 'start');
   }
@@ -473,12 +504,12 @@ test('cancelled and removed keys cannot remain pausable through stale pending me
   const key = runtime.downloadKey(pending.gid, pending.site);
   harness.configureRuntime({ workerRunning: true, pendingItems: [pending], startRequestedItems: [pending] });
   assert.equal(queue.shouldPauseItem(pending), true);
-  for (const markedKeys of [runtimeContext.sharedDownloadCancelKeys, runtimeContext.sharedDownloadRemovedKeys,
+  for (const markedKeys of [runtimeContext.downloadRuntime.cancelKeys, runtimeContext.downloadRuntime.removedKeys,
     runtime.downloadCancelKeys, runtime.downloadRemovedKeys]) {
     markedKeys.add(key);
     assert.equal(queue.shouldPauseItem(pending), false);
     assert.equal(queue.itemCommandLabel(pending), '开始');
-    assert.equal(queue.canPauseAll(), false);
+    assert.equal(canPauseAll(runtime), false);
     markedKeys.delete(key);
     assert.equal(queue.shouldPauseItem(pending), true);
   }

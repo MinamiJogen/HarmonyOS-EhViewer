@@ -99,6 +99,15 @@ HarmonyOS EhViewer（鸿蒙 Ehviewer）是一个面向 HarmonyOS 7 / API 26 及�
 
 ## 更新记录
 
+### 1.1.2 (2026-12-01)
+
+- 修复添加下载后偶发需要手动开始、重新进入“下载中”后任务细节误报中断的问题。
+- 已下载画廊直接使用本地页图作为封面，第一页缺失或损坏时会尝试后续页。
+- 新增 GitHub 版本检查，首页可查看更新说明、前往更新或忽略当前版本。“我的”页面支持手动检查更新。
+- 标签翻译优先从 EhTagTranslation/Database 更新，离线时使用缓存或内置词库，同一英文标签可保留多个中文译名。
+- 优化详情页进入“全部预览”的加载和过渡动画，调整首条评论的位置，收藏夹选择器改用主题色。
+- 搜索历史和标签联想、评分、Torrent 和 Archive / H@H 面板改用沉浸光感组件，修复阅读器顶部按钮的异常阴影。
+
 ### 1.1.0 (2026-10-08)
 
 - 适配HarmonyOS 7 (API 26)全新沉浸光感外观，UI更精致，动画更流畅。
@@ -175,7 +184,7 @@ entry/build/default/outputs/default/entry-default-unsigned.hap
 
 本项目的灵感来自 [seven332/EhViewer](https://github.com/seven332/EhViewer)，并参考了 [xiaojieonly/Ehviewer_CN_SXJ](https://github.com/xiaojieonly/Ehviewer_CN_SXJ) 的功能形态与使用体验。
 
-标签翻译与关键词联想功能使用了 [xiaojieonly/EhTagTranslation](https://github.com/xiaojieonly/EhTagTranslation) 的标签翻译数据，并保留了 [Mapaler/EhViewer](https://github.com/Mapaler/EhViewer) 的标签翻译数据源作为备用更新来源。
+标签翻译与关键词联想从 [EhTagTranslation/Database 的 release 分支](https://github.com/EhTagTranslation/Database/tree/release) 更新。无法访问上游时，优先使用最近一次成功更新的本地缓存。随包词库合并了 [xiaojieonly/EhTagTranslation](https://github.com/xiaojieonly/EhTagTranslation) 与 [Mapaler/EhViewer](https://github.com/Mapaler/EhViewer) 的译文，去除相同标签和译名的重复组合，保留同一标签的不同译名。
 
 感谢上述项目及其贡献者对 E-Hentai 浏览器生态的长期维护。
 
