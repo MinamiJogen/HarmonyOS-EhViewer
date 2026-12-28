@@ -4273,16 +4273,12 @@ struct Index {
   }
 
   private async ensureReaderImageCached(page: NativeGalleryImagePage): Promise<string> {
-    const localDownloadUri = this.readerDownloadedImageUri(page.pageIndex);
-    if (localDownloadUri.length > 0) {
-      return localDownloadUri;
-    }
-    const sourceUrl = this.readerSelectedImageUrl(page);
-    const key = this.readerImageCacheKey(page);
-    const cachedUri = this.readerExistingCachedImageUri(page);
+    const cachedUri: string = this.readerExistingCachedImageUri(page);
     if (cachedUri.length > 0) {
       return cachedUri;
     }
+    const sourceUrl: string = this.readerSelectedImageUrl(page);
+    const key: string = this.readerImageCacheKey(page);
     const pending = this.readerImageInFlight.get(key);
     if (pending) {
       return await pending;
