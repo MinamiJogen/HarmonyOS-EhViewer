@@ -2,15 +2,15 @@
   "string": [
     {
       "name": "module_desc",
-      "value": "E-Harmony app module"
+      "value": "EhViewer app module"
     },
     {
       "name": "EntryAbility_desc",
-      "value": "E-Harmony entry ability"
+      "value": "EhViewer entry ability"
     },
     {
       "name": "EntryAbility_label",
-      "value": "E-Harmony"
+      "value": "EhViewer"
     }
   ]
 }

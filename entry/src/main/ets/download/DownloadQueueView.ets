@@ -8,6 +8,13 @@ import {
   DownloadQueueItem
 } from './DownloadModels';
 import { ContentTransition } from '../components/ContentTransition';
+import {
+  WATERFALL_COLUMN_GAP,
+  WATERFALL_ROW_GAP,
+  WaterfallPinchHandler,
+  waterfallCoverHeight,
+  waterfallTemplate
+} from '../components/WaterfallLayout';
 import { DownloadedGalleryCover } from './DownloadedGalleryCover';
 import { feedbackTransition, listItemTransition } from '../styles/Transitions';
 
@@ -25,11 +32,6 @@ export type DownloadQueueBooleanResolver = () => boolean;
 export type DownloadQueueLabelResolver = () => string;
 export type DownloadQueueSymbolResolver = () => Resource;
 
-const DOWNLOAD_WATERFALL_MIN_COLUMNS: number = 2;
-const DOWNLOAD_WATERFALL_COLUMN_GAP: number = 10;
-const DOWNLOAD_WATERFALL_ROW_GAP: number = 12;
-const DOWNLOAD_WATERFALL_PREFERRED_ITEM_WIDTH: number = 176;
-
 @Component
 export struct DownloadQueueView {
   @Prop @Watch('handleItemsChanged') items: DownloadQueueItem[] = [];
@@ -41,7 +43,10 @@ export struct DownloadQueueView {
   @Prop activeContentEndOffset: number = 0;
   @Prop activeLoading: boolean = false;
   activeScroller: Scroller = new Scroller();
-  @State private containerWidth: number = 0;
+  @Prop contentWidth: number = 0;
+  @Prop largeCards: boolean = false;
+  onPinch: WaterfallPinchHandler = (_event: GestureEvent, _flow: Scroller): void => {};
+  private readonly flowScroller: Scroller = new Scroller();
   @State private itemsByKey: Map<string, DownloadQueueItem> = new Map();
 
   imageUrlForCover: DownloadQueueStringResolver = (value: string): string => value;
@@ -222,106 +227,6 @@ export struct DownloadQueueView {
     return '开始';
   }
 
-  private lengthToNumber(value: Length): number {
-    if (typeof value === 'number') {
-      return value;
-    }
-    if (typeof value === 'string') {
-      const parsed = Number.parseFloat(value);
-      return Number.isFinite(parsed) ? parsed : 0;
-    }
-    return 0;
-  }
-
-  private updateContainerWidth(value: Length): void {
-    const nextWidth = this.lengthToNumber(value);
-    if (nextWidth <= 0) {
-      return;
-    }
-    if (Math.abs(nextWidth - this.containerWidth) >= 1) {
-      this.containerWidth = nextWidth;
-    }
-  }
-
-  private itemWidthForColumns(width: number, columns: number): number {
-    if (columns <= 0) {
-      return width;
-    }
-    return (width - DOWNLOAD_WATERFALL_COLUMN_GAP * (columns - 1)) / columns;
-  }
-
-  private columnCount(): number {
-    if (this.containerWidth <= 0) {
-      return DOWNLOAD_WATERFALL_MIN_COLUMNS;
-    }
-    let bestColumns = DOWNLOAD_WATERFALL_MIN_COLUMNS;
-    let bestDistance = Math.abs(this.itemWidthForColumns(this.containerWidth, bestColumns) -
-      DOWNLOAD_WATERFALL_PREFERRED_ITEM_WIDTH);
-    const widestUsefulColumns = Math.max(
-      DOWNLOAD_WATERFALL_MIN_COLUMNS,
-      Math.ceil((this.containerWidth + DOWNLOAD_WATERFALL_COLUMN_GAP) /
-        (DOWNLOAD_WATERFALL_PREFERRED_ITEM_WIDTH + DOWNLOAD_WATERFALL_COLUMN_GAP)) + 1
-    );
-    for (let columns = DOWNLOAD_WATERFALL_MIN_COLUMNS + 1; columns <= widestUsefulColumns; columns++) {
-      const distance = Math.abs(this.itemWidthForColumns(this.containerWidth, columns) -
-        DOWNLOAD_WATERFALL_PREFERRED_ITEM_WIDTH);
-      if (distance < bestDistance) {
-        bestColumns = columns;
-        bestDistance = distance;
-      }
-    }
-    return bestColumns;
-  }
-
-  private columnsTemplate(): string {
-    const columns = this.columnCount();
-    let template = '';
-    for (let index = 0; index < columns; index++) {
-      template = template.length > 0 ? `${template} 1fr` : '1fr';
-    }
-    return template;
-  }
-
-  private coverHeight(item: DownloadQueueItem): number {
-    if (item.pages > 120) {
-      return 208;
-    }
-    if (item.pages > 80) {
-      return 188;
-    }
-    return 154;
-  }
-
-  private downloadedCardHeight(item: DownloadQueueItem): number {
-    return this.coverHeight(item) + 118;
-  }
-
-  private downloadedWaterfallHeight(): number {
-    const items = this.downloadedItems();
-    const columns = this.columnCount();
-    const columnHeights: number[] = [];
-    for (let index = 0; index < columns; index++) {
-      columnHeights.push(0);
-    }
-    for (let itemIndex = 0; itemIndex < items.length; itemIndex++) {
-      let targetColumn = 0;
-      for (let columnIndex = 1; columnIndex < columns; columnIndex++) {
-        if (columnHeights[columnIndex] < columnHeights[targetColumn]) {
-          targetColumn = columnIndex;
-        }
-      }
-      if (columnHeights[targetColumn] > 0) {
-        columnHeights[targetColumn] += DOWNLOAD_WATERFALL_ROW_GAP;
-      }
-      columnHeights[targetColumn] += this.downloadedCardHeight(items[itemIndex]);
-    }
-    let total = 0;
-    for (let index = 0; index < columnHeights.length; index++) {
-      total = Math.max(total, columnHeights[index]);
-    }
-    return Math.max(180, total);
-  }
-
   @Builder
   private GroupHeader(title: string): void {
     Text(title)
@@ -430,7 +335,7 @@ export struct DownloadQueueView {
         directory: this.latestItem(item).downloadDir,
         fallbackUrl: this.latestItem(item).cover,
         imageUrlForCover: this.imageUrlForCover,
-        coverHeight: this.coverHeight(item)
+        coverHeight: waterfallCoverHeight(item.pages, this.contentWidth, this.largeCards)
       });
       Text(item.title.length > 0 ? item.title : `${item.gid}`)
         .fontSize(14)
@@ -477,7 +382,7 @@ export struct DownloadQueueView {
 
   @Builder
   private DownloadedWaterfall(): void {
-    WaterFlow() {
+    WaterFlow({ scroller: this.flowScroller, footer: this.FileManagerButton }) {
       ForEach(this.downloadedItems(), (item: DownloadQueueItem) => {
         FlowItem() {
           this.DownloadedCard(item);
@@ -486,15 +391,16 @@ export struct DownloadQueueView {
       }, (item: DownloadQueueItem) => this.itemRenderKey(item));
     }
     .width('100%')
-    .height(this.downloadedWaterfallHeight())
-    .columnsTemplate(this.columnsTemplate())
-    .columnsGap(DOWNLOAD_WATERFALL_COLUMN_GAP)
-    .rowsGap(DOWNLOAD_WATERFALL_ROW_GAP)
-    .onAreaChange((_oldValue: Area, newValue: Area) => {
-      this.updateContainerWidth(newValue.width);
-    })
-    .edgeEffect(EdgeEffect.Spring)
-    .nestedScroll({ scrollForward: NestedScrollMode.PARENT_FIRST, scrollBackward: NestedScrollMode.SELF_FIRST });
+    .height(LayoutPolicy.fixAtIdealSize)
+    .columnsTemplate(waterfallTemplate(this.contentWidth, this.largeCards))
+    .columnsGap(WATERFALL_COLUMN_GAP)
+    .rowsGap(WATERFALL_ROW_GAP)
+    .enableScrollInteraction(false)
+    .scrollBar(BarState.Off)
+    .gesture(PinchGesture({ fingers: 2 })
+      .onActionEnd((event: GestureEvent) => {
+        this.onPinch(event, this.flowScroller);
+      }));
   }
 
   @Builder
@@ -723,13 +629,7 @@ export struct DownloadQueueView {
     if (this.downloadedItems().length === 0) {
       this.DownloadedEmptyPage();
     } else {
-      Column({ space: 12 }) {
-        this.DownloadedWaterfall();
-        this.FileManagerButton();
-      }
-      .width('100%')
-      .justifyContent(FlexAlign.Start)
-      .alignItems(HorizontalAlign.Start);
+      this.DownloadedWaterfall();
     }
   }
 

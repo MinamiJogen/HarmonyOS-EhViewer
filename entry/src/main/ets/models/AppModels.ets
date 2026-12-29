@@ -1,5 +1,3 @@
-import { NativeGalleryImagePage } from '../ehviewer/EhNative';
-
 export interface QuickLink {
   title: string;
   description: string;
@@ -57,18 +55,6 @@ export interface BlacklistItem {
 export interface ParsedTag {
   namespace: string;
   name: string;
-}
-
-export interface ReaderPrefetchTask {
-  pageUrl: string;
-  priority: number;
-  generation: number;
-}
-
-export interface ReaderImagePrefetchTask {
-  page: NativeGalleryImagePage;
-  priority: number;
-  generation: number;
 }
 
 export interface ReaderImageCacheEntry {

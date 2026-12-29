@@ -1,58 +1,46 @@
+import { ReaderResolvedPage } from '../../reader/ReaderPreloader';
 import { FrameCallback } from '@kit.ArkUI';
+import { ReaderZoom } from '../../reader/ReaderZoom';
 import { IMMERSIVE_TOOLBAR_MATERIAL } from '../../styles/ImmersiveMaterials';
 
 export type ReaderAreaChangeHandler = (oldValue: Area, newValue: Area) => void;
 export type ReaderSwiperIndexChangeHandler = (index: number) => void;
-export type ReaderVirtualPageHandler = (page: ReaderVirtualPage) => void;
-export type ReaderPageTapHandler = (event: ClickEvent) => void;
+export type ReaderPageTapHandler = (x: number, y: number) => void;
 export type ReaderPageResolveHandler = (page: ReaderVirtualPage) => Promise<ReaderResolvedPage>;
-export type ReaderPageCacheHandler = (page: ReaderResolvedPage) => Promise<string>;
 export type ReaderPageImageStateHandler = (page: ReaderVirtualPage, imageUrl: string) => void;
 
 export interface ReaderVirtualPage {
   pageIndex: number;
-  pageLabel: string;
-  pageUrl: string;
   generation: number;
 }
 
-export interface ReaderResolvedPage {
-  pageIndex: number;
-  pageLabel: string;
-  pageUrl: string;
-  imageUrl: string;
-  originImageUrl: string;
-  skipHathKey?: string;
-  sourceUrl: string;
-  displayUrl: string;
-}
-
+// URLs and labels may arrive long after the slot is built. Only the logical
+// order, page count or an explicit source change can invalidate Swiper items.
 export class ReaderPageDataSource implements IDataSource {
   private listeners: DataChangeListener[] = [];
-  private items: ReaderVirtualPage[] = [];
+  private count: number = 0;
+  private reversed: boolean = false;
+  private generation: number = 0;
   private notifyPending: boolean = false;
 
-  public reload(items: ReaderVirtualPage[]): void {
-    if (this.isSameItems(items)) {
+  public reload(count: number, reversed: boolean, generation: number): void {
+    if (this.count === count && this.reversed === reversed && this.generation === generation) {
       return;
     }
-    this.items = items;
+    this.count = count;
+    this.reversed = reversed;
+    this.generation = generation;
     this.notifyDataReloaded();
   }
 
   public totalCount(): number {
-    return this.items.length;
+    return this.count;
   }
 
   public getData(index: number): ReaderVirtualPage {
-    if (index >= 0 && index < this.items.length) {
-      return this.items[index];
-    }
     return {
-      pageIndex: Math.max(0, index),
-      pageLabel: `${Math.max(0, index) + 1}`,
-      pageUrl: '',
-      generation: 0
+      pageIndex: this.reversed ? this.count - 1 - index : index,
+      generation: this.generation
     };
   }
 
@@ -66,25 +54,8 @@ export class ReaderPageDataSource implements IDataSource {
     this.listeners = this.listeners.filter((item: DataChangeListener) => item !== listener);
   }
 
-  private isSameItems(items: ReaderVirtualPage[]): boolean {
-    if (items.length !== this.items.length) {
-      return false;
-    }
-    for (let index = 0; index < items.length; index++) {
-      const left = items[index];
-      const right = this.items[index];
-      if (left.pageIndex !== right.pageIndex ||
-        left.pageLabel !== right.pageLabel ||
-        left.pageUrl !== right.pageUrl ||
-        left.generation !== right.generation) {
-        return false;
-      }
-    }
-    return true;
-  }
-
   private notifyDataReloaded(): void {
-    if (this.notifyPending) {
+    if (this.listeners.length === 0 || this.notifyPending) {
       return;
     }
     this.notifyPending = true;
@@ -99,20 +70,9 @@ export class ReaderPageDataSource implements IDataSource {
 
 const EMPTY_READER_VIRTUAL_PAGE: ReaderVirtualPage = {
   pageIndex: 0,
-  pageLabel: '1',
-  pageUrl: '',
   generation: 0
 };
 
-const EMPTY_READER_RESOLVED_PAGE: ReaderResolvedPage = {
-  pageIndex: 0,
-  pageLabel: '1',
-  pageUrl: '',
-  imageUrl: '',
-  originImageUrl: '',
-  sourceUrl: '',
-  displayUrl: ''
-};
 const READER_IMAGE_RENDER_RETRY_LIMIT: number = 2;
 const READER_IMAGE_RENDER_RETRY_DELAY_MS: number = 360;
 const READER_CHROME_ANIMATION_DURATION_MS: number = 240;
@@ -149,38 +109,39 @@ function readerErrorMessage(error: Object | string | undefined, fallback: string
 export struct ReaderSwiperView {
   controller: SwiperController = new SwiperController();
   dataSource: ReaderPageDataSource = new ReaderPageDataSource();
-  @Prop currentIndex: number = 0;
+  @Prop @Watch('clearZoom') currentIndex: number = 0;
+  @State private zoomedPage: string = '';
   @Prop cachedCount: number = 2;
   @Prop vertical: boolean = false;
   @Prop itemSpace: number = 0;
   @Prop fitContain: boolean = true;
 
   onIndexChange: ReaderSwiperIndexChangeHandler = (_index: number): void => {};
-  onPageAppear: ReaderVirtualPageHandler = (_page: ReaderVirtualPage): void => {};
-  onPageTap: ReaderPageTapHandler = (_event: ClickEvent): void => {};
+  onPageTap: ReaderPageTapHandler = (_x: number, _y: number): void => {};
   onResolvePage: ReaderPageResolveHandler = async (_page: ReaderVirtualPage): Promise<ReaderResolvedPage> => {
-    return EMPTY_READER_RESOLVED_PAGE;
-  };
-  onCachePageImage: ReaderPageCacheHandler = async (page: ReaderResolvedPage): Promise<string> => {
-    return page.displayUrl;
+    throw new Error('阅读器尚未初始化');
   };
   onPageImageReady: ReaderPageImageStateHandler = (_page: ReaderVirtualPage, _imageUrl: string): void => {};
   onPageImageError: ReaderPageImageStateHandler = (_page: ReaderVirtualPage, _imageUrl: string): void => {};
+
+  private clearZoom(): void {
+    this.zoomedPage = '';
+  }
 
   build() {
     Swiper(this.controller) {
       LazyForEach(this.dataSource, (item: ReaderVirtualPage) => {
         ReaderImagePage({
           page: item,
+          selected: item.pageIndex === this.dataSource.getData(this.currentIndex).pageIndex,
+          zoomedPage: $zoomedPage,
           fitContain: this.fitContain,
-          onPageAppear: this.onPageAppear,
           onPageTap: this.onPageTap,
           onResolvePage: this.onResolvePage,
-          onCachePageImage: this.onCachePageImage,
           onPageImageReady: this.onPageImageReady,
           onPageImageError: this.onPageImageError
         });
-      }, (item: ReaderVirtualPage) => `${item.pageIndex}:${item.pageUrl}:${item.generation}`);
+      }, (item: ReaderVirtualPage) => `${item.pageIndex}:${item.generation}`);
     }
     .width('100%')
     .height('100%')
@@ -190,6 +151,13 @@ export struct ReaderSwiperView {
     .itemSpace(this.itemSpace)
     .indicator(false)
     .loop(false)
+    .disableSwipe(this.zoomedPage.length > 0)
+    .onGestureJudgeBegin((info: GestureInfo, event: BaseGestureEvent) => {
+      // Block two-finger swipes even before a pinch has passed its threshold.
+      return info.type === GestureControl.GestureType.PAN_GESTURE &&
+        (event.fingerInfos ?? event.fingerList).length > 1 ?
+        GestureJudgeResult.REJECT : GestureJudgeResult.CONTINUE;
+    })
     .duration(180)
     .effectMode(EdgeEffect.Spring)
     .onChange((index: number) => {
@@ -201,14 +169,13 @@ export struct ReaderSwiperView {
 @Component
 struct ReaderImagePage {
   page: ReaderVirtualPage = EMPTY_READER_VIRTUAL_PAGE;
-  @Prop fitContain: boolean = true;
-  onPageAppear: ReaderVirtualPageHandler = (_page: ReaderVirtualPage): void => {};
-  onPageTap: ReaderPageTapHandler = (_event: ClickEvent): void => {};
+  @Prop @Watch('onSelectionChanged') selected: boolean = false;
+  @Prop @Watch('updateFit') fitContain: boolean = true;
+  @Link @Watch('resetInactiveZoom') zoomedPage: string;
+  @State private zoom: ReaderZoom = new ReaderZoom();
+  onPageTap: ReaderPageTapHandler = (_x: number, _y: number): void => {};
   onResolvePage: ReaderPageResolveHandler = async (_page: ReaderVirtualPage): Promise<ReaderResolvedPage> => {
-    return EMPTY_READER_RESOLVED_PAGE;
-  };
-  onCachePageImage: ReaderPageCacheHandler = async (page: ReaderResolvedPage): Promise<string> => {
-    return page.displayUrl;
+    throw new Error('阅读器尚未初始化');
   };
   onPageImageReady: ReaderPageImageStateHandler = (_page: ReaderVirtualPage, _imageUrl: string): void => {};
   onPageImageError: ReaderPageImageStateHandler = (_page: ReaderVirtualPage, _imageUrl: string): void => {};
@@ -228,17 +195,73 @@ struct ReaderImagePage {
   private lastFailureReason: string = '';
 
   aboutToAppear(): void {
+    this.zoom.setFit(this.fitContain);
     this.startLoad(true);
   }
 
   aboutToDisappear(): void {
     this.loadGeneration++;
+    if (!this.imageReady) {
+      this.activeKey = '';
+    }
     this.stopProgressTicker();
     this.stopRenderRetryTimer();
   }
 
+  private onSelectionChanged(): void {
+    // A failed adjacent preload may have recovered since the component
+    // mounted. Join it on selection without resetting a loaded image.
+    if (this.selected && !this.loading && !this.imageReady) {
+      this.activeKey = '';
+      this.startLoad(true);
+    }
+  }
+
+  private resetInactiveZoom(): void {
+    if (this.zoomedPage !== this.pageKey() && this.zoom.isZoomed()) {
+      this.zoom.reset();
+    }
+  }
+
+  private releaseZoom(): void {
+    if (this.zoomedPage === this.pageKey()) {
+      this.zoomedPage = '';
+    }
+  }
+
+  private updateFit(): void {
+    this.zoom.setFit(this.fitContain);
+    this.releaseZoom();
+  }
+
+  private recordImageSize(width: number, height: number): void {
+    this.zoom.setImage(width, height);
+    this.releaseIfUnzoomed();
+  }
+
+  private handleTap(event: GestureEvent, doubleTap: boolean): void {
+    const finger = event.fingerInfos?.[0] ?? event.fingerList[0];
+    if (!finger) {
+      return;
+    }
+    if (!doubleTap) {
+      this.onPageTap(finger.localX, finger.localY);
+    } else if (this.imageReady) {
+      this.getUIContext().animateTo({ duration: 180, curve: Curve.EaseOut }, (): void => {
+        this.zoom.doubleTap(finger.localX, finger.localY);
+      });
+      this.zoomedPage = this.zoom.isZoomed() ? this.pageKey() : '';
+    }
+  }
+
+  private releaseIfUnzoomed(): void {
+    if (!this.zoom.isZoomed()) {
+      this.releaseZoom();
+    }
+  }
+
   private pageKey(): string {
-    return `${this.page.pageIndex}:${this.page.pageUrl}:${this.page.generation}`;
+    return `${this.page.pageIndex}:${this.page.generation}`;
   }
 
   private startLoad(resetRetryCount: boolean): void {
@@ -252,13 +275,12 @@ struct ReaderImagePage {
     }
     this.activeKey = nextKey;
     const generation = ++this.loadGeneration;
-    this.pageLabel = this.page.pageLabel.length > 0 ? this.page.pageLabel : `${this.page.pageIndex + 1}`;
+    this.pageLabel = `${this.page.pageIndex + 1}`;
     this.imageUrl = '';
     this.progress = 0;
     this.loading = true;
     this.imageReady = false;
     this.error = '';
-    this.onPageAppear(this.page);
     this.stopRenderRetryTimer();
     this.startProgressTicker();
     void this.loadPage(generation);
@@ -271,35 +293,17 @@ struct ReaderImagePage {
       if (generation !== this.loadGeneration) {
         return;
       }
-      this.pageLabel = resolved.pageLabel.length > 0 ? resolved.pageLabel : `${resolved.pageIndex + 1}`;
-      this.setProgress(34);
-      let cachedUrl = '';
-      try {
-        cachedUrl = await this.onCachePageImage(resolved);
-      } catch (cacheError) {
-        this.lastFailureReason = readerErrorMessage(cacheError, '图片缓存失败');
-        cachedUrl = '';
+      if (resolved.displayUrl.length === 0) {
+        throw new Error('图片地址为空');
       }
-      if (generation !== this.loadGeneration) {
-        return;
-      }
-      const nextUrl = cachedUrl.length > 0 ? cachedUrl :
-        (resolved.displayUrl.length > 0 ? resolved.displayUrl : resolved.sourceUrl);
-      if (nextUrl.length === 0) {
-        throw new Error(this.lastFailureReason.length > 0 ? this.lastFailureReason : '图片地址为空');
-      }
-      this.imageUrl = nextUrl;
+      this.pageLabel = resolved.page.pageLabel || `${this.page.pageIndex + 1}`;
+      this.imageUrl = resolved.displayUrl;
       this.setProgress(88);
     } catch (error) {
       if (generation !== this.loadGeneration) {
         return;
       }
-      const message = readerErrorMessage(error, '图片加载失败');
-      this.lastFailureReason = message;
-      this.error = this.readerFinalErrorMessage(message);
-      this.loading = false;
-      this.imageReady = false;
-      this.stopProgressTicker();
+      this.retryOrFail(readerErrorMessage(error, '图片加载失败'));
     }
   }
 
@@ -358,34 +362,61 @@ struct ReaderImagePage {
     this.onPageImageReady(this.page, this.imageUrl);
   }
 
-  private markImageError(): void {
-    this.onPageImageError(this.page, this.imageUrl);
+  private retryOrFail(reason: string): void {
+    this.lastFailureReason = reason;
+    this.imageUrl = '';
+    this.stopRenderRetryTimer();
     if (this.renderRetryCount < READER_IMAGE_RENDER_RETRY_LIMIT) {
       this.renderRetryCount++;
-      this.imageUrl = '';
-      this.progress = 0;
-      this.loading = true;
-      this.imageReady = false;
-      this.error = '图片加载失败，正在重试...';
-      this.startProgressTicker();
-      const retryKey = this.pageKey();
-      this.stopRenderRetryTimer();
-      const handle = setTimeout(() => {
-        this.renderRetryTimerId = -1;
-        if (this.pageKey() !== retryKey) {
+      const generation = this.loadGeneration;
+      this.renderRetryTimerId = Number(setTimeout(() => {
+        if (generation !== this.loadGeneration) {
           return;
         }
+        this.renderRetryTimerId = -1;
         this.activeKey = '';
         this.startLoad(false);
-      }, READER_IMAGE_RENDER_RETRY_DELAY_MS);
-      this.renderRetryTimerId = Number(handle);
+      }, READER_IMAGE_RENDER_RETRY_DELAY_MS * this.renderRetryCount));
       return;
     }
     this.loading = false;
-    this.imageReady = false;
-    this.error = this.readerFinalErrorMessage('图片渲染失败，请重试');
+    this.error = this.readerFinalErrorMessage();
     this.stopProgressTicker();
-    this.stopRenderRetryTimer();
+  }
+
+  @Builder
+  private PageImage(url: string, generation: number): void {
+    Image(url)
+      .width('100%')
+      .height('100%')
+      .objectFit(ImageFit.Contain)
+      .draggable(false)
+      .scale({ x: this.zoom.scale, y: this.zoom.scale })
+      .translate({ x: this.zoom.x, y: this.zoom.y })
+      .backgroundColor('#FFFFFF')
+      .opacity(this.imageReady ? 1 : 0)
+      .onComplete((event) => {
+        if (!this.acceptImageEvent(url, generation)) {
+          return;
+        }
+        if (event) {
+          this.recordImageSize(event.width, event.height);
+          if (event.loadingStatus === 0) {
+            return;
+          }
+        }
+        this.markImageReady();
+      })
+      .onError(() => {
+        if (this.acceptImageEvent(url, generation)) {
+          this.onPageImageError(this.page, url);
+          this.retryOrFail('图片渲染失败，请重试');
+        }
+      });
+  }
+
+  private acceptImageEvent(url: string, generation: number): boolean {
+    return generation === this.loadGeneration && url === this.imageUrl && this.loading && !this.imageReady;
   }
 
   @Builder
@@ -413,7 +444,6 @@ struct ReaderImagePage {
             .backgroundColor('#B42318')
             .borderRadius(6)
             .onClick(() => {
-              this.onPageImageError(this.page, this.imageUrl);
               this.activeKey = '';
               this.startLoad(true);
             });
@@ -441,18 +471,7 @@ struct ReaderImagePage {
       .backgroundColor('#FFFFFF');
 
       if (this.imageUrl.length > 0) {
-        Image(this.imageUrl)
-          .width('100%')
-          .height('100%')
-          .objectFit(this.fitContain ? ImageFit.Contain : ImageFit.Cover)
-          .backgroundColor('#FFFFFF')
-          .opacity(this.imageReady ? 1 : 0)
-          .onComplete(() => {
-            this.markImageReady();
-          })
-          .onError(() => {
-            this.markImageError();
-          });
+        this.PageImage(this.imageUrl, this.loadGeneration);
       }
 
       this.LoadingState();
@@ -460,9 +479,40 @@ struct ReaderImagePage {
     .width('100%')
     .height('100%')
     .backgroundColor('#FFFFFF')
-    .onClick((event: ClickEvent) => {
-      this.onPageTap(event);
-    });
+    .clip(true)
+    .onAreaChange((_old: Area, area: Area) => {
+      this.zoom.setViewport(Number(area.width), Number(area.height));
+      this.releaseIfUnzoomed();
+    })
+    .onDisAppear(() => this.releaseZoom())
+    .onGestureJudgeBegin((info: GestureInfo) => {
+      if ((info.type === GestureControl.GestureType.PAN_GESTURE && !this.zoom.isZoomed()) ||
+        (info.type === GestureControl.GestureType.PINCH_GESTURE && !this.imageReady)) {
+        return GestureJudgeResult.REJECT;
+      }
+      return GestureJudgeResult.CONTINUE;
+    })
+    .gesture(
+      GestureGroup(GestureMode.Exclusive,
+        PinchGesture({ fingers: 2, distance: 2 })
+          .onActionStart((event: GestureEvent) => {
+            this.zoomedPage = this.pageKey();
+            this.zoom.beginPinch(event.pinchCenterX, event.pinchCenterY);
+          })
+          .onActionUpdate((event: GestureEvent) => {
+            this.zoom.pinch(event.scale, event.pinchCenterX, event.pinchCenterY);
+          })
+          .onActionEnd(() => this.releaseIfUnzoomed())
+          .onActionCancel(() => this.releaseIfUnzoomed()),
+        PanGesture({ fingers: 1, isFingerCountLimited: true, direction: PanDirection.All, distance: 5 })
+          .onActionStart(() => this.zoom.beginPan())
+          .onActionUpdate((event: GestureEvent) => this.zoom.pan(event.offsetX, event.offsetY)),
+        TapGesture({ count: 2, isFingerCountLimited: true, distanceThreshold: 10 })
+          .onAction((event: GestureEvent) => this.handleTap(event, true)),
+        TapGesture({ count: 1, isFingerCountLimited: true, distanceThreshold: 10 })
+          .onAction((event: GestureEvent) => this.handleTap(event, false))
+      )
+    );
   }
 }
 
@@ -470,9 +520,9 @@ struct ReaderImagePage {
 export struct ReaderFullscreenPage {
   @Prop customLightness: boolean = false;
   @Prop overlayMaskColor: string = '#00000000';
-  @Prop titleBarVisible: boolean = false;
-  @Prop @Watch('syncBottomBarVisibility') bottomBarVisible: boolean = false;
-  @Prop @Watch('syncBottomBarVisibility') menuBarVisible: boolean = false;
+  @Prop @Watch('syncChromeVisibility') titleBarVisible: boolean = false;
+  @Prop @Watch('syncChromeVisibility') bottomBarVisible: boolean = false;
+  @Prop @Watch('syncChromeVisibility') menuBarVisible: boolean = false;
   onReaderAreaChange: ReaderAreaChangeHandler = (_oldValue: Area, _newValue: Area): void => {};
 
   @BuilderParam negativeLayerContent: () => void = this.EmptySlot;
@@ -484,6 +534,9 @@ export struct ReaderFullscreenPage {
   @BuilderParam menuBarContent: () => void = this.EmptySlot;
 
   @State private viewportHeight: number = 720;
+  @State private titleBarMounted: boolean = false;
+  @State private titleBarOpacity: number = 0;
+  @State private titleBarOffsetY: number = -READER_CHROME_SLIDE_DISTANCE;
   @State private bottomBarMounted: boolean = false;
   @State private bottomBarOpacity: number = 0;
   @State private bottomBarOffsetY: number = READER_CHROME_SLIDE_DISTANCE;
@@ -500,12 +553,15 @@ export struct ReaderFullscreenPage {
 
   aboutToAppear(): void {
     this.chromeActive = true;
-    this.syncBottomBarVisibility();
+    this.syncChromeVisibility();
   }
 
   aboutToDisappear(): void {
     this.chromeActive = false;
     this.chromeAnimationGeneration++;
+    this.titleBarMounted = false;
+    this.titleBarOpacity = 0;
+    this.titleBarOffsetY = -READER_CHROME_SLIDE_DISTANCE;
     this.bottomBarMounted = false;
     this.menuBarMounted = false;
     this.bottomBarOpacity = 0;
@@ -536,23 +592,27 @@ export struct ReaderFullscreenPage {
     return this.menuBarHeightAutomatic ? 'auto' : Math.max(0, this.menuBarAnimatedHeight);
   }
 
-  private syncBottomBarVisibility(): void {
+  private syncChromeVisibility(): void {
     if (!this.chromeActive) {
       return;
     }
     const generation = ++this.chromeAnimationGeneration;
     const showBar = this.shouldDisplayBottomBar();
     const showMenu = this.menuBarVisible;
+    if (this.titleBarVisible) {
+      this.titleBarMounted = true;
+    }
+    if (showMenu && !this.menuBarMounted) {
+      // The menu already moves with its parent unless a status banner is on screen.
+      this.menuBarOpacity = this.bottomBarMounted ? 0 : 1;
+      this.menuBarOffsetY = this.bottomBarMounted ? READER_CHROME_SLIDE_DISTANCE : 0;
+      this.menuBarHeightAutomatic = true;
+      this.menuBarMounted = true;
+    }
     if (showBar && !this.bottomBarMounted) {
       this.bottomBarOpacity = 0;
       this.bottomBarOffsetY = READER_CHROME_SLIDE_DISTANCE;
       this.bottomBarMounted = true;
-    }
-    if (showMenu && !this.menuBarMounted) {
-      this.menuBarOpacity = 0;
-      this.menuBarOffsetY = READER_CHROME_SLIDE_DISTANCE;
-      this.menuBarHeightAutomatic = true;
-      this.menuBarMounted = true;
     }
     if (!showMenu && showBar && this.menuBarMounted &&
       this.menuBarHeightAutomatic && this.menuBarMeasuredHeight > 0) {
@@ -567,16 +627,14 @@ export struct ReaderFullscreenPage {
       if (!this.chromeActive || generation !== this.chromeAnimationGeneration) {
         return;
       }
-      if (this.bottomBarMounted) {
-        this.animateBottomBar(showBar, generation);
-      }
-      if (this.menuBarMounted) {
-        this.animateMenuBar(showMenu, generation);
+      if (this.titleBarMounted || this.bottomBarMounted) {
+        this.animateChrome(generation);
       }
     }));
   }
 
-  private animateBottomBar(visible: boolean, generation: number): void {
+  private animateChrome(generation: number): void {
+    const showBar = this.shouldDisplayBottomBar();
     this.getUIContext().animateTo({
       duration: READER_CHROME_ANIMATION_DURATION_MS,
       curve: Curve.EaseOut,
@@ -584,46 +642,34 @@ export struct ReaderFullscreenPage {
         if (!this.chromeActive || generation !== this.chromeAnimationGeneration) {
           return;
         }
-        if (!visible && !this.shouldDisplayBottomBar()) {
+        if (!this.titleBarVisible) {
+          this.titleBarMounted = false;
+        }
+        if (!showBar) {
           this.bottomBarMounted = false;
-          this.menuBarMounted = false;
           this.bottomBarMeasuredHeight = 0;
-          this.menuBarMeasuredHeight = 0;
-          this.menuBarHeightAutomatic = true;
-          this.menuBarAnimatedHeight = 0;
         }
-      }
-    }, (): void => {
-      this.bottomBarOpacity = visible ? 1 : 0;
-      this.bottomBarOffsetY = visible ? 0 : READER_CHROME_SLIDE_DISTANCE;
-    });
-  }
-
-  private animateMenuBar(visible: boolean, generation: number): void {
-    this.getUIContext().animateTo({
-      duration: READER_CHROME_ANIMATION_DURATION_MS,
-      curve: Curve.EaseOut,
-      onFinish: (): void => {
-        if (!this.chromeActive || generation !== this.chromeAnimationGeneration) {
-          return;
-        }
-        if (!visible && !this.menuBarVisible) {
+        if (!this.menuBarVisible) {
           this.menuBarMounted = false;
           this.menuBarMeasuredHeight = 0;
           this.menuBarHeightAutomatic = true;
           this.menuBarAnimatedHeight = 0;
-        } else if (visible && this.menuBarVisible) {
-          this.menuBarHeightAutomatic = true;
         }
       }
     }, (): void => {
-      this.menuBarOpacity = visible ? 1 : 0;
-      this.menuBarOffsetY = visible ? 0 : READER_CHROME_SLIDE_DISTANCE;
-      if (visible) {
+      this.titleBarOpacity = this.titleBarVisible ? 1 : 0;
+      this.titleBarOffsetY = this.titleBarVisible ? 0 : -READER_CHROME_SLIDE_DISTANCE;
+      this.bottomBarOpacity = showBar ? 1 : 0;
+      this.bottomBarOffsetY = showBar ? 0 : READER_CHROME_SLIDE_DISTANCE;
+      if (showBar) {
+        this.menuBarOpacity = this.menuBarVisible ? 1 : 0;
+        this.menuBarOffsetY = this.menuBarVisible ? 0 : READER_CHROME_SLIDE_DISTANCE;
+      }
+      if (this.menuBarVisible) {
         // Return to intrinsic height when reopening so the independent settings
         // panel animation continues to resize the menu normally.
         this.menuBarHeightAutomatic = true;
-      } else if (this.shouldDisplayBottomBar() && !this.menuBarHeightAutomatic) {
+      } else if (showBar && !this.menuBarHeightAutomatic) {
         this.menuBarAnimatedHeight = 0;
       }
     });
@@ -659,7 +705,13 @@ export struct ReaderFullscreenPage {
 
   @Builder
   private ReaderTitleBar(): void {
-    this.titleBarContent();
+    Column() {
+      this.titleBarContent();
+    }
+    .width('100%')
+    .opacity(this.titleBarOpacity)
+    .translate({ y: this.titleBarOffsetY })
+    .hitTestBehavior(HitTestMode.None);
   }
 
   @Builder
@@ -744,7 +796,7 @@ export struct ReaderFullscreenPage {
       backgroundColor: Color.Transparent,
       barStyle: BarStyle.STACK
     })
-    .hideTitleBar(!this.titleBarVisible, false)
+    .hideTitleBar(!this.titleBarMounted, false)
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     .onAreaChange((oldValue: Area, newValue: Area) => {
       const nextHeight = Math.max(1, Number(newValue.height));

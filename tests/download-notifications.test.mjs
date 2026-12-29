@@ -25,7 +25,7 @@ function productionMethod(name) {
 const globals = source.split('\n')
   .filter((line) => /^(?:let|const) (?:DOWNLOAD_RUNTIME_\w+|DIAG_DOMAIN|DIAG_TAG)\b/.test(line)).join('\n');
 const constants = [...modelSource.split('\n'), ...appSource.split('\n')]
-  .filter((line) => /^export const (?:DOWNLOAD_(?:STATUS_\w+|DEFAULT_LABEL|NOTIFICATION_\w+|BACKGROUND_MODE|ROUTE_ACTION_\w+)|APP_(?:BUNDLE|ABILITY)_NAME|LIBRARY_DOWNLOADS)\b/.test(line))
+  .filter((line) => /^export const (?:DOWNLOAD_(?:STATUS_\w+|DEFAULT_LABEL|NOTIFICATION_\w+|BACKGROUND_MODE|ROUTE_ACTION_\w+)|APP_(?:BUNDLE|ABILITY|DISPLAY)_NAME|LIBRARY_DOWNLOADS)\b/.test(line))
   .join('\n').replace(/^export /gm, '');
 const fieldNames = [
   'downloadItems', 'downloadWorkerRunning', 'downloadActiveKey', 'downloadWaitKeys',
@@ -337,6 +337,7 @@ test('progress changed during WantAgent creation updates the system notification
   assert.equal(request.content.systemLiveView.progress.currentValue, 47);
   assert.equal(request.content.systemLiveView.progress.maxValue, 100);
   assert.equal(request.content.systemLiveView.title, 'Latest title');
+  assert.equal(request.template.data.title, 'EhViewer 下载');
   assert.equal(request.content.systemLiveView.additionalText, 'Latest action');
   assert.ok(request.content.systemLiveView.text.includes('47/100'));
   assert.equal(runtime.notifications.size, 1, 'An update replaces the service notification instead of making another');

@@ -37,6 +37,7 @@ import {
 } from '@kit.ArkUI';
 import {
   BlurStrategy,
+  DividerShowType,
   HdsNavigation,
   HdsNavigationAttribute,
   HdsNavigationBackButtonItemOptions,
@@ -47,7 +48,8 @@ import {
   HdsTabs,
   HdsTabsAttribute,
   IconStyleMode,
-  ScrollEffectType,
+  ScrollEffectType as HdsScrollEffectType,
+  TextStyleMode,
   TitleBarStyleOptions,
   hdsMaterial
 } from '@kit.UIDesignKit';
@@ -80,6 +82,13 @@ import {
   NativeUserTag,
   TagTranslationSuggestion
 } from '../ehviewer/EhNative';
+import {
+  WATERFALL_LARGE_CARDS_KEY,
+  WaterfallPinchHandler,
+  waterfallAnchorIndex,
+  waterfallLargeCardsAfterPinch
+} from '../components/WaterfallLayout';
+import { GalleryPreviewGrid } from '../components/GalleryPreviewGrid';
 import { HomeGalleryPage } from './gallery/HomeGalleryPage';
 import { FavoriteGalleryPage } from './gallery/FavoriteGalleryPage';
 import { GalleryDetailPage } from './gallery/GalleryDetailPage';
@@ -147,7 +156,6 @@ import {
   ReaderFullscreenPage,
   ReaderInlinePage,
   ReaderPageDataSource,
-  ReaderResolvedPage,
   ReaderSwiperView,
   ReaderVirtualPage
 } from './reader/ReaderPage';
@@ -171,6 +179,7 @@ import {
 import {
   APP_ABILITY_NAME,
   APP_BUNDLE_NAME,
+  APP_DISPLAY_NAME,
   APP_LOCK_ENABLED_KEY,
   BACKGROUND_PREVIEW_PROTECTION_KEY,
   BOTTOM_NAV_SAFE_FALLBACK,
@@ -258,13 +267,10 @@ import {
   NAV_SETTINGS,
   PAGE_BOTTOM_SPACING,
   PAGE_SIDE_GUTTER,
-  PREVIEW_THUMB_HEIGHT,
-  PREVIEW_THUMB_WIDTH,
   READER_CACHE_DIR_NAME,
   READER_DEFAULT_PRELOAD_IMAGE,
   READER_DIRECTION_VALUES,
   READER_DOWNLOAD_DIR_NAME,
-  READER_HTML_PREFETCH_CONCURRENCY,
   READER_IMAGE_EXTENSIONS,
   READER_IMAGE_PREFETCH_CONCURRENCY,
   READER_KEY_CUSTOM_LIGHTNESS,
@@ -332,8 +338,6 @@ import {
   ReaderAdjacentState,
   ReaderCommandHandler,
   ReaderImageCacheEntry,
-  ReaderImagePrefetchTask,
-  ReaderPrefetchTask,
   ReaderSelectChangeHandler,
   ReaderSliderChangeHandler,
   ReaderToggleChangeHandler,
@@ -352,6 +356,7 @@ import { formatByteSize, formatBytesPerSecond, formatRating, formatRemainingSeco
 import { clampNumber } from '../utils/NumberUtils';
 import { readObjectBoolean, readObjectNumber, readObjectString } from '../utils/RecordUtils';
 import { rawBytesToString, safeFileName } from '../utils/TextUtils';
+import { ReaderPreloader, ReaderResolvedPage } from '../reader/ReaderPreloader';
 import { parseReaderProgress, readerProgressSnapshot } from '../reader/ReaderProgressStore';
 import {
   emptyFavoriteCategoryCounts,
@@ -378,7 +383,7 @@ const DOWNLOAD_RUNTIME_HEARTBEAT_KEY: string = 'download_runtime_heartbeat_at';
 const DOWNLOAD_RUNTIME_HEARTBEAT_INTERVAL_MS: number = 1000;
 const DOWNLOAD_RUNTIME_HEARTBEAT_TTL_MS: number = 12000;
 const DOWNLOAD_IMAGE_RESPONSE_MAX_BYTES: number = 100 * 1024 * 1024;
-const DOWNLOAD_DIRECTORY_DISPLAY_TEXT: string = '文件管理 App 中：我的手机/Download/E-Harmony';
+const PROFILE_CONTENT_MAX_WIDTH: number = 840;
 const DIAG_DOMAIN = 0x0000;
 const DIAG_TAG = 'EhIndex';
 
@@ -402,11 +407,6 @@ interface NativeRouteSnapshot {
   updatedAt: number;
 }
 
-interface NativePreviewSpriteSize {
-  width: number;
-  height: number;
-}
-
 enum DetailActionSheetPanel {
   Rating,
   Torrent,
@@ -417,13 +417,8 @@ const sharedNativeRouteSnapshots: Map<string, NativeRouteSnapshot> = new Map<str
 const SHARED_NATIVE_ROUTE_SNAPSHOT_LIMIT: number = 24;
 const WATERFALL_BATCH_PAGE_COUNT: number = 2;
 const WATERFALL_LOAD_REMAINING_RATIO: number = 0.3;
-const WATERFALL_MIN_COLUMNS: number = 2;
-const WATERFALL_COLUMN_GAP: number = 10;
-const WATERFALL_ROW_GAP: number = 12;
-const WATERFALL_PREFERRED_ITEM_WIDTH: number = 176;
-const WATERFALL_CARD_EXTRA_HEIGHT: number = 150;
-const WATERFALL_MIN_CONTENT_HEIGHT: number = 180;
 const SEARCH_HISTORY_DEFAULT_VISIBLE_COUNT: number = 3;
+const SEARCH_FILTER_SETTINGS_KEY: string = 'search_filter_settings';
 const LOGIN_GATE_SEEN_KEY: string = 'login_gate_seen';
 const LOGIN_GATE_DEFAULT_MESSAGE: string = '请选择网页登录或 Cookie 登录，也可以先以游客模式继续。';
 const LOGIN_GATE_CLOUD_FAVORITE_MESSAGE: string = '登录后才能使用云端收藏夹。本地收藏可继续保存在本机。';
@@ -462,6 +457,10 @@ const DOWNLOAD_TITLE_BAR_BOTTOM_HEIGHT: number = 54;
 const SEARCH_INPUT_BAR_HEIGHT: number = 44;
 const SEARCH_TITLE_BAR_BOTTOM_HEIGHT: number = 60;
 const SEARCH_SUGGESTION_OVERLAY_GAP: number = 8;
+const BOTTOM_SHEET_MAX_WIDTH: number = 520;
+// Single-line HDS modal title, including the 8vp above its 56vp action row.
+const FILTER_MODAL_TITLE_HEIGHT: number = 64;
+const FILTER_HEADER_GAP: number = 12;
 const TOP_LIST_TITLE_BAR_CLEARANCE: number = 36;
 const TOP_LIST_CONTROL_HEIGHT: number = 36;
 const TOP_LIST_ENTRY_ROW_ESTIMATED_HEIGHT: number = 78;
@@ -508,14 +507,9 @@ struct Index {
   private readerAutoTransferTimerId: number = -1;
   private readerClockTimerId: number = -1;
   private readerTopInfoTimerId: number = -1;
-  private readerPrefetchGeneration: number = 0;
   private readerLoadSerial: number = 0;
-  private readerHtmlPrefetchActiveCount: number = 0;
-  private readerImagePrefetchActiveCount: number = 0;
   private nativeAllPreviewLoadSerial: number = 0;
   private nativeAllPreviewComplete: boolean = false;
-  private previewSpriteLayoutItems?: NativeGalleryPreview[] = undefined;
-  private readonly previewSpriteSizes: Map<string, NativePreviewSpriteSize> = new Map();
   private detailPanelGeneration: number = 0;
   private detailSheetPresentation: number = 0;
   private readerReturnViewMode: string = 'detail';
@@ -548,10 +542,9 @@ struct Index {
   private downloadStatePollTimerId: number = -1;
   private downloadStateLoadSerial: number = 0;
   private downloadRuntimeHeartbeatLastWriteAt: number = 0;
-  private readerHtmlPrefetchQueue: ReaderPrefetchTask[] = [];
-  private readerImagePrefetchQueue: ReaderImagePrefetchTask[] = [];
   private readonly homeScroller: Scroller = new Scroller();
   private readonly searchScroller: Scroller = new Scroller();
+  private readonly searchFilterScroller: Scroller = new Scroller();
   private readonly nativeScroller: Scroller = new Scroller();
   private readonly nativeDetailScroller: Scroller = new Scroller();
   private readonly nativeCommentsScroller: Scroller = new Scroller();
@@ -586,8 +579,14 @@ struct Index {
   private topListEntryEndToastKey: string = '';
   private readonly readerSwiperController: SwiperController = new SwiperController();
   private readonly readerPageDataSource: ReaderPageDataSource = new ReaderPageDataSource();
+  private readonly readerLoadedPreviewPages: Set<number> = new Set();
   private readonly readerPreviewPageInFlight: Map<number, Promise<void>> = new Map();
   private readerPageSourceGeneration: number = 0;
+  private readerCacheEpoch: number = 0;
+  private readonly readerPreloader: ReaderPreloader = new ReaderPreloader(
+    (index: number): Promise<ReaderResolvedPage> => this.loadReaderPageImage(index),
+    READER_IMAGE_PREFETCH_CONCURRENCY
+  );
 
   @State private isReady: boolean = false;
   @State private isHomeRefreshing: boolean = false;
@@ -611,7 +610,7 @@ struct Index {
   @StorageLink('app_lock_foreground_required') private appLockForegroundRequired: boolean = false;
   @State private webSrc: string = EhUrl.home(GallerySite.E);
   @State private addressInput: string = EhUrl.home(GallerySite.E);
-  @State private pageTitle: string = 'E-Harmony';
+  @State private pageTitle: string = APP_DISPLAY_NAME;
   @State private loadProgress: number = 0;
   @State private cookieDraft: string = '';
   @State private bookmarks: BookmarkItem[] = [];
@@ -701,6 +700,7 @@ struct Index {
   @State private searchMinRating: string = '';
   @State private searchPageFrom: string = '';
   @State private searchPageTo: string = '';
+  private lastSearchFilterSettings: string = '';
   @State private tagTranslationsLoaded: boolean = false;
   @State private searchHistoryQueries: string[] = [];
   @State private searchHistorySuggestions: string[] = [];
@@ -759,7 +759,6 @@ struct Index {
   @State private nativePreviewPageIndex: number = 0;
   @State private nativePreviewPageCount: number = 0;
   @State private nativePreviewLoading: boolean = false;
-  @State private nativePreviewStripWidth: number = 0;
   @State private nativeAllPreviewItems: NativeGalleryPreview[] = [];
   @State private nativeAllPreviewLoading: boolean = false;
   @State private nativeAllPreviewLoadedPages: number = 0;
@@ -794,7 +793,6 @@ struct Index {
     imageUrl: '',
     originImageUrl: ''
   };
-  @State private nativeReaderListIndex: number = -1;
   @State private readerJumpInput: string = '';
   @State private readerFitContain: boolean = true;
   @State private readerMenuVisible: boolean = false;
@@ -951,6 +949,10 @@ struct Index {
   @State private systemSafeTop: number = 0;
   @State private systemSafeBottom: number = BOTTOM_NAV_SAFE_FALLBACK;
   @State private pageViewportWidth: number = 1;
+  @StorageLink(WATERFALL_LARGE_CARDS_KEY) private waterfallLargeCards: boolean = false;
+  private readonly onWaterfallPinch: WaterfallPinchHandler = (event: GestureEvent, flow: Scroller): void => {
+    this.handleWaterfallPinch(event, flow);
+  };
   @State private pageViewportHeight: number = 1;
   private signInSyncSerial: number = 0;
   private watchedProbeSerial: number = 0;
@@ -965,7 +967,6 @@ struct Index {
   private searchInputBlurTimerId: number = -1;
   private cacheMaintenanceRunning: boolean = false;
   private lastCacheMaintenanceAt: number = 0;
-  private readerAdjacentRefreshSerial: number = 0;
   private handledDownloadRouteEventId: number = 0;
 
   aboutToAppear(): void {
@@ -988,6 +989,7 @@ struct Index {
     }
     this.loadReaderProgressSettings();
     this.refreshPersistedCookieState();
+    this.refreshSearchFilterSettings();
     void this.applyReaderWindowState();
     void this.syncDownloadStateFromDatabase();
     this.updateDownloadStatePolling();
@@ -1080,11 +1082,13 @@ struct Index {
     const primedRouteSiteMode = this.siteMode;
     const primedRouteNativeQuery = this.nativeQuery;
     await this.ensureStore();
+    this.refreshSearchFilterSettings();
     await this.ensureLocalDatabase();
     await this.configureTagTranslationCache();
     this.siteMode = hasPrimedRoute ? primedRouteSiteMode : this.readString('site_mode', GallerySite.E);
     this.warningAcknowledged = this.readBoolean('warning_acknowledged', false);
     this.privateBrowsing = this.readBoolean('private_browsing', false);
+    this.waterfallLargeCards = this.readBoolean(WATERFALL_LARGE_CARDS_KEY, false);
     this.appLockEnabled = this.readBoolean(APP_LOCK_ENABLED_KEY, false);
     this.backgroundPreviewProtectionEnabled = this.readBoolean(BACKGROUND_PREVIEW_PROTECTION_KEY, true);
     this.cookieDraft = this.readString('cookie_draft', '');
@@ -1853,7 +1857,7 @@ struct Index {
     }
     this.appLockStatus = '验证身份后进入应用';
     this.appLockAuthInProgress = true;
-    const unlocked = await this.runAppLockAuthentication('解锁 E-Harmony');
+    const unlocked = await this.runAppLockAuthentication(`解锁 ${APP_DISPLAY_NAME}`);
     this.runInUiScope(() => {
       this.appLockAuthInProgress = false;
       if (unlocked) {
@@ -2680,7 +2684,9 @@ struct Index {
   }
 
   private readerBottomHintText(): string {
-    const previewText = `预览 ${this.nativePreviewPageIndex + 1}/${Math.max(1, this.nativePreviewPageCount)}`;
+    const count = Math.max(1, this.nativePreviewPageCount, this.nativeAllPreviewPageCount);
+    const batch = Math.floor(this.nativeReaderPage.pageIndex / this.readerPreviewPageSizeEstimate());
+    const previewText = `预览 ${Math.min(batch + 1, count)}/${count}`;
     const scalingText = this.readerPageScalingLabel();
     return this.readerShowPageInterval ? `${previewText} · ${scalingText}` : scalingText;
   }
@@ -2706,65 +2712,20 @@ struct Index {
       this.nativeAllPreviewItems.find((item: NativeGalleryPreview) => item.pageUrl === pageUrl);
   }
 
-  private readerKnownStateForPageUrl(pageUrl: string): ReaderAdjacentState | undefined {
-    if (this.readerPreviousAdjacent.pageUrl === pageUrl) {
-      return this.readerPreviousAdjacent;
-    }
-    if (this.readerNextAdjacent.pageUrl === pageUrl) {
-      return this.readerNextAdjacent;
-    }
-    return undefined;
-  }
-
-  private cachedReaderPageForPlaceholder(pageUrl: string): NativeGalleryImagePage | undefined {
+  private readerPlaceholderPage(pageUrl: string): NativeGalleryImagePage {
     const cached = this.readerPageCache.get(pageUrl);
     if (cached) {
       return cached;
     }
-    const localPage = this.createLocalReaderPageIfAvailable(pageUrl);
-    if (localPage) {
-      this.readerPageCache.set(pageUrl, localPage);
-      return localPage;
-    }
-    return undefined;
-  }
-
-  private readerPlaceholderPage(pageUrl: string): NativeGalleryImagePage {
-    const cached = this.cachedReaderPageForPlaceholder(pageUrl);
-    if (cached) {
-      return cached;
-    }
     const preview = this.previewItemForPageUrl(pageUrl);
-    const parsedPageIndex = this.parseReaderPagePosition(pageUrl);
-    const pageIndex = preview ? preview.position :
-      (parsedPageIndex >= 0 ? parsedPageIndex : this.nativeReaderPage.pageIndex);
+    const pageIndex = preview ? preview.position : this.parseReaderPagePosition(pageUrl);
     return {
-      pageIndex: pageIndex >= 0 ? pageIndex : 0,
-      pageLabel: preview ? preview.pageLabel : (pageIndex >= 0 ? `${pageIndex + 1}` : ''),
+      pageIndex,
+      pageLabel: preview && preview.pageLabel.length > 0 ? preview.pageLabel : `${pageIndex + 1}`,
       pageUrl,
       imageUrl: '',
       originImageUrl: ''
     };
-  }
-
-  private applyReaderPagePlaceholder(pageUrl: string): void {
-    const previousPageUrl = this.nativeReaderPage.pageUrl;
-    const placeholder = this.readerPlaceholderPage(pageUrl);
-    const knownState = this.readerKnownStateForPageUrl(pageUrl);
-    this.nativeReaderPage = placeholder;
-    this.nativeReaderListIndex = this.findPreviewIndex(pageUrl);
-    this.readerJumpInput = placeholder.pageLabel;
-    this.readerDisplayImageUrl = knownState && knownState.displayUrl.length > 0 ?
-      knownState.displayUrl : this.readerDisplayUrlForPage(placeholder);
-    this.readerCurrentError = '';
-    this.nativeViewMode = 'reader';
-    this.rebuildReaderPageDataSource();
-    this.onReaderEntered();
-    this.refreshReaderAdjacentPages();
-    this.scheduleReaderPreloadWindow(pageUrl);
-    if (previousPageUrl.length > 0 && previousPageUrl !== pageUrl) {
-      this.showReaderTopInfo();
-    }
   }
 
   private emptyReaderAdjacentState(): ReaderAdjacentState {
@@ -2778,44 +2739,9 @@ struct Index {
     };
   }
 
-  private setReaderAdjacentState(offset: number, state: ReaderAdjacentState): void {
-    if (offset < 0) {
-      this.readerPreviousAdjacent = state;
-      return;
-    }
-    this.readerNextAdjacent = state;
-  }
-
-  private readerAdjacentState(offset: number): ReaderAdjacentState {
-    return offset < 0 ? this.readerPreviousAdjacent : this.readerNextAdjacent;
-  }
-
   private resetReaderAdjacentPages(): void {
-    this.readerAdjacentRefreshSerial++;
     this.readerPreviousAdjacent = this.emptyReaderAdjacentState();
     this.readerNextAdjacent = this.emptyReaderAdjacentState();
-  }
-
-  private currentReaderPreviewIndex(): number {
-    const currentIndex = this.findPreviewIndex(this.nativeReaderPage.pageUrl);
-    if (currentIndex >= 0) {
-      return currentIndex;
-    }
-    if (this.nativeReaderListIndex >= 0 &&
-      this.nativeReaderListIndex < this.nativePreviewItems.length &&
-      this.nativePreviewItems[this.nativeReaderListIndex].pageUrl === this.nativeReaderPage.pageUrl) {
-      return this.nativeReaderListIndex;
-    }
-    return -1;
-  }
-
-  private previewUrlByAbsolutePosition(position: number): string {
-    if (position < 0) {
-      return '';
-    }
-    const preview = this.nativeAllPreviewItems.find((item: NativeGalleryPreview) => item.position === position) ||
-      this.nativePreviewItems.find((item: NativeGalleryPreview) => item.position === position);
-    return preview ? preview.pageUrl : '';
   }
 
   private readerPreviewForAbsolutePosition(position: number): NativeGalleryPreview | undefined {
@@ -2855,29 +2781,20 @@ struct Index {
   }
 
   private rebuildReaderPageDataSource(forcePageReload: boolean = false): void {
+    if (this.nativeViewMode !== 'reader') {
+      return;
+    }
     if (forcePageReload) {
       this.readerPageSourceGeneration++;
+      this.readerPreloader.clear();
     }
     const total = this.readerTotalPageCount();
-    const items: ReaderVirtualPage[] = [];
-    for (let swiperIndex = 0; swiperIndex < total; swiperIndex++) {
-      const pageIndex = this.readerPageIndexForSwiperIndex(swiperIndex, total);
-      const preview = this.readerPreviewForAbsolutePosition(pageIndex);
-      let pageUrl = preview ? preview.pageUrl : '';
-      let pageLabel = preview && preview.pageLabel.length > 0 ? preview.pageLabel : `${pageIndex + 1}`;
-      if (this.nativeReaderPage.pageIndex === pageIndex && this.nativeReaderPage.pageUrl.length > 0) {
-        pageUrl = this.nativeReaderPage.pageUrl;
-        pageLabel = this.nativeReaderPage.pageLabel.length > 0 ? this.nativeReaderPage.pageLabel : pageLabel;
-      }
-      items.push({
-        pageIndex,
-        pageLabel,
-        pageUrl,
-        generation: this.readerPageSourceGeneration
-      });
-    }
-    this.readerPageDataSource.reload(items);
+    const resize = this.readerPageDataSource.totalCount() !== total;
+    this.readerPageDataSource.reload(total, this.isReaderReverseSwiperOrder(), this.readerPageSourceGeneration);
     this.syncReaderSwiperIndex();
+    if (forcePageReload || resize) {
+      this.scheduleReaderPreloadWindow();
+    }
   }
 
   private syncReaderSwiperIndex(): void {
@@ -2889,7 +2806,14 @@ struct Index {
   }
 
   private readerPreviewPageSizeEstimate(): number {
-    return Math.max(40, this.nativePreviewItems.length, this.nativeAllPreviewItems.length > 0 ? 40 : 0);
+    // A final, partial batch is not a reliable stride.
+    if (this.nativePreviewPageIndex > 0 && this.nativePreviewItems.length > 0) {
+      const stride = this.nativePreviewItems[0].position / this.nativePreviewPageIndex;
+      if (Number.isInteger(stride) && stride > 0) {
+        return stride;
+      }
+    }
+    return this.nativePreviewItems.length > 0 ? this.nativePreviewItems.length : 40;
   }
 
   private async cacheReaderPreviewPage(previewPageIndex: number): Promise<void> {
@@ -2899,6 +2823,9 @@ struct Index {
     const previewPageCount = Math.max(1, this.nativePreviewPageCount, this.nativeDetail.previewPageCount,
       this.nativeAllPreviewPageCount);
     const boundedPageIndex = clampNumber(Math.floor(previewPageIndex), 0, Math.max(0, previewPageCount - 1));
+    if (this.readerLoadedPreviewPages.has(boundedPageIndex)) {
+      return;
+    }
     const pending = this.readerPreviewPageInFlight.get(boundedPageIndex);
     if (pending) {
       await pending;
@@ -2916,16 +2843,29 @@ struct Index {
   }
 
   private async loadReaderPreviewPageIntoCache(previewPageIndex: number): Promise<void> {
-    const previewPage = await NativeEhClient.fetchGalleryPreviewPage(this.siteMode, this.nativeDetail.detailUrl, previewPageIndex);
+    const epoch = this.readerCacheEpoch;
+    const detailUrl = this.nativeDetail.detailUrl;
+    const site = this.siteMode;
+    const previewPage = await NativeEhClient.fetchGalleryPreviewPage(site, detailUrl, previewPageIndex);
+    if (epoch !== this.readerCacheEpoch || detailUrl !== this.nativeDetail.detailUrl || site !== this.siteMode) {
+      throw new Error('阅读页已失效');
+    }
+    if (previewPage.items.length > 0) {
+      this.readerLoadedPreviewPages.add(previewPageIndex);
+    }
     this.nativeAllPreviewItems = this.mergeNativePreviewItems(this.nativeAllPreviewItems, previewPage.items);
-    this.nativeAllPreviewLoadedPages = Math.max(this.nativeAllPreviewLoadedPages, previewPage.pageIndex + 1);
+    // A random jump does not advance the contiguous preview-list cursor.
     this.nativeAllPreviewPageCount = Math.max(this.nativeAllPreviewPageCount, previewPage.pageCount);
-    this.rebuildReaderPageDataSource();
-    this.prefetchGalleryPreviewImages(previewPage.items);
+    // Metadata is independent of a slot's lifetime. A late preview response
+    // must not move Swiper back or request a batch of unrelated thumbnails.
+    if (this.nativeViewMode === 'reader' && this.readerTotalPageCount() > this.readerPageDataSource.totalCount()) {
+      this.rebuildReaderPageDataSource();
+    }
   }
 
-  private async resolveReaderPageUrlByIndex(pageIndex: number): Promise<string> {
-    if (this.nativeReaderPage.pageIndex === pageIndex && this.nativeReaderPage.pageUrl.length > 0) {
+  private async resolveReaderPageUrlByIndex(pageIndex: number, windowOnly: boolean = false): Promise<string> {
+    const epoch = this.readerCacheEpoch;
+    if (this.nativeViewMode === 'reader' && this.nativeReaderPage.pageIndex === pageIndex && this.nativeReaderPage.pageUrl.length > 0) {
       return this.nativeReaderPage.pageUrl;
     }
     const knownPreview = this.readerPreviewForAbsolutePosition(pageIndex);
@@ -2962,6 +2902,9 @@ struct Index {
       }
       visited.push(candidate);
       await this.cacheReaderPreviewPage(candidate);
+      if (epoch !== this.readerCacheEpoch || (windowOnly && !this.readerPreloader.contains(pageIndex))) {
+        throw new Error('阅读页已失效');
+      }
       const preview = this.readerPreviewForAbsolutePosition(pageIndex);
       if (preview && preview.pageUrl.length > 0) {
         return preview.pageUrl;
@@ -2970,228 +2913,103 @@ struct Index {
     return '';
   }
 
-  private async resolveReaderVirtualPage(page: ReaderVirtualPage): Promise<ReaderResolvedPage> {
-    const pageUrl = page.pageUrl.length > 0 ? page.pageUrl : await this.resolveReaderPageUrlByIndex(page.pageIndex);
+  private async loadReaderPageImage(index: number): Promise<ReaderResolvedPage> {
+    const generation = this.readerPageSourceGeneration;
+    const pageUrl = await this.resolveReaderPageUrlByIndex(index, true);
+    if (generation !== this.readerPageSourceGeneration || !this.readerPreloader.contains(index)) {
+      throw new Error('阅读页已失效');
+    }
     if (pageUrl.length === 0) {
       throw new Error('未找到阅读页链接');
     }
-    const prepared = await this.ensureReaderPagePrepared(pageUrl);
-    const sourceUrl = this.readerSelectedImageUrl(prepared);
-    return {
-      pageIndex: prepared.pageIndex,
-      pageLabel: prepared.pageLabel.length > 0 ? prepared.pageLabel : `${prepared.pageIndex + 1}`,
-      pageUrl: prepared.pageUrl,
-      imageUrl: prepared.imageUrl,
-      originImageUrl: prepared.originImageUrl,
-      skipHathKey: prepared.skipHathKey ? prepared.skipHathKey : '',
-      sourceUrl,
-      displayUrl: this.readerDisplayUrlForPage(prepared)
-    };
-  }
-
-  private async cacheReaderResolvedPageImage(page: ReaderResolvedPage): Promise<string> {
-    const nativePage: NativeGalleryImagePage = {
-      pageIndex: page.pageIndex,
-      pageLabel: page.pageLabel,
-      pageUrl: page.pageUrl,
-      imageUrl: page.imageUrl,
-      originImageUrl: page.originImageUrl,
-      skipHathKey: page.skipHathKey ? page.skipHathKey : ''
-    };
+    const page = await this.ensureReaderPagePrepared(pageUrl);
+    if (generation !== this.readerPageSourceGeneration || !this.readerPreloader.contains(index) || page.pageIndex !== index) {
+      throw new Error('阅读页已失效');
+    }
     try {
-      return await this.ensureReaderImageCached(nativePage);
+      const displayUrl = await this.ensureReaderImageCached(page);
+      return { page, displayUrl };
     } catch (error) {
-      this.markReaderPageForRetryRefresh(page.pageUrl);
+      if (generation === this.readerPageSourceGeneration && this.readerPageCache.get(pageUrl) === page) {
+        this.markReaderPageForRetryRefresh(pageUrl);
+      }
       throw new Error(this.readableErrorMessage(error, '阅读器图片下载失败'));
     }
   }
 
-  private handleReaderVirtualPageAppear(page: ReaderVirtualPage): void {
-    if (page.pageUrl.length === 0 || this.nativeViewMode !== 'reader') {
+  private resolveReaderVirtualPage(page: ReaderVirtualPage): Promise<ReaderResolvedPage> {
+    if (page.generation !== this.readerPageSourceGeneration) {
+      return Promise.reject(new Error('阅读页已失效'));
+    }
+    return this.readerPreloader.request(page.pageIndex);
+  }
+
+  private handleReaderVirtualPageImageReady(page: ReaderVirtualPage, imageUrl: string): void {
+    if (page.generation !== this.readerPageSourceGeneration) {
       return;
+    }
+    const ready = this.readerPreloader.ready(page.pageIndex);
+    if (!ready || ready.displayUrl !== imageUrl) {
+      return;
+    }
+    this.readerPageRetrySkipKeys.delete(ready.page.pageUrl);
+    if (page.pageIndex === this.nativeReaderPage.pageIndex) {
+      this.nativeReaderPage = ready.page;
+      this.readerDisplayImageUrl = imageUrl;
+      this.readerCurrentError = '';
+      this.readerCacheStatus = `第 ${page.pageIndex + 1} 页已缓存`;
     }
   }
 
-  private handleReaderVirtualPageImageReady(page: ReaderVirtualPage): void {
-    if (page.pageUrl.length > 0 && page.pageUrl === this.nativeReaderPage.pageUrl) {
-      this.readerCurrentError = '';
-    }
-    if (page.pageUrl.length > 0) {
-      this.readerPageRetrySkipKeys.delete(page.pageUrl);
-    }
-  }
-
-  private handleReaderVirtualPageImageError(page: ReaderVirtualPage): void {
-    if (page.pageUrl.length === 0) {
+  private handleReaderVirtualPageImageError(page: ReaderVirtualPage, imageUrl: string): void {
+    if (page.generation !== this.readerPageSourceGeneration) {
       return;
     }
-    this.markReaderPageForRetryRefresh(page.pageUrl);
-    if (page.pageUrl === this.nativeReaderPage.pageUrl) {
-      this.readerCurrentError = '';
+    const failed = this.readerPreloader.invalidate(page.pageIndex, imageUrl);
+    if (failed) {
+      this.markReaderPageForRetryRefresh(failed.page.pageUrl);
     }
   }
 
   private handleReaderSwiperChange(index: number): void {
-    this.readerSwiperIndex = index;
-    const pageIndex = this.readerPageIndexForSwiperIndex(index);
-    if (pageIndex === this.nativeReaderPage.pageIndex && this.nativeReaderPage.pageUrl.length > 0) {
+    if (index < 0 || index >= this.readerPageDataSource.totalCount() || this.nativeViewMode !== 'reader') {
       return;
     }
-    this.showReaderTopInfo();
-    void this.activateReaderPageIndex(pageIndex);
+    this.activateReaderPageIndex(this.readerPageIndexForSwiperIndex(index, this.readerPageDataSource.totalCount()));
   }
 
-  private async activateReaderPageIndex(pageIndex: number): Promise<void> {
-    const total = this.readerTotalPageCount();
+  private activateReaderPageIndex(pageIndex: number): void {
+    const total = this.readerPageDataSource.totalCount();
     if (pageIndex < 0 || pageIndex >= total) {
       this.toast('没有更多页面');
-      this.syncReaderSwiperIndex();
       return;
     }
-    this.readerTargetLoading = true;
-    try {
-      const pageUrl = await this.resolveReaderPageUrlByIndex(pageIndex);
-      if (pageUrl.length === 0) {
-        this.toast('未找到目标阅读页');
-        this.syncReaderSwiperIndex();
-        return;
-      }
-      await this.loadNativeReaderByPageUrl(pageUrl);
-    } catch (error) {
-      this.readerCurrentError = this.readableErrorMessage(error, '阅读页切换失败');
-    } finally {
-      this.readerTargetLoading = false;
+    if (pageIndex === this.nativeReaderPage.pageIndex) {
+      return;
     }
+    // Commit the selection synchronously, even at a preview-batch boundary.
+    // The only asynchronous work is acquiring the image for its own slot.
+    const ready = this.readerPreloader.ready(pageIndex);
+    const preview = this.readerPreviewForAbsolutePosition(pageIndex);
+    const pageUrl = preview ? preview.pageUrl : '';
+    const placeholder: NativeGalleryImagePage = {
+      pageIndex,
+      pageLabel: preview && preview.pageLabel.length > 0 ? preview.pageLabel : `${pageIndex + 1}`,
+      pageUrl,
+      imageUrl: '',
+      originImageUrl: ''
+    };
+    this.nativeReaderPage = ready ? ready.page : (this.readerPageCache.get(pageUrl) || placeholder);
+    this.readerJumpInput = this.nativeReaderPage.pageLabel;
+    this.readerDisplayImageUrl = ready ? ready.displayUrl : '';
+    this.readerCurrentError = '';
+    this.readerSwiperIndex = this.readerSwiperIndexForPageIndex(pageIndex, total);
+    this.scheduleReaderPreloadWindow();
+    this.showReaderTopInfo();
   }
 
   private showReaderPageByOffset(offset: number): void {
-    const pageIndex = this.nativeReaderPage.pageIndex + offset;
-    const total = this.readerTotalPageCount();
-    if (pageIndex < 0 || pageIndex >= total) {
-      this.toast('没有更多页面');
-      return;
-    }
-    const nextSwiperIndex = this.readerSwiperIndexForPageIndex(pageIndex, total);
-    this.readerSwiperIndex = nextSwiperIndex;
-    this.showReaderTopInfo();
-    void this.activateReaderPageIndex(pageIndex);
-  }
-
-  private readerPageUrlNear(currentPageUrl: string, offset: number): string {
-    const currentIndex = this.findPreviewIndex(currentPageUrl);
-    if (currentIndex >= 0) {
-      const targetIndex = currentIndex + offset;
-      if (targetIndex >= 0 && targetIndex < this.nativePreviewItems.length) {
-        return this.nativePreviewItems[targetIndex].pageUrl;
-      }
-    }
-    const preview = this.previewItemForPageUrl(currentPageUrl);
-    const parsedPosition = this.parseReaderPagePosition(currentPageUrl);
-    const currentPosition = preview ? preview.position : parsedPosition;
-    return this.previewUrlByAbsolutePosition(currentPosition + offset);
-  }
-
-  private readerPageUrlByOffset(offset: number): string {
-    const currentListIndex = this.currentReaderPreviewIndex();
-    const targetListIndex = currentListIndex >= 0 ? currentListIndex + offset : -1;
-    if (targetListIndex >= 0 && targetListIndex < this.nativePreviewItems.length) {
-      return this.nativePreviewItems[targetListIndex].pageUrl;
-    }
-    const targetPageIndex = this.nativeReaderPage.pageIndex + offset;
-    return this.previewUrlByAbsolutePosition(targetPageIndex);
-  }
-
-  private readerAdjacentPlaceholder(offset: number, pageUrl: string): ReaderAdjacentState {
-    let pageLabel = '';
-    let pageIndex = -1;
-    const preview = this.nativePreviewItems.find((item: NativeGalleryPreview) => item.pageUrl === pageUrl) ||
-      this.nativeAllPreviewItems.find((item: NativeGalleryPreview) => item.pageUrl === pageUrl);
-    if (preview) {
-      pageIndex = preview.position;
-      pageLabel = `${preview.position + 1}`;
-    } else if (this.nativeReaderPage.pageLabel.length > 0) {
-      pageIndex = this.nativeReaderPage.pageIndex + offset;
-      if (pageIndex >= 0) {
-        pageLabel = `${pageIndex + 1}`;
-      }
-    }
-    return {
-      pageUrl,
-      pageLabel,
-      pageIndex,
-      displayUrl: '',
-      loading: true,
-      error: ''
-    };
-  }
-
-  private updateReaderAdjacentDisplay(offset: number, pageUrl: string, displayUrl: string, error: string = ''): void {
-    const current = this.readerAdjacentState(offset);
-    if (current.pageUrl !== pageUrl) {
-      return;
-    }
-    const next: ReaderAdjacentState = {
-      pageUrl: current.pageUrl,
-      pageLabel: current.pageLabel,
-      pageIndex: current.pageIndex,
-      displayUrl: displayUrl.length > 0 ? displayUrl : current.displayUrl,
-      loading: false,
-      error
-    };
-    this.setReaderAdjacentState(offset, next);
-  }
-
-  private async loadReaderAdjacentPage(offset: number, serial: number): Promise<void> {
-    const pageUrl = this.readerPageUrlByOffset(offset);
-    if (pageUrl.length === 0) {
-      if (serial === this.readerAdjacentRefreshSerial) {
-        this.setReaderAdjacentState(offset, this.emptyReaderAdjacentState());
-      }
-      return;
-    }
-
-    this.setReaderAdjacentState(offset, this.readerAdjacentPlaceholder(offset, pageUrl));
-    try {
-      const page = await this.ensureReaderPagePrepared(pageUrl);
-      if (serial !== this.readerAdjacentRefreshSerial) {
-        return;
-      }
-      const displayUrl = this.readerDisplayUrlForPage(page);
-      this.setReaderAdjacentState(offset, {
-        pageUrl: page.pageUrl,
-        pageLabel: page.pageLabel.length > 0 ? page.pageLabel : `${page.pageIndex + 1}`,
-        pageIndex: page.pageIndex,
-        displayUrl,
-        loading: false,
-        error: ''
-      });
-      void this.ensureReaderImageCached(page).then((localUri: string) => {
-        if (serial !== this.readerAdjacentRefreshSerial) {
-          return;
-        }
-        if (localUri.length > 0) {
-          this.updateReaderAdjacentDisplay(offset, page.pageUrl, localUri);
-        }
-      }).catch((error: Object) => {
-        if (serial !== this.readerAdjacentRefreshSerial) {
-          return;
-        }
-        const message = this.readableErrorMessage(error, '相邻页加载失败');
-        this.updateReaderAdjacentDisplay(offset, page.pageUrl, displayUrl, message);
-      });
-    } catch (error) {
-      if (serial !== this.readerAdjacentRefreshSerial) {
-        return;
-      }
-      const placeholder = this.readerAdjacentPlaceholder(offset, pageUrl);
-      placeholder.loading = false;
-      placeholder.error = this.readableErrorMessage(error, '相邻页加载失败');
-      this.setReaderAdjacentState(offset, placeholder);
-    }
-  }
-
-  private refreshReaderAdjacentPages(): void {
-    this.resetReaderAdjacentPages();
+    this.activateReaderPageIndex(this.nativeReaderPage.pageIndex + offset);
   }
 
   private readerViewportPrimarySize(): number {
@@ -3428,8 +3246,21 @@ struct Index {
     }
   }
 
+  private shouldShowReaderMenu(): boolean {
+    return this.readerMenuVisible || !this.readerReadingFullscreen;
+  }
+
+  private readerHasTopInfo(): boolean {
+    return this.readerShowBattery || this.readerShowProgress || this.readerShowClock;
+  }
+
+  private shouldShowReaderTitleBar(): boolean {
+    return this.readerHasTopInfo() && (this.shouldShowReaderMenu() || this.readerTopInfoVisible);
+  }
+
   private showReaderTopInfo(): void {
-    if (!this.readerShowBattery && !this.readerShowProgress && !this.readerShowClock) {
+    // The timer is only for a page turn while the controls are hidden.
+    if (this.shouldShowReaderMenu() || !this.readerHasTopInfo()) {
       return;
     }
     this.refreshReaderClockText();
@@ -3497,7 +3328,7 @@ struct Index {
     this.readerSettingsVisible = false;
     this.hideReaderTopInfo();
     this.cancelReaderPrefetchWindow();
-    this.readerPageDataSource.reload([]);
+    this.readerPageDataSource.reload(0, false, this.readerPageSourceGeneration);
     this.readerSwiperIndex = 0;
     this.stopReaderAutoTransfer();
     this.stopReaderClockTicker();
@@ -3505,9 +3336,15 @@ struct Index {
   }
 
   private cancelReaderPrefetchWindow(): void {
-    this.readerPrefetchGeneration++;
-    this.readerHtmlPrefetchQueue = [];
-    this.readerImagePrefetchQueue = [];
+    this.readerPageSourceGeneration++;
+    this.readerCacheEpoch++;
+    this.readerPreloader.clear();
+    this.readerLoadedPreviewPages.clear();
+    this.readerPreviewPageInFlight.clear();
+    this.readerPageInFlight.clear();
+    this.readerImageInFlight.clear();
+    this.readerPageRetrySkipKeys.clear();
+    this.readerPageCache.clear();
     this.readerCacheStatus = '缓存空闲';
   }
 
@@ -3549,6 +3386,12 @@ struct Index {
     return publicUri.length > 0 ? publicUri : (path.length > 0 ? `file://${path}` : '');
   }
 
+  private publicDownloadLocation(path: string): string {
+    // Existing installations may retain a directory named after an earlier release.
+    const start = path.lastIndexOf('/Download/');
+    return start >= 0 ? `文件管理中的位置：我的手机${path.substring(start)}` : '已连接系统公共下载目录';
+  }
+
   private async preparePublicDownloadDirectory(context?: common.UIAbilityContext): Promise<boolean> {
     if (!this.downloadPageDetached) {
       this.downloadDirectoryPreparing = true;
@@ -3559,7 +3402,7 @@ struct Index {
       this.preparedDownloadRoot = directory.path;
       if (!this.downloadPageDetached) {
         this.downloadDirectoryPath = directory.path;
-        this.downloadDirectoryStatus = DOWNLOAD_DIRECTORY_DISPLAY_TEXT;
+        this.downloadDirectoryStatus = this.publicDownloadLocation(directory.path);
       }
       return true;
     } catch (error) {
@@ -3588,7 +3431,7 @@ struct Index {
       }
       const directory = await openPublicDownloadDirectory(context);
       this.downloadDirectoryPath = directory.path;
-      this.downloadDirectoryStatus = DOWNLOAD_DIRECTORY_DISPLAY_TEXT;
+      this.downloadDirectoryStatus = this.publicDownloadLocation(directory.path);
     } catch (error) {
       this.toast('无法打开下载目录，请重试');
     } finally {
@@ -3869,20 +3712,18 @@ struct Index {
     const key = this.readerImageCacheKey(page);
     const sourceUrl = this.readerSelectedImageUrl(page);
     const cached = this.readerImageCache.get(key);
-    if (cached && cached.localPath.length > 0 && cached.pageUrl === page.pageUrl && cached.sourceUrl === sourceUrl) {
-      try {
-        if (fileIo.accessSync(cached.localPath)) {
-          return cached.localUri;
-        }
-      } catch (error) {
-      }
-    }
-    const cachePath = this.readerImageCachePath(page, sourceUrl);
+    const matchingEntry = cached && cached.localPath.length > 0 && cached.pageUrl === page.pageUrl &&
+      cached.sourceUrl === sourceUrl ? cached : undefined;
+    const cachePath = matchingEntry ? matchingEntry.localPath : this.readerImageCachePath(page, sourceUrl);
     if (cachePath.length === 0) {
       return '';
     }
     try {
-      if (fileIo.accessSync(cachePath)) {
+      const stat = fileIo.accessSync(cachePath) ? fileIo.statSync(cachePath) : undefined;
+      if (stat && stat.isFile() && stat.size > 0) {
+        if (matchingEntry) {
+          return matchingEntry.localUri;
+        }
         const entry: ReaderImageCacheEntry = {
           key,
           pageUrl: page.pageUrl,
@@ -3897,6 +3738,7 @@ struct Index {
       }
     } catch (error) {
     }
+    this.readerImageCache.delete(key);
     return '';
   }
 
@@ -3947,20 +3789,6 @@ struct Index {
     }
     this.readerPageCache.delete(pageUrl);
     this.readerPageInFlight.delete(pageUrl);
-    this.readerHtmlPrefetchQueue = this.readerHtmlPrefetchQueue.filter((item: ReaderPrefetchTask): boolean => {
-      return item.pageUrl !== pageUrl;
-    });
-    this.readerImagePrefetchQueue = this.readerImagePrefetchQueue.filter((item: ReaderImagePrefetchTask): boolean => {
-      return item.page.pageUrl !== pageUrl;
-    });
-  }
-
-  private readerDisplayUrlForPage(page: NativeGalleryImagePage): string {
-    const cachedUri = this.readerExistingCachedImageUri(page);
-    if (cachedUri.length > 0) {
-      return cachedUri;
-    }
-    return this.readerSelectedImageUrl(page);
   }
 
   private galleryImageDisplayUrl(url: string): string {
@@ -4137,7 +3965,11 @@ struct Index {
   }
 
   private async fetchAndCacheReaderPage(pageUrl: string, skipHathKey: string = ''): Promise<NativeGalleryImagePage> {
+    const epoch = this.readerCacheEpoch;
     const page = await NativeEhClient.fetchReaderPage(this.siteMode, pageUrl, skipHathKey);
+    if (epoch !== this.readerCacheEpoch) {
+      throw new Error('阅读页已失效');
+    }
     this.readerPageCache.set(pageUrl, page);
     if (skipHathKey.length > 0 && this.readerPageRetrySkipKeys.get(pageUrl) === skipHathKey) {
       this.readerPageRetrySkipKeys.delete(pageUrl);
@@ -4191,12 +4023,58 @@ struct Index {
     }
   }
 
+  // Neither reader cache nor gallery downloads send a Range request.
+  // A partial response must never replace an existing full image.
+  private imageResponseBytes(response: http.HttpResponse): ArrayBuffer {
+    const code = Number(response.responseCode);
+    if (!Number.isInteger(code) || code < 200 || code >= 300 || code === 206) {
+      throw new Error(`HTTP ${code}`);
+    }
+    const result = response.result;
+    const data = typeof result === 'string' ? this.stringToArrayBuffer(result) : result as ArrayBuffer;
+    if (!data || !Number.isInteger(data.byteLength) || data.byteLength <= 0) {
+      throw new Error('图片响应为空');
+    }
+    const responseHeaders = response.header as Record<string, string>;
+    let contentType = '';
+    let contentEncoding = '';
+    let contentLength = '';
+    for (const headerName of Object.keys(responseHeaders)) {
+      const value = `${responseHeaders[headerName]}`.trim().toLowerCase();
+      if (headerName.toLowerCase() === 'content-type') {
+        contentType = value;
+      } else if (headerName.toLowerCase() === 'content-encoding') {
+        contentEncoding = value;
+      } else if (headerName.toLowerCase() === 'content-length') {
+        contentLength = value;
+      }
+    }
+    const bytes = new Uint8Array(data);
+    let responsePrefix = '';
+    for (let index = 0; index < Math.min(bytes.length, 512); index++) {
+      responsePrefix += String.fromCharCode(bytes[index]);
+    }
+    if (contentType.includes('text/html') || contentType.includes('application/xhtml+xml') ||
+      /^\s*(?:<!doctype\s+html\b|<html\b|<head\b|<body\b)/i.test(responsePrefix)) {
+      throw new Error('图片响应为 HTML 页面');
+    }
+    if (contentType.startsWith('text/') || contentType.includes('application/json')) {
+      throw new Error('图片响应为错误文本');
+    }
+    if ((contentEncoding.length === 0 || contentEncoding === 'identity') && /^\d+$/.test(contentLength) &&
+      Number(contentLength) !== data.byteLength) {
+      throw new Error('图片响应长度不完整');
+    }
+    return data;
+  }
+
   private async downloadReaderImageToCache(
     page: NativeGalleryImagePage,
     sourceUrl: string,
     key: string,
     cachePath: string
   ): Promise<string> {
+    const cacheEpoch = this.readerCacheEpoch;
     const dir = this.readerGalleryCacheDir();
     if (sourceUrl.length === 0 || cachePath.length === 0 || !this.ensureLocalDirectory(dir)) {
       throw new Error('阅读器缓存目录不可用');
@@ -4204,7 +4082,9 @@ struct Index {
 
     const requestUrl = page.originImageUrl.length > 0 && sourceUrl === page.originImageUrl ?
       await NativeEhClient.fetchOriginalImageUrl(this.siteMode, page) : sourceUrl;
-    const request = http.createHttp();
+    if (cacheEpoch !== this.readerCacheEpoch) {
+      throw new Error('阅读器缓存请求已取消');
+    }
     const headers: Record<string, string> = {
       'Accept': 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
       'Accept-Language': 'en-US,en;q=0.9',
@@ -4216,6 +4096,9 @@ struct Index {
       headers['Cookie'] = cookie;
     }
 
+    const request = http.createHttp();
+    const tempPath = `${cachePath}.tmp`;
+    let tempFilePending = false;
     try {
       const response = await request.request(requestUrl, {
         method: http.RequestMethod.GET,
@@ -4227,32 +4110,31 @@ struct Index {
         connectTimeout: 12000,
         header: headers
       });
-      const code = Number(response.responseCode);
-      if (code < 200 || code >= 400) {
-        throw new Error(`HTTP ${code}`);
+      if (cacheEpoch !== this.readerCacheEpoch) {
+        throw new Error('阅读器缓存请求已取消');
       }
-      const result = response.result;
-      const data = typeof result === 'string' ? this.stringToArrayBuffer(result) : result as ArrayBuffer;
-      const tempPath = `${cachePath}.tmp`;
-      let file: fileIo.File | undefined = undefined;
+      const data = this.imageResponseBytes(response);
+      const file = fileIo.openSync(tempPath, fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC);
+      tempFilePending = true;
       try {
-        file = fileIo.openSync(tempPath, fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC);
-        fileIo.writeSync(file.fd, data);
-      } finally {
-        if (file) {
-          try {
-            fileIo.closeSync(file);
-          } catch (closeError) {
+        let total = 0;
+        while (total < data.byteLength) {
+          const remaining = total === 0 ? data : data.slice(total);
+          const written = fileIo.writeSync(file.fd, remaining, { length: remaining.byteLength });
+          if (!Number.isInteger(written) || written <= 0 || written > remaining.byteLength) {
+            throw new Error('图片文件写入不完整');
           }
+          total += written;
         }
-      }
-      try {
-        if (fileIo.accessSync(cachePath)) {
-          fileIo.unlinkSync(cachePath);
+        const stat = fileIo.statSync(file.fd);
+        if (!stat.isFile() || stat.size !== data.byteLength) {
+          throw new Error('图片文件长度不完整');
         }
-      } catch (error) {
+      } finally {
+        fileIo.closeSync(file);
       }
       fileIo.renameSync(tempPath, cachePath);
+      tempFilePending = false;
       const entry: ReaderImageCacheEntry = {
         key,
         pageUrl: page.pageUrl,
@@ -4268,24 +4150,32 @@ struct Index {
     } catch (error) {
       throw new Error(this.readableErrorMessage(error, '阅读器图片下载失败'));
     } finally {
-      request.destroy();
+      if (tempFilePending) {
+        try {
+          fileIo.unlinkSync(tempPath);
+        } catch (cleanupError) {
+        }
+      }
+      try {
+        request.destroy();
+      } catch (destroyError) {
+      }
     }
   }
 
   private async ensureReaderImageCached(page: NativeGalleryImagePage): Promise<string> {
-    const localDownloadUri = this.readerDownloadedImageUri(page.pageIndex);
-    if (localDownloadUri.length > 0) {
-      return localDownloadUri;
-    }
     const sourceUrl = this.readerSelectedImageUrl(page);
-    const key = this.readerImageCacheKey(page);
-    const cachedUri = this.readerExistingCachedImageUri(page);
-    if (cachedUri.length > 0) {
-      return cachedUri;
+    if (sourceUrl.startsWith('file://')) {
+      return sourceUrl;
     }
+    const key = this.readerImageCacheKey(page);
     const pending = this.readerImageInFlight.get(key);
     if (pending) {
       return await pending;
+    }
+    const cachedUri = this.readerExistingCachedImageUri(page);
+    if (cachedUri.length > 0) {
+      return cachedUri;
     }
     const cachePath = this.readerImageCachePath(page, sourceUrl);
     const promise = this.downloadReaderImageToCache(page, sourceUrl, key, cachePath);
@@ -4299,190 +4189,14 @@ struct Index {
     }
   }
 
-  private readerPageIndexFromPageUrl(pageUrl: string): number {
-    if (pageUrl.length === 0) {
-      return -1;
-    }
-    if (this.nativeReaderPage.pageUrl === pageUrl && this.nativeReaderPage.pageIndex >= 0) {
-      return this.nativeReaderPage.pageIndex;
-    }
-    const cachedPage = this.readerPageCache.get(pageUrl);
-    if (cachedPage) {
-      return cachedPage.pageIndex;
-    }
-    const preview = this.previewItemForPageUrl(pageUrl);
-    if (preview) {
-      return preview.position;
-    }
-    return this.parseReaderPagePosition(pageUrl);
-  }
-
-  private collectReaderPreloadPageIndexes(currentPageUrl: string): number[] {
-    const indexes: number[] = [];
-    const total = this.readerTotalPageCount();
-    const currentPageIndex = this.readerPageIndexFromPageUrl(currentPageUrl);
-    if (currentPageIndex < 0) {
-      return indexes;
-    }
-    const pushIndex = (pageIndex: number): void => {
-      if (pageIndex >= 0 && pageIndex < total && indexes.indexOf(pageIndex) < 0) {
-        indexes.push(pageIndex);
-      }
-    };
-    pushIndex(currentPageIndex);
-    for (let offset = 1; offset <= READER_PRELOAD_SIDE_COUNT; offset++) {
-      pushIndex(currentPageIndex + offset);
-      pushIndex(currentPageIndex - offset);
-    }
-    return indexes;
-  }
-
-  private enqueueReaderHtmlPrefetch(task: ReaderPrefetchTask): void {
-    if (task.pageUrl.length === 0) {
+  private scheduleReaderPreloadWindow(): void {
+    if (this.nativeViewMode !== 'reader') {
       return;
     }
-    if (this.readerPageCache.has(task.pageUrl)) {
-      const page = this.readerPageCache.get(task.pageUrl);
-      if (page) {
-        this.enqueueReaderImagePrefetch({
-          page,
-          priority: task.priority,
-          generation: task.generation
-        });
-      }
-      return;
-    }
-    if (this.readerHtmlPrefetchQueue.some((item: ReaderPrefetchTask) => item.pageUrl === task.pageUrl)) {
-      return;
-    }
-    this.readerHtmlPrefetchQueue.push(task);
-    this.readerHtmlPrefetchQueue.sort((left: ReaderPrefetchTask, right: ReaderPrefetchTask) => left.priority - right.priority);
-    this.processReaderHtmlPrefetchQueue();
-  }
-
-  private enqueueReaderImagePrefetch(task: ReaderImagePrefetchTask): void {
-    if (this.readerExistingCachedImageUri(task.page).length > 0) {
-      return;
-    }
-    const key = this.readerImageCacheKey(task.page);
-    if (this.readerImageInFlight.has(key)) {
-      return;
-    }
-    if (this.readerImagePrefetchQueue.some((item: ReaderImagePrefetchTask) => this.readerImageCacheKey(item.page) === key)) {
-      return;
-    }
-    this.readerImagePrefetchQueue.push(task);
-    this.readerImagePrefetchQueue.sort((left: ReaderImagePrefetchTask, right: ReaderImagePrefetchTask) => left.priority - right.priority);
-    this.processReaderImagePrefetchQueue();
-  }
-
-  private processReaderHtmlPrefetchQueue(): void {
-    while (this.readerHtmlPrefetchActiveCount < READER_HTML_PREFETCH_CONCURRENCY && this.readerHtmlPrefetchQueue.length > 0) {
-      const task = this.readerHtmlPrefetchQueue.shift();
-      if (!task || task.generation !== this.readerPrefetchGeneration) {
-        continue;
-      }
-      this.readerHtmlPrefetchActiveCount++;
-      void this.runReaderHtmlPrefetchTask(task);
-    }
-  }
-
-  private async runReaderHtmlPrefetchTask(task: ReaderPrefetchTask): Promise<void> {
-    try {
-      const page = await this.ensureReaderPagePrepared(task.pageUrl);
-      if (task.generation === this.readerPrefetchGeneration) {
-        this.enqueueReaderImagePrefetch({
-          page,
-          priority: task.priority,
-          generation: task.generation
-        });
-      }
-    } catch (error) {
-      if (task.pageUrl === this.nativeReaderPage.pageUrl) {
-        this.readerCurrentError = this.readableErrorMessage(error, '当前阅读页预载失败');
-      }
-    } finally {
-      this.readerHtmlPrefetchActiveCount = Math.max(0, this.readerHtmlPrefetchActiveCount - 1);
-      this.processReaderHtmlPrefetchQueue();
-    }
-  }
-
-  private processReaderImagePrefetchQueue(): void {
-    while (this.readerImagePrefetchActiveCount < READER_IMAGE_PREFETCH_CONCURRENCY && this.readerImagePrefetchQueue.length > 0) {
-      const task = this.readerImagePrefetchQueue.shift();
-      if (!task || task.generation !== this.readerPrefetchGeneration) {
-        continue;
-      }
-      this.readerImagePrefetchActiveCount++;
-      void this.runReaderImagePrefetchTask(task);
-    }
-  }
-
-  private async runReaderImagePrefetchTask(task: ReaderImagePrefetchTask): Promise<void> {
-    try {
-      const localUri = await this.ensureReaderImageCached(task.page);
-      if (task.page.pageUrl === this.nativeReaderPage.pageUrl && localUri.length > 0) {
-        this.readerDisplayImageUrl = localUri;
-        this.readerCurrentError = '';
-      }
-      if (localUri.length > 0) {
-        if (task.page.pageUrl === this.readerPreviousAdjacent.pageUrl) {
-          this.updateReaderAdjacentDisplay(-1, task.page.pageUrl, localUri);
-        }
-        if (task.page.pageUrl === this.readerNextAdjacent.pageUrl) {
-          this.updateReaderAdjacentDisplay(1, task.page.pageUrl, localUri);
-        }
-      }
-      if (task.generation === this.readerPrefetchGeneration) {
-        this.readerCacheStatus = `已缓存第 ${task.page.pageIndex + 1} 页`;
-      }
-    } catch (error) {
-      if (task.page.pageUrl === this.nativeReaderPage.pageUrl && this.readerDisplayImageUrl.length === 0) {
-        this.readerCurrentError = this.readableErrorMessage(error, '当前图片缓存失败');
-      }
-    } finally {
-      this.readerImagePrefetchActiveCount = Math.max(0, this.readerImagePrefetchActiveCount - 1);
-      this.processReaderImagePrefetchQueue();
-    }
-  }
-
-  private scheduleReaderPreloadWindow(currentPageUrl: string): void {
-    if (this.nativeViewMode !== 'reader' || currentPageUrl.length === 0) {
-      return;
-    }
-    const pageIndexes = this.collectReaderPreloadPageIndexes(currentPageUrl);
-    const generation = this.readerPrefetchGeneration + 1;
-    this.readerPrefetchGeneration = generation;
-    this.readerHtmlPrefetchQueue = [];
-    this.readerImagePrefetchQueue = [];
-    if (pageIndexes.length === 0) {
-      this.readerCacheStatus = '预载空闲';
-      return;
-    }
-    this.readerCacheStatus = `正在预载前后 ${READER_PRELOAD_SIDE_COUNT} 页`;
-    for (let index = 0; index < pageIndexes.length; index++) {
-      this.enqueueReaderPreloadPageIndex(pageIndexes[index], index, generation);
-    }
-  }
-
-  private enqueueReaderPreloadPageIndex(pageIndex: number, priority: number, generation: number): void {
-    void this.resolveReaderPageUrlByIndex(pageIndex).then((pageUrl: string) => {
-      if (generation !== this.readerPrefetchGeneration || pageUrl.length === 0) {
-        return;
-      }
-      this.enqueueReaderHtmlPrefetch({
-        pageUrl,
-        priority,
-        generation
-      });
-    }).catch((error: Object) => {
-      if (generation !== this.readerPrefetchGeneration || pageIndex !== this.nativeReaderPage.pageIndex) {
-        return;
-      }
-      if (this.readerDisplayImageUrl.length === 0) {
-        this.readerCurrentError = this.readableErrorMessage(error, '当前图片预载失败');
-      }
-    });
+    const index = this.nativeReaderPage.pageIndex;
+    this.readerPreloader.focus(index, this.readerPageDataSource.totalCount(), READER_PRELOAD_SIDE_COUNT);
+    this.readerCacheStatus = this.readerPreloader.ready(index) ?
+      `第 ${index + 1} 页已缓存` : `正在加载第 ${index + 1} 页`;
   }
 
   private readerCacheSummaryText(): string {
@@ -4494,17 +4208,15 @@ struct Index {
     this.readerPreloadImageCount = clampNumber(this.readerPreloadImageCount + delta, 0, READER_MAX_PRELOAD_IMAGE);
     this.writeValue(READER_KEY_PRELOAD_IMAGE, this.readerPreloadImageCount);
     if (this.nativeViewMode === 'reader') {
-      this.scheduleReaderPreloadWindow(this.nativeReaderPage.pageUrl);
+      this.scheduleReaderPreloadWindow();
     }
   }
 
   private toggleReaderOriginImage(): void {
     this.readerUseOriginImage = this.toggleReaderBoolean(READER_KEY_DOWNLOAD_ORIGIN_IMAGE, this.readerUseOriginImage);
     if (this.nativeViewMode === 'reader') {
-      this.readerDisplayImageUrl = this.readerDisplayUrlForPage(this.nativeReaderPage);
-      this.refreshReaderAdjacentPages();
+      this.readerDisplayImageUrl = '';
       this.rebuildReaderPageDataSource(true);
-      this.scheduleReaderPreloadWindow(this.nativeReaderPage.pageUrl);
     }
   }
 
@@ -4670,10 +4382,8 @@ struct Index {
 
   private refreshCacheMemoryAfterCleanup(category: string = ''): void {
     if (category.length === 0 || category === CACHE_CATEGORY_READER) {
-      this.readerPageCache.clear();
-      this.readerPageInFlight.clear();
-      this.readerPageRetrySkipKeys.clear();
-      this.readerImageInFlight.clear();
+      // Expiring disk files must never invalidate HTML, live transfers or
+      // already decoded Swiper children, even when other caches were pruned.
       const removedKeys: string[] = [];
       this.readerImageCache.forEach((entry: ReaderImageCacheEntry, key: string) => {
         try {
@@ -4686,10 +4396,6 @@ struct Index {
       });
       for (const key of removedKeys) {
         this.readerImageCache.delete(key);
-      }
-      if (this.nativeReaderPage.pageUrl.length > 0) {
-        this.readerDisplayImageUrl = this.readerSelectedImageUrl(this.nativeReaderPage);
-        this.rebuildReaderPageDataSource(true);
       }
     }
     if (category.length === 0 || category === CACHE_CATEGORY_GALLERY) {
@@ -4768,27 +4474,36 @@ struct Index {
     }
     this.cacheMaintenanceRunning = true;
     try {
+      const protectedPaths = new Set<string>();
+      if (this.hasActiveReaderPage()) {
+        this.readerImageCache.forEach((entry: ReaderImageCacheEntry) => {
+          if (this.readerPreloader.ready(entry.pageIndex)?.displayUrl === entry.localUri) {
+            protectedPaths.add(entry.localPath);
+          }
+        });
+      }
       const startedFiles = this.collectManagedCacheFiles();
-      const startedBytes = this.cacheFilesSize(startedFiles);
-      const result = this.emptyCacheCleanupResult(startedBytes);
+      const result = this.emptyCacheCleanupResult(this.cacheFilesSize(startedFiles));
+      const remainingFiles: CacheFileEntry[] = [];
       const expireBefore = Date.now() - this.cacheRetentionDays * 24 * 60 * 60 * 1000;
       for (const file of startedFiles) {
-        if (file.modifiedAt < expireBefore && this.removeCacheFile(file)) {
+        if (!protectedPaths.has(file.path) && file.modifiedAt < expireBefore && this.removeCacheFile(file)) {
           result.removedFiles++;
           result.removedBytes += file.size;
+        } else {
+          remainingFiles.push(file);
         }
       }
 
-      let remainingFiles = this.collectManagedCacheFiles();
       let remainingBytes = this.cacheFilesSize(remainingFiles);
       const maxBytes = this.cacheMaxSizeMb * 1024 * 1024;
       if (remainingBytes > maxBytes) {
-        remainingFiles = remainingFiles.sort((left: CacheFileEntry, right: CacheFileEntry) => left.modifiedAt - right.modifiedAt);
+        remainingFiles.sort((left: CacheFileEntry, right: CacheFileEntry) => left.modifiedAt - right.modifiedAt);
         for (const file of remainingFiles) {
           if (remainingBytes <= maxBytes) {
             break;
           }
-          if (this.removeCacheFile(file)) {
+          if (!protectedPaths.has(file.path) && this.removeCacheFile(file)) {
             result.removedFiles++;
             result.removedBytes += file.size;
             remainingBytes -= file.size;
@@ -4796,12 +4511,15 @@ struct Index {
         }
       }
 
-      this.removeEmptyManagedCacheDirectories();
-      this.refreshCacheMemoryAfterCleanup();
-      const finalBytes = this.cacheFilesSize(this.collectManagedCacheFiles());
+      if (result.removedFiles > 0) {
+        this.removeEmptyManagedCacheDirectories();
+        this.refreshCacheMemoryAfterCleanup();
+      }
       this.cacheMaintenanceStatus =
-        `缓存 ${this.formatCacheSize(finalBytes)} / ${this.cacheMaxSizeMb} MB，保留 ${this.cacheRetentionDays} 天，清理 ${this.formatCacheSize(result.removedBytes)}`;
-      this.readerCacheStatus = this.cacheMaintenanceStatus;
+        `缓存 ${this.formatCacheSize(remainingBytes)} / ${this.cacheMaxSizeMb} MB，保留 ${this.cacheRetentionDays} 天，清理 ${this.formatCacheSize(result.removedBytes)}`;
+      if (!this.hasActiveReaderPage()) {
+        this.readerCacheStatus = this.cacheMaintenanceStatus;
+      }
       this.lastCacheMaintenanceAt = Date.now();
       if (showToast) {
         this.toast(this.cacheMaintenanceStatus);
@@ -4813,18 +4531,10 @@ struct Index {
 
   private clearCurrentReaderCache(): void {
     const dir = this.readerGalleryCacheDir();
+    this.cancelReaderPrefetchWindow();
     this.readerImageCache.clear();
-    this.readerPageCache.clear();
-    this.readerImageInFlight.clear();
-    this.readerPageInFlight.clear();
-    this.readerPageRetrySkipKeys.clear();
-    this.readerHtmlPrefetchQueue = [];
-    this.readerImagePrefetchQueue = [];
-    this.readerPrefetchGeneration++;
     this.removePathRecursive(dir);
-    if (this.nativeReaderPage.pageUrl.length > 0) {
-      this.readerDisplayImageUrl = this.readerSelectedImageUrl(this.nativeReaderPage);
-    }
+    this.readerDisplayImageUrl = '';
     this.rebuildReaderPageDataSource(true);
     this.readerCacheStatus = '阅读器缓存已清理';
     this.toast('阅读器缓存已清理');
@@ -6297,7 +6007,6 @@ struct Index {
       imageUrl: '',
       originImageUrl: ''
     };
-    this.nativeReaderListIndex = -1;
     this.readerJumpInput = '';
     this.readerDisplayImageUrl = '';
     this.readerCurrentError = '';
@@ -7914,6 +7623,10 @@ struct Index {
       nextMask = nextMask | bit;
     }
     this.searchCategoryMask = nextMask & CATEGORY_ALL;
+    // The sheet allows an empty selection while editing, but cannot apply it.
+    if (this.canApplySearchFilters()) {
+      this.saveSearchFilterSetting('category', this.searchCategoryMask);
+    }
   }
 
   private searchAdvancedFlagChipItems(): ChipGroupItemOptions[] {
@@ -8002,7 +7715,10 @@ struct Index {
           break;
       }
     }
-    this.applySearchAdvancedFlags(flags);
+    if (flags !== this.currentSearchAdvancedFlags()) {
+      this.applySearchAdvancedFlags(flags);
+      this.saveSearchFilterSetting('advancedFlags', flags);
+    }
   }
 
   private searchFilterSummary(): string {
@@ -9138,7 +8854,11 @@ struct Index {
   }
 
   private setSearchMode(value: string): void {
-    this.searchMode = this.normalizeSearchMode(value);
+    const mode = this.normalizeSearchMode(value);
+    if (mode !== this.searchMode) {
+      this.searchMode = mode;
+      this.saveSearchFilterSetting('mode', mode);
+    }
   }
 
   private normalizeSearchMode(value: string): string {
@@ -9171,25 +8891,86 @@ struct Index {
     if (this.searchCategoryMask === 0) {
       this.searchCategoryMask = bit;
     }
+    this.saveSearchFilterSetting('category', this.searchCategoryMask);
+  }
+
+  private parseSearchFilterSettings(raw: string): Record<string, Object> {
+    if (raw.length > 0) {
+      try {
+        const settings = JSON.parse(raw) as Record<string, Object>;
+        if (settings && typeof settings === 'object' && !Array.isArray(settings)) {
+          return settings;
+        }
+      } catch (error) {
+      }
+    }
+    return {};
+  }
+
+  private applySearchFilterSettings(settings: Record<string, Object>): void {
+    this.searchMode = this.normalizeSearchMode(readObjectString(settings, 'mode', SEARCH_MODE_NORMAL));
+    this.searchCategoryMask = this.normalizeCategoryMask(readObjectNumber(settings, 'category', CATEGORY_ALL));
+    this.searchAdvancedEnabled = readObjectBoolean(settings, 'advancedEnabled', true);
+    this.applySearchAdvancedFlags(readObjectNumber(settings, 'advancedFlags', this.currentSearchAdvancedFlagsDefault()));
+    this.searchMinRating = this.normalizeNumericInput(readObjectString(settings, 'minRating'));
+    this.searchPageFrom = this.normalizeNumericInput(readObjectString(settings, 'pageFrom'));
+    this.searchPageTo = this.normalizeNumericInput(readObjectString(settings, 'pageTo'));
+  }
+
+  private refreshSearchFilterSettings(): void {
+    // A pushed search owns its route parameters. The underlying page only
+    // refreshes when a different page actually changed the saved filters.
+    if (!this.settingsStore || this.routeSearchUrl.length > 0) {
+      return;
+    }
+    const raw = this.readString(SEARCH_FILTER_SETTINGS_KEY, '');
+    if (raw !== this.lastSearchFilterSettings) {
+      this.lastSearchFilterSettings = raw;
+      this.applySearchFilterSettings(this.parseSearchFilterSettings(raw));
+    }
+  }
+
+  private writeSearchFilterSettings(settings: Record<string, Object>): void {
+    const raw = JSON.stringify(settings);
+    if (this.writeValue(SEARCH_FILTER_SETTINGS_KEY, raw)) {
+      this.lastSearchFilterSettings = raw;
+    }
+  }
+
+  private saveSearchFilterSetting(key: string, value: string | number | boolean): void {
+    // Merge only explicit edits. The open page may have temporary mode,
+    // category or flag overrides from a tag, uploader or quick search.
+    const settings = this.parseSearchFilterSettings(this.readString(SEARCH_FILTER_SETTINGS_KEY, ''));
+    settings[key] = value;
+    this.writeSearchFilterSettings(settings);
+  }
+
+  private setSearchAdvancedEnabled(enabled: boolean): void {
+    if (enabled !== this.searchAdvancedEnabled) {
+      this.searchAdvancedEnabled = enabled;
+      this.saveSearchFilterSetting('advancedEnabled', enabled);
+    }
+  }
+
+  private setSearchNumericFilter(field: 'minRating' | 'pageFrom' | 'pageTo', value: string): void {
+    const previous = field === 'minRating' ? this.searchMinRating :
+      (field === 'pageFrom' ? this.searchPageFrom : this.searchPageTo);
+    if (previous === value) {
+      return;
+    }
+    if (field === 'minRating') {
+      this.searchMinRating = value;
+    } else if (field === 'pageFrom') {
+      this.searchPageFrom = value;
+    } else {
+      this.searchPageTo = value;
+    }
+    this.saveSearchFilterSetting(field, this.normalizeNumericInput(value));
   }
 
   private resetSearchFilters(): void {
-    this.searchMode = SEARCH_MODE_NORMAL;
-    this.searchCategoryMask = CATEGORY_ALL;
-    this.searchAdvancedEnabled = true;
-    this.searchName = true;
-    this.searchTags = true;
-    this.searchDescription = false;
-    this.searchTorrent = false;
-    this.searchLowPowerTags = false;
-    this.searchExpunged = false;
-    this.searchDownvoted = false;
-    this.searchFileName = false;
-    this.searchUploader = false;
-    this.searchTorrentFile = false;
-    this.searchMinRating = '';
-    this.searchPageFrom = '';
-    this.searchPageTo = '';
+    this.applySearchFilterSettings({});
+    this.writeSearchFilterSettings({});
   }
 
   private currentSearchAdvancedFlagsDefault(): number {
@@ -9247,8 +9028,8 @@ struct Index {
   private toggleSearchFlag(flag: string): void {
     switch (flag) {
       case 'advanced':
-        this.searchAdvancedEnabled = !this.searchAdvancedEnabled;
-        break;
+        this.setSearchAdvancedEnabled(!this.searchAdvancedEnabled);
+        return;
       case 'name':
         this.searchName = !this.searchName;
         break;
@@ -9280,8 +9061,9 @@ struct Index {
         this.searchTorrentFile = !this.searchTorrentFile;
         break;
       default:
-        break;
+        return;
     }
+    this.saveSearchFilterSetting('advancedFlags', this.currentSearchAdvancedFlags());
   }
 
   private createRecordFromSummary(item: NativeGallerySummary): LocalGalleryRecord {
@@ -10274,7 +10056,13 @@ struct Index {
     if (!this.ensureNativeSiteReady() || this.nativeDetail.detailUrl.length === 0) {
       return;
     }
-    const previewPage = await NativeEhClient.fetchGalleryPreviewPage(this.siteMode, this.nativeDetail.detailUrl, pageIndex);
+    const epoch = this.readerCacheEpoch;
+    const detailUrl = this.nativeDetail.detailUrl;
+    const site = this.siteMode;
+    const previewPage = await NativeEhClient.fetchGalleryPreviewPage(site, detailUrl, pageIndex);
+    if (epoch !== this.readerCacheEpoch || detailUrl !== this.nativeDetail.detailUrl || site !== this.siteMode) {
+      return;
+    }
     this.nativePreviewItems = previewPage.items;
     this.nativePreviewPageIndex = previewPage.pageIndex;
     this.nativePreviewPageCount = previewPage.pageCount;
@@ -10319,16 +10107,18 @@ struct Index {
     return merged;
   }
 
-  private requestNativeAllPreviewPages(): void {
+  private requestNativeAllPreviewPages(resume: boolean = false): void {
     if (!this.ensureNativeSiteReady() || this.nativeDetail.detailUrl.length === 0) {
       return;
     }
     const serial = ++this.nativeAllPreviewLoadSerial;
     const site = this.siteMode;
     const detailUrl = this.nativeDetail.detailUrl;
-    this.nativeAllPreviewItems = this.mergeNativePreviewItems([], this.nativePreviewItems);
-    this.nativeAllPreviewLoadedPages = this.nativePreviewItems.length > 0 && this.nativePreviewPageIndex === 0 ? 1 : 0;
-    this.nativeAllPreviewPageCount = Math.max(1, this.nativePreviewPageCount, this.nativeDetail.previewPageCount);
+    if (!resume) {
+      this.nativeAllPreviewItems = this.mergeNativePreviewItems([], this.nativePreviewItems);
+      this.nativeAllPreviewLoadedPages = this.nativePreviewItems.length > 0 && this.nativePreviewPageIndex === 0 ? 1 : 0;
+      this.nativeAllPreviewPageCount = Math.max(1, this.nativePreviewPageCount, this.nativeDetail.previewPageCount);
+    }
     this.nativeAllPreviewComplete = false;
     this.nativeAllPreviewLoading = true;
     this.nativeAllPreviewStatus = `正在加载预览 ${this.nativeAllPreviewLoadedPages}/${this.nativeAllPreviewPageCount}`;
@@ -10355,7 +10145,7 @@ struct Index {
       }
 
       let pageCount = Math.max(this.nativeAllPreviewPageCount, this.nativePreviewPageCount, this.nativeDetail.previewPageCount);
-      for (let pageIndex = 1; pageIndex < pageCount; pageIndex++) {
+      for (let pageIndex = Math.max(1, this.nativeAllPreviewLoadedPages); pageIndex < pageCount; pageIndex++) {
         if (serial !== this.nativeAllPreviewLoadSerial) {
           return;
         }
@@ -10403,15 +10193,6 @@ struct Index {
     }
   }
 
-  private findPreviewIndex(pageUrl: string): number {
-    for (let index = 0; index < this.nativePreviewItems.length; index++) {
-      if (this.nativePreviewItems[index].pageUrl === pageUrl) {
-        return index;
-      }
-    }
-    return -1;
-  }
-
   private parseReaderPagePosition(pageUrl: string): number {
     const localMatch = /^local:\/\/reader\/\d+\/(\d+)$/i.exec(pageUrl);
     if (localMatch && localMatch[1]) {
@@ -10426,60 +10207,16 @@ struct Index {
     return Number.isFinite(pageNumber) && pageNumber > 0 ? pageNumber - 1 : -1;
   }
 
-  private previewPageGuessForReader(pageUrl: string): number {
-    const pagePosition = this.parseReaderPagePosition(pageUrl);
-    if (pagePosition < 0) {
-      return this.nativePreviewPageIndex;
-    }
-    const currentSize = this.nativePreviewItems.length > 0 ? this.nativePreviewItems.length : 40;
-    return Math.min(Math.max(0, Math.floor(pagePosition / currentSize)), Math.max(0, this.nativePreviewPageCount - 1));
-  }
-
-  private async ensurePreviewPageContains(pageUrl: string): Promise<number> {
-    let previewIndex = this.findPreviewIndex(pageUrl);
-    if (previewIndex >= 0) {
-      return previewIndex;
-    }
-    if (this.nativeDetail.detailUrl.length === 0 || this.nativePreviewPageCount <= 1) {
-      return -1;
-    }
-
-    const guessedPage = this.previewPageGuessForReader(pageUrl);
-    const visited: number[] = [];
-    const candidates: number[] = [guessedPage, this.nativePreviewPageIndex, 0];
-    for (let offset = 1; offset < this.nativePreviewPageCount; offset++) {
-      candidates.push(guessedPage - offset);
-      candidates.push(guessedPage + offset);
-    }
-
-    for (const candidate of candidates) {
-      if (candidate < 0 || candidate >= this.nativePreviewPageCount || visited.indexOf(candidate) >= 0) {
-        continue;
-      }
-      visited.push(candidate);
-      await this.loadNativePreviewPage(candidate);
-      previewIndex = this.findPreviewIndex(pageUrl);
-      if (previewIndex >= 0) {
-        return previewIndex;
-      }
-    }
-    return -1;
-  }
-
   private canShiftNativeReaderBackward(): boolean {
-    return this.nativeReaderPage.pageIndex > 0 ||
-      this.readerPageUrlByOffset(-1).length > 0 ||
-      this.nativePreviewPageIndex > 0;
+    return this.nativeReaderPage.pageIndex > 0;
   }
 
   private canShiftNativeReaderForward(): boolean {
-    return this.nativeReaderPage.pageIndex + 1 < this.readerTotalPageCount() ||
-      this.readerPageUrlByOffset(1).length > 0 ||
-      this.nativePreviewPageIndex + 1 < this.nativePreviewPageCount;
+    return this.nativeReaderPage.pageIndex + 1 < this.readerPageDataSource.totalCount();
   }
 
   private hasActiveReaderPage(): boolean {
-    return this.nativeViewMode === 'reader' && this.nativeReaderPage.pageUrl.length > 0;
+    return this.nativeViewMode === 'reader' && this.readerPageDataSource.totalCount() > 0;
   }
 
   private normalizeReaderReturnViewMode(viewMode: string): string {
@@ -10499,6 +10236,13 @@ struct Index {
   private async openNativeReaderByPageUrl(pageUrl: string): Promise<void> {
     const currentSummary = this.createSummaryFromDetail();
     if (currentSummary) {
+      // Pause the full thumbnail sweep while the reader is using the network.
+      // Preserve any batches fetched for "continue reading" across route restore.
+      if (this.nativeAllPreviewLoading) {
+        this.nativeAllPreviewLoadSerial++;
+        this.nativeAllPreviewLoading = false;
+      }
+      this.saveNativeRouteSnapshot(currentSummary);
       this.pendingReaderReturnViewMode = this.normalizeReaderReturnViewMode(this.nativeViewMode);
       this.pushNativeRoute(currentSummary, ROUTE_NATIVE_READER, pageUrl);
       return;
@@ -10518,15 +10262,22 @@ struct Index {
       return;
     }
     this.nativeLoading = true;
+    const epoch = this.readerCacheEpoch;
     this.nativeLoadingMessage = '正在准备阅读器...';
     this.nativeError = '';
     try {
-      if (this.nativePreviewItems.length === 0) {
+      if (this.nativePreviewItems.length === 0 || this.nativePreviewPageIndex !== 0) {
         await this.loadNativePreviewPage(0);
+      }
+      if (epoch !== this.readerCacheEpoch) {
+        return;
       }
       let firstUrl = this.firstReadablePreviewUrl();
       if (firstUrl.length === 0) {
         firstUrl = await NativeEhClient.fetchFirstReaderPageUrl(this.siteMode, this.nativeDetail.detailUrl);
+      }
+      if (epoch !== this.readerCacheEpoch) {
+        return;
       }
       if (firstUrl.length === 0) {
         this.toast('未找到该画廊的阅读页链接');
@@ -10534,10 +10285,14 @@ struct Index {
       }
       await this.openNativeReaderByPageUrl(firstUrl);
     } catch (error) {
-      this.nativeError = '阅读器启动失败。';
+      if (epoch === this.readerCacheEpoch) {
+        this.nativeError = '阅读器启动失败。';
+      }
     } finally {
-      this.nativeLoading = false;
-      this.nativeLoadingMessage = '正在加载图库...';
+      if (epoch === this.readerCacheEpoch) {
+        this.nativeLoading = false;
+        this.nativeLoadingMessage = '正在加载图库...';
+      }
     }
   }
 
@@ -10551,10 +10306,14 @@ struct Index {
       return;
     }
     this.nativeLoading = true;
+    const epoch = this.readerCacheEpoch;
     this.nativeLoadingMessage = `正在跳转到第 ${page} 页...`;
     this.nativeError = '';
     try {
       const pageUrl = await this.resolveReaderPageUrlByIndex(page - 1);
+      if (epoch !== this.readerCacheEpoch) {
+        return;
+      }
       if (pageUrl.length === 0) {
         this.toast('未找到上次阅读页，已从头开始');
         await this.openNativeReaderFromStart();
@@ -10562,37 +10321,15 @@ struct Index {
       }
       await this.openNativeReaderByPageUrl(pageUrl);
     } catch (error) {
-      this.nativeError = '阅读器启动失败。';
+      if (epoch === this.readerCacheEpoch) {
+        this.nativeError = '阅读器启动失败。';
+      }
     } finally {
-      this.nativeLoading = false;
-      this.nativeLoadingMessage = '正在加载图库...';
+      if (epoch === this.readerCacheEpoch) {
+        this.nativeLoading = false;
+        this.nativeLoadingMessage = '正在加载图库...';
+      }
     }
-  }
-
-  private cacheNativeReaderImageInBackground(page: NativeGalleryImagePage, loadSerial: number): void {
-    void this.ensureReaderImageCached(page).then((localUri: string) => {
-      if (loadSerial !== this.readerLoadSerial || page.pageUrl !== this.nativeReaderPage.pageUrl) {
-        return;
-      }
-      if (localUri.length > 0) {
-        this.readerDisplayImageUrl = localUri;
-      }
-      this.readerCurrentError = '';
-      this.readerCacheStatus = `第 ${page.pageIndex + 1} 页已缓存`;
-      this.refreshReaderAdjacentPages();
-    }).catch((imageError: Object) => {
-      if (loadSerial !== this.readerLoadSerial || page.pageUrl !== this.nativeReaderPage.pageUrl) {
-        return;
-      }
-      this.markReaderPageForRetryRefresh(page.pageUrl);
-      const message = this.readableErrorMessage(imageError, '当前图片缓存失败');
-      if (this.readerDisplayImageUrl.length === 0) {
-        this.readerCurrentError = message;
-        this.readerDisplayImageUrl = this.readerSelectedImageUrl(page);
-      }
-      this.readerCacheStatus = '当前图片缓存失败';
-      this.refreshReaderAdjacentPages();
-    });
   }
 
   private async loadNativeReaderByPageUrl(pageUrl: string): Promise<void> {
@@ -10607,90 +10344,35 @@ struct Index {
       this.pendingReaderReturnViewMode = '';
     }
     const loadSerial = ++this.readerLoadSerial;
-    const isLatestLoad = (): boolean => loadSerial === this.readerLoadSerial;
-    const previewIndex = await this.ensurePreviewPageContains(pageUrl);
-    if (!isLatestLoad()) {
-      return;
-    }
-    this.nativeLoading = true;
-    this.nativeLoadingMessage = '正在加载阅读页...';
     this.nativeError = '';
     this.readerCurrentError = '';
     try {
-      const page = await this.ensureReaderPagePrepared(pageUrl);
-      if (!isLatestLoad()) {
+      // The initial URL already identifies the page. No need to download a
+      // preview batch or await the image before mounting its loading state.
+      const page = this.parseReaderPagePosition(pageUrl) >= 0 || this.previewItemForPageUrl(pageUrl) ?
+        this.readerPlaceholderPage(pageUrl) : await this.ensureReaderPagePrepared(pageUrl);
+      if (loadSerial !== this.readerLoadSerial) {
         return;
       }
-      const previousPageUrl = this.nativeReaderPage.pageUrl;
+      const entering = this.nativeViewMode !== 'reader';
       this.nativeReaderPage = page;
-      this.nativeReaderListIndex = previewIndex;
-      this.readerJumpInput = this.nativeReaderPage.pageLabel;
-      this.readerDisplayImageUrl = this.readerDisplayUrlForPage(page);
+      this.readerJumpInput = page.pageLabel;
+      this.readerDisplayImageUrl = '';
       this.nativeViewMode = 'reader';
-      this.rebuildReaderPageDataSource();
-      this.onReaderEntered();
-      this.refreshReaderAdjacentPages();
-      this.scheduleReaderPreloadWindow(page.pageUrl);
-      if (previousPageUrl.length > 0 && previousPageUrl !== page.pageUrl) {
-        this.showReaderTopInfo();
+      this.rebuildReaderPageDataSource(true);
+      if (entering) {
+        this.onReaderEntered();
       }
-      this.cacheNativeReaderImageInBackground(page, loadSerial);
     } catch (error) {
-      if (!isLatestLoad()) {
-        return;
+      if (loadSerial === this.readerLoadSerial) {
+        this.nativeError = this.readableErrorMessage(error, '阅读器加载失败');
+        this.readerCurrentError = this.nativeError;
       }
-      const message = this.readableErrorMessage(error, '阅读器加载失败');
-      this.nativeError = message.length > 0 ? `原生阅读器加载失败：${message}` : '原生阅读器加载失败。';
-      this.readerCurrentError = this.nativeError;
     } finally {
-      if (isLatestLoad()) {
+      if (loadSerial === this.readerLoadSerial) {
         this.nativeLoading = false;
         this.nativeLoadingMessage = '正在加载图库...';
       }
-    }
-  }
-
-  private async shiftNativeReader(offset: number): Promise<void> {
-    const targetReaderPageIndex = this.nativeReaderPage.pageIndex + offset;
-    if (this.nativeReaderListIndex >= 0) {
-      const nextIndex = this.nativeReaderListIndex + offset;
-      if (nextIndex >= 0 && nextIndex < this.nativePreviewItems.length) {
-        await this.loadNativeReaderByPageUrl(this.nativePreviewItems[nextIndex].pageUrl);
-        return;
-      }
-    }
-    let nextPreviewPage = this.nativePreviewPageIndex + (offset > 0 ? 1 : -1);
-    if (this.nativeReaderListIndex < 0 && this.nativeReaderPage.pageIndex >= 0) {
-      const pageSetSize = this.nativePreviewItems.length > 0 ? this.nativePreviewItems.length : 40;
-      nextPreviewPage = Math.floor(targetReaderPageIndex / pageSetSize);
-    }
-    if (nextPreviewPage < 0 || nextPreviewPage >= this.nativePreviewPageCount) {
-      this.toast('没有更多页面');
-      return;
-    }
-    this.nativeLoading = true;
-    this.nativeLoadingMessage = '正在加载预览...';
-    this.nativeError = '';
-    try {
-      await this.loadNativePreviewPage(nextPreviewPage);
-      if (this.nativePreviewItems.length === 0) {
-        this.toast('当前预览组没有解析到页面');
-        return;
-      }
-      let targetIndex = offset > 0 ? 0 : this.nativePreviewItems.length - 1;
-      if (this.nativeReaderListIndex < 0 && targetReaderPageIndex >= 0) {
-        const positionIndex = this.nativePreviewItems.findIndex((item: NativeGalleryPreview) =>
-          item.position === targetReaderPageIndex);
-        if (positionIndex >= 0) {
-          targetIndex = positionIndex;
-        }
-      }
-      await this.loadNativeReaderByPageUrl(this.nativePreviewItems[targetIndex].pageUrl);
-    } catch (error) {
-      this.nativeError = '阅读页切换失败。';
-    } finally {
-      this.nativeLoading = false;
-      this.nativeLoadingMessage = '正在加载图库...';
     }
   }
 
@@ -10700,34 +10382,8 @@ struct Index {
       this.toast('请输入有效页码');
       return;
     }
-    const maximumPage = this.nativeDetail.pages > 0 ? this.nativeDetail.pages : pageNumber;
-    const normalizedPage = Math.min(Math.floor(pageNumber), maximumPage);
-    const currentPage = this.nativeReaderPage.pageIndex + 1;
-    if (normalizedPage === currentPage) {
-      return;
-    }
-    const pagePosition = normalizedPage - 1;
-    const pageSetSize = this.nativePreviewItems.length > 0 ? this.nativePreviewItems.length : 40;
-    const previewPage = Math.min(Math.floor(pagePosition / pageSetSize), Math.max(0, this.nativePreviewPageCount - 1));
-    this.showReaderTopInfo();
-    this.nativeLoading = true;
-    this.nativeLoadingMessage = '正在跳转阅读页...';
-    this.nativeError = '';
-    try {
-      await this.loadNativePreviewPage(previewPage);
-      for (const item of this.nativePreviewItems) {
-        if (item.position === pagePosition) {
-          await this.loadNativeReaderByPageUrl(item.pageUrl);
-          return;
-        }
-      }
-      this.toast('预览数据中未找到目标页');
-    } catch (error) {
-      this.nativeError = '阅读页跳转失败。';
-    } finally {
-      this.nativeLoading = false;
-      this.nativeLoadingMessage = '正在加载图库...';
-    }
+    const target = clampNumber(Math.floor(pageNumber), 1, this.readerPageDataSource.totalCount());
+    this.activateReaderPageIndex(target - 1);
   }
 
   private toggleReaderFit(): void {
@@ -10898,7 +10554,6 @@ struct Index {
   }
 
   private async shiftReaderWithFeedback(offset: number, releaseOffset: number = 0): Promise<void> {
-    const targetPageUrl = this.readerPageUrlByOffset(offset);
     if (this.readerPageSwitching) {
       this.readerTargetLoading = true;
       return;
@@ -10929,14 +10584,7 @@ struct Index {
     this.readerDragOffset = this.readerExitOffsetForShift(offset);
     try {
       await this.waitReaderTransitionDuration();
-      if (targetPageUrl.length > 0) {
-        this.applyReaderPagePlaceholder(targetPageUrl);
-        this.clearReaderTransitionSnapshot();
-        this.readerDragOffset = 0;
-        await this.loadNativeReaderByPageUrl(targetPageUrl);
-      } else {
-        await this.shiftNativeReader(offset);
-      }
+      this.showReaderPageByOffset(offset);
     } finally {
       this.clearReaderTransitionSnapshot();
       this.readerPageSwitching = false;
@@ -11034,15 +10682,15 @@ struct Index {
     this.resetReaderDragOffset();
   }
 
-  private handleReaderTap(event: ClickEvent): void {
+  private handleReaderTap(x: number, y: number): void {
     const previousWeight = 4;
     const menuWeight = 5;
     const totalWeight = previousWeight + menuWeight + 4;
     const previousLimit = previousWeight / totalWeight;
     const menuLimit = (previousWeight + menuWeight) / totalWeight;
     const primary = this.isReaderVerticalDirection() ?
-      event.y / Math.max(1, this.readerViewportHeight) :
-      event.x / Math.max(1, this.readerViewportWidth);
+      y / Math.max(1, this.readerViewportHeight) :
+      x / Math.max(1, this.readerViewportWidth);
     if (primary < previousLimit) {
       if (this.isReaderVerticalDirection()) {
         this.goReaderPrevious();
@@ -11066,13 +10714,13 @@ struct Index {
     if (!this.readerReadingFullscreen) {
       return;
     }
-    this.animateReaderControls((): void => {
-      this.readerMenuVisible = !this.readerMenuVisible;
-      if (!this.readerMenuVisible) {
-        this.readerSettingsVisible = false;
-      }
-    });
-    this.refreshReaderClockText();
+    this.readerMenuVisible = !this.readerMenuVisible;
+    this.hideReaderTopInfo();
+    if (this.readerMenuVisible) {
+      this.refreshReaderClockText();
+    } else {
+      this.readerSettingsVisible = false;
+    }
   }
 
   private toggleReaderSettingsPanel(): void {
@@ -11093,6 +10741,7 @@ struct Index {
       this.readerReadingFullscreen = this.toggleReaderBoolean(READER_KEY_FULLSCREEN, this.readerReadingFullscreen);
       this.readerSettingsVisible = false;
       this.readerMenuVisible = !this.readerReadingFullscreen;
+      this.hideReaderTopInfo();
     });
     if (this.nativeViewMode === 'reader') {
       void this.applyReaderWindowState();
@@ -11973,6 +11622,9 @@ struct Index {
     this.readerReturnViewMode = 'detail';
     if (this.nativeDetail.gid > 0) {
       this.nativeViewMode = targetViewMode;
+      if (targetViewMode === 'previews' && !this.nativeAllPreviewComplete && !this.nativeAllPreviewLoading) {
+        this.requestNativeAllPreviewPages(true);
+      }
     } else {
       this.nativeViewMode = 'detail';
     }
@@ -13241,7 +12893,7 @@ struct Index {
       template: {
         name: 'downloadTemplate',
         data: {
-          title: 'E-Harmony 下载',
+          title: `${APP_DISPLAY_NAME} 下载`,
           fileName: this.shortDownloadNotificationText(`${title} · ${text}`, 120),
           progressValue: percent
         }
@@ -14436,45 +14088,7 @@ struct Index {
         })
       ]) : await responsePromise;
       this.assertDownloadRunActive(item, runGeneration);
-      const code = Number(response.responseCode);
-      if (code < 200 || code >= 300) {
-        throw new Error(`HTTP ${code}`);
-      }
-      const result = response.result;
-      const data = typeof result === 'string' ? this.stringToArrayBuffer(result) : result as ArrayBuffer;
-      if (data.byteLength <= 0) {
-        throw new Error('图片响应为空');
-      }
-      const responseHeaders = response.header as Record<string, string>;
-      let contentType = '';
-      let contentEncoding = '';
-      let contentLength = '';
-      for (const headerName of Object.keys(responseHeaders)) {
-        const value = `${responseHeaders[headerName]}`.trim().toLowerCase();
-        if (headerName.toLowerCase() === 'content-type') {
-          contentType = value;
-        } else if (headerName.toLowerCase() === 'content-encoding') {
-          contentEncoding = value;
-        } else if (headerName.toLowerCase() === 'content-length') {
-          contentLength = value;
-        }
-      }
-      const bytes = new Uint8Array(data);
-      let responsePrefix = '';
-      for (let index = 0; index < Math.min(bytes.length, 512); index++) {
-        responsePrefix += String.fromCharCode(bytes[index]);
-      }
-      if (contentType.includes('text/html') || contentType.includes('application/xhtml+xml') ||
-        /^\s*(?:<!doctype\s+html\b|<html\b|<head\b|<body\b)/i.test(responsePrefix)) {
-        throw new Error('图片响应为 HTML 页面');
-      }
-      if (contentType.startsWith('text/') || contentType.includes('application/json')) {
-        throw new Error('图片响应为错误文本');
-      }
-      if ((contentEncoding.length === 0 || contentEncoding === 'identity') && /^\d+$/.test(contentLength) &&
-        Number(contentLength) !== data.byteLength) {
-        throw new Error('图片响应长度不完整');
-      }
+      const data = this.imageResponseBytes(response);
       if (originalPage && (originalPage.originalWidth || 0) > 0 && (originalPage.originalHeight || 0) > 0) {
         let source: image.ImageSource | undefined = undefined;
         let info: image.ImageInfo | undefined = undefined;
@@ -15154,6 +14768,8 @@ struct Index {
     this.recordHistory(record);
     this.nativeDetail = this.createNativeDetailFromRecord(record);
     this.nativeDetailRevision++;
+    this.nativeAllPreviewItems = [];
+    this.nativeAllPreviewPageCount = 0;
     this.nativePreviewItems = this.createLocalReaderPreviewItems(record);
     if (this.nativePreviewItems.length > 0) {
       this.nativePreviewPageIndex = 0;
@@ -16006,7 +15622,8 @@ struct Index {
     return {
       scrollEffectOpts: {
         enableScrollEffect: true,
-        scrollEffectType: isPrimaryTitlePage ? ScrollEffectType.IMMERSIVE_GRADIENT_BLUR : ScrollEffectType.GRADIENT_BLUR,
+        scrollEffectType: isPrimaryTitlePage ?
+          HdsScrollEffectType.IMMERSIVE_GRADIENT_BLUR : HdsScrollEffectType.GRADIENT_BLUR,
         enableRefreshOffsetChange: true
       },
       originalStyle: {
@@ -16190,6 +15807,11 @@ struct Index {
     return Math.max(1, this.pageViewportHeight - this.pageContentContainerStartOffset() - this.pageContentEndOffset());
   }
 
+  private bottomSheetWidth(): Dimension {
+    // Size the native sheet itself, including its material, handle and title.
+    return this.pageViewportWidth > BOTTOM_SHEET_MAX_WIDTH ? BOTTOM_SHEET_MAX_WIDTH : '100%';
+  }
+
   private watchedTagSheetBodyMinHeight(): number {
     if (this.pageViewportHeight <= 1) {
       return 360;
@@ -16248,75 +15870,51 @@ struct Index {
     return Math.max(1, this.pageViewportWidth - PAGE_SIDE_GUTTER * 2);
   }
 
-  private waterfallCoverHeight(item: NativeGallerySummary): number {
-    if (item.pages > 120) {
-      return 208;
+  private handleWaterfallPinch(event: GestureEvent, flow: Scroller): void {
+    const large = waterfallLargeCardsAfterPinch(this.waterfallContentWidth(), this.waterfallLargeCards, event.scale);
+    if (large === this.waterfallLargeCards || !this.writeValue(WATERFALL_LARGE_CARDS_KEY, large)) {
+      return;
     }
-    if (item.pages > 80) {
-      return 188;
+    const scroller = this.currentGalleryListScroller();
+    if (scroller) {
+      this.keepWaterfallAnchor(scroller, flow, event.pinchCenterX, event.pinchCenterY);
     }
-    return 154;
+    this.waterfallLargeCards = large;
   }
 
-  private waterfallCardHeight(item: NativeGallerySummary): number {
-    return this.waterfallCoverHeight(item) + WATERFALL_CARD_EXTRA_HEIGHT;
-  }
-
-  private waterfallItemWidthForColumns(width: number, columns: number): number {
-    if (columns <= 0) {
-      return width;
-    }
-    return (width - WATERFALL_COLUMN_GAP * (columns - 1)) / columns;
-  }
-
-  private waterfallColumnCount(): number {
-    const width = this.waterfallContentWidth();
-    let bestColumns = WATERFALL_MIN_COLUMNS;
-    let bestDistance = Math.abs(this.waterfallItemWidthForColumns(width, bestColumns) -
-      WATERFALL_PREFERRED_ITEM_WIDTH);
-    const widestUsefulColumns = Math.max(
-      WATERFALL_MIN_COLUMNS,
-      Math.ceil((width + WATERFALL_COLUMN_GAP) /
-        (WATERFALL_PREFERRED_ITEM_WIDTH + WATERFALL_COLUMN_GAP)) + 1
-    );
-    for (let columns = WATERFALL_MIN_COLUMNS + 1; columns <= widestUsefulColumns; columns++) {
-      const distance = Math.abs(this.waterfallItemWidthForColumns(width, columns) -
-        WATERFALL_PREFERRED_ITEM_WIDTH);
-      if (distance < bestDistance) {
-        bestColumns = columns;
-        bestDistance = distance;
+  // The outer Scroll owns the offset. Keep the same card under the gesture as WaterFlow repacks its columns.
+  private keepWaterfallAnchor(scroller: Scroller, flow: Scroller, x: number, y: number): void {
+    try {
+      const index = waterfallAnchorIndex(flow, x, y);
+      if (index < 0) {
+        return;
       }
-    }
-    return bestColumns;
-  }
-
-  private waterfallItemsContentHeight(items: NativeGallerySummary[]): number {
-    const columns = this.waterfallColumnCount();
-    const columnHeights: number[] = [];
-    for (let index = 0; index < columns; index++) {
-      columnHeights.push(0);
-    }
-    for (let itemIndex = 0; itemIndex < items.length; itemIndex++) {
-      let targetColumn = 0;
-      for (let columnIndex = 1; columnIndex < columns; columnIndex++) {
-        if (columnHeights[columnIndex] < columnHeights[targetColumn]) {
-          targetColumn = columnIndex;
+      const before = flow.getItemRect(index);
+      if (before.height <= 0) {
+        return;
+      }
+      const ratio = Math.max(0, Math.min(1, (y - before.y) / before.height));
+      const offset = this.currentScrollerOffsetY(scroller);
+      const observer = this.getUIContext().getUIObserver();
+      const restore = (): void => {
+        observer.off('didLayout', restore);
+        if (this.currentGalleryListScroller() !== scroller) {
+          return;
         }
-      }
-      if (columnHeights[targetColumn] > 0) {
-        columnHeights[targetColumn] += WATERFALL_ROW_GAP;
-      }
-      columnHeights[targetColumn] += this.waterfallCardHeight(items[itemIndex]);
+        try {
+          const after = flow.getItemRect(index);
+          if (after.height > 0) {
+            const yOffset = Math.max(0, offset + after.y - before.y + (after.height - before.height) * ratio);
+            scroller.scrollTo({ xOffset: 0, yOffset });
+          }
+        } catch (error) {
+          // The route may have detached its controller during layout.
+        }
+      };
+      observer.on('didLayout', restore);
+    } catch (error) {
+      // A detached flow has no position to preserve.
     }
-    let total = 0;
-    for (let index = 0; index < columnHeights.length; index++) {
-      total = Math.max(total, columnHeights[index]);
-    }
-    return Math.max(WATERFALL_MIN_CONTENT_HEIGHT, total);
-  }
-
-  private waterfallEstimatedContentHeight(items: NativeGallerySummary[]): number {
-    return this.pageContentStartOffset() + this.waterfallItemsContentHeight(items) + this.pageContentEndOffset();
   }
 
   private shouldLoadWaterfallByRemainingContent(
@@ -16330,7 +15928,16 @@ struct Index {
     if (!autoLoadEnabled || loading || items.length === 0 || nextUrl.length === 0 || nextUrl === currentUrl) {
       return false;
     }
-    const contentHeight = this.waterfallEstimatedContentHeight(items);
+    let contentHeight = 0;
+    try {
+      contentHeight = scroller.contentSize().height;
+    } catch (error) {
+      // Layout may not have bound the controller yet. The scroll-edge handler remains available.
+      return false;
+    }
+    if (!Number.isFinite(contentHeight) || contentHeight <= 0) {
+      return false;
+    }
     const visibleBottom = this.currentScrollerOffsetY(scroller) + Math.max(1, this.pageViewportHeight);
     const remaining = Math.max(0, contentHeight - visibleBottom);
     const remainingRatio = remaining / Math.max(1, contentHeight);
@@ -17025,7 +16632,7 @@ struct Index {
     Column({ space: 12 }) {
       Row() {
         Column({ space: 4 }) {
-          Text('E-Harmony')
+          Text($r('app.string.EntryAbility_label'))
             .fontSize(24)
             .fontWeight(FontWeight.Bold)
             .fontColor('#FFFFFF');
@@ -17357,6 +16964,9 @@ struct Index {
     Column({ space: 12 }) {
       this.LocalFilterStatusCard(this.homeFilteredCount);
       HomeGalleryPage({
+        contentWidth: this.waterfallContentWidth(),
+        largeCards: this.waterfallLargeCards,
+        onPinch: this.onWaterfallPinch,
         items: this.homeResults,
         loading: this.homeLoading,
         loadingMessage: this.homeLoadingMessage,
@@ -17368,7 +16978,6 @@ struct Index {
         nextEnabled: this.homeNextUrl.length > 0 && !this.homeLoading,
         lastEnabled: this.homeLastUrl.length > 0 && !this.homeLoading,
         imageVersion: this.galleryImageCacheVersion,
-        contentWidth: this.waterfallContentWidth(),
         imageUrlForItem: (item: NativeGallerySummary): string => this.galleryImageDisplayUrl(item.thumb),
         categoryColorForItem: (category: string): string => categoryColor(category),
         formatRatingValue: (rating: number): string => formatRating(rating),
@@ -17399,6 +17008,9 @@ struct Index {
     Column({ space: 12 }) {
       this.LocalFilterStatusCard(this.favoriteFilteredCount);
       FavoriteGalleryPage({
+        contentWidth: this.waterfallContentWidth(),
+        largeCards: this.waterfallLargeCards,
+        onPinch: this.onWaterfallPinch,
         items: this.favoriteResults,
         loading: this.favoriteLoading,
         loadingMessage: this.favoriteLoadingMessage,
@@ -17470,6 +17082,9 @@ struct Index {
     Column({ space: 12 }) {
       this.LocalFilterStatusCard(this.searchFilteredCount);
       SearchResultsPage({
+        contentWidth: this.waterfallContentWidth(),
+        largeCards: this.waterfallLargeCards,
+        onPinch: this.onWaterfallPinch,
         items: this.searchResults,
         loading: this.searchLoading,
         loadingMessage: this.searchLoadingMessage,
@@ -17538,7 +17153,7 @@ struct Index {
 
   private hasVisibleNativeSubPage(): boolean {
     if (this.nativeViewMode === 'reader') {
-      return this.nativeReaderPage.pageUrl.length > 0;
+      return this.hasActiveReaderPage();
     }
     return (this.nativeViewMode === 'detail' || this.nativeViewMode === 'previews' || this.nativeViewMode === 'comments') &&
       this.nativeDetail.gid > 0;
@@ -18104,7 +17719,7 @@ struct Index {
             .objectFit(ImageFit.Cover)
             .borderRadius(20)
             .clip(true);
-          Text('E-Hentai for HarmonyOS')
+          Text($r('app.string.EntryAbility_label'))
             .fontSize(22)
             .fontWeight(FontWeight.Bold)
             .fontColor('#2B2027')
@@ -18716,32 +18331,68 @@ struct Index {
     .edgeEffect(EdgeEffect.Spring);
   }
 
-  @Builder
-  private SearchFilterSheetTitle(): void {
-    Row({ space: 12 }) {
-      Text('高级筛选')
-        .layoutWeight(1)
-        .fontSize(18)
-        .fontWeight(FontWeight.Bold)
-        .fontColor('#2B2027')
-        .maxLines(1);
-
-      Button('应用')
-        .height(32)
-        .padding({ left: 16, right: 16 })
-        .fontSize(13)
-        .fontWeight(FontWeight.Medium)
-        .fontColor(this.canApplySearchFilters() ? '#FFFFFF' : '#9A7D8A')
-        .backgroundColor(this.canApplySearchFilters() ? '#A85474' : '#EEEEEE')
-        .borderRadius(16)
-        .enabled(this.canApplySearchFilters())
-        .onClick(() => {
-          this.applySearchFiltersFromSheet();
-        });
-    }
-    .width('100%')
-    .padding({ left: 16, right: 16, top: 8, bottom: 8 })
-    .alignItems(VerticalAlign.Center);
+  private searchFilterTitleOptions(): HdsNavigationTitleBarOptions {
+    return {
+      content: {
+        title: { mainTitle: '高级筛选' },
+        menu: {
+          value: [
+            {
+              content: {
+                label: '应用',
+                type: TextStyleMode.NORMAL,
+                isEnabled: this.canApplySearchFilters(),
+                action: (): void => {
+                  this.applySearchFiltersFromSheet();
+                }
+              }
+            },
+            {
+              content: {
+                label: '关闭',
+                type: IconStyleMode.SMALL,
+                action: (): void => {
+                  this.closeSearchFilterSheet();
+                }
+              }
+            }
+          ],
+          maxCount: 2
+        },
+        bottomBuilder: {
+          builder: (): void => {
+            this.SearchAdvancedTitleBar();
+          },
+          height: this.searchAdvancedHeaderHeight
+        },
+        divider: { showType: DividerShowType.OFF }
+      },
+      style: {
+        // GRADIENT_BLUR applies a spatial blur even with scroll interpolation off.
+        // Both rows share one fixed mask. Moving chips cannot change its strength.
+        scrollEffectOpts: {
+          scrollEffectType: HdsScrollEffectType.GRADIENT_BLUR,
+          enableScrollEffect: false
+        },
+        originalStyle: {
+          backgroundStyle: {
+            backgroundColor: $r('sys.color.comp_background_gray'),
+            maskExtraHeight: FILTER_HEADER_GAP,
+            blurRadius: TITLE_BAR_GRADIENT_BLUR_RADIUS
+          },
+          contentStyle: {
+            titleStyle: { mainTitleColor: $r('sys.color.font_primary') },
+            menuStyle: this.titleBarIconSurfaceStyle()
+          }
+        },
+        blurStrategy: BlurStrategy.ENABLE,
+        systemMaterialEffect: {
+          materialType: hdsMaterial.MaterialType.ADAPTIVE,
+          materialLevel: hdsMaterial.MaterialLevel.ADAPTIVE
+        }
+      },
+      enableComponentSafeArea: false
+    };
   }
 
   @Builder
@@ -18796,77 +18447,73 @@ struct Index {
   @Builder
   private SearchFilterQuickSearches(): void {
     if (this.quickSearches.length > 0) {
-      List({ space: 0 }) {
-        ListItemGroup({
-          style: ListItemGroupStyle.CARD,
-          header: (): void => {
-            this.SearchSectionCardHeader('快捷搜索', `${this.quickSearches.length} 个`);
-          }
-        }) {
-          ForEach(this.quickSearches, (item: QuickSearchItem) => {
-            ListItem() {
-              Row({ space: 10 }) {
-                Column({ space: 4 }) {
-                  Text(item.label)
-                    .fontSize(15)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor('#2B2027')
-                    .maxLines(1);
-                  Text(this.quickSearchSummary(item))
-                    .fontSize(11)
-                    .fontColor('#7C6470')
-                    .maxLines(2);
-                }
-                .layoutWeight(1)
-                .alignItems(HorizontalAlign.Start);
-
-                Button('打开')
-                  .height(28)
-                  .backgroundColor('#F8E4ED')
-                  .fontColor('#A85474')
-                  .borderRadius(14)
-                  .onClick(() => {
-                    this.applyQuickSearch(item);
-                    this.closeSearchFilterSheet();
-                  });
-
-                Button('移除')
-                  .height(28)
-                  .backgroundColor('#FFF3F2')
-                  .fontColor('#B42318')
-                  .borderRadius(14)
-                  .onClick(() => {
-                    this.removeQuickSearch(item.id);
-                  });
-              }
-              .width('100%')
-              .padding(12)
-              .backgroundColor('#FFFFFF')
-              .borderRadius(10);
-            }
-          }, (item: QuickSearchItem) => item.id);
+      ListItemGroup({
+        style: ListItemGroupStyle.CARD,
+        header: (): void => {
+          this.SearchSectionCardHeader('快捷搜索', `${this.quickSearches.length} 个`);
         }
+      }) {
+        ForEach(this.quickSearches, (item: QuickSearchItem) => {
+          ListItem() {
+            Row({ space: 10 }) {
+              Column({ space: 4 }) {
+                Text(item.label)
+                  .fontSize(15)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor('#2B2027')
+                  .maxLines(1);
+                Text(this.quickSearchSummary(item))
+                  .fontSize(11)
+                  .fontColor('#7C6470')
+                  .maxLines(2);
+              }
+              .layoutWeight(1)
+              .alignItems(HorizontalAlign.Start);
+
+              Button('打开')
+                .height(28)
+                .backgroundColor('#F8E4ED')
+                .fontColor('#A85474')
+                .borderRadius(14)
+                .onClick(() => {
+                  this.applyQuickSearch(item);
+                  this.closeSearchFilterSheet();
+                });
+
+              Button('移除')
+                .height(28)
+                .backgroundColor('#FFF3F2')
+                .fontColor('#B42318')
+                .borderRadius(14)
+                .onClick(() => {
+                  this.removeQuickSearch(item.id);
+                });
+            }
+            .width('100%')
+            .padding(12)
+            .backgroundColor('#FFFFFF')
+            .borderRadius(10);
+          }
+        }, (item: QuickSearchItem) => item.id);
       }
-      .width('100%')
-      .scrollBar(BarState.Off)
-      .edgeEffect(EdgeEffect.Spring)
-      .listDirection(Axis.Vertical);
     }
   }
 
   @Builder
   private SearchFilterSheetContent(): void {
-    Column() {
-      ImmersiveTitleSurface({
-        surfaceHeight: this.searchAdvancedHeaderHeight,
-        content: (): void => {
-          this.SearchAdvancedTitleBar();
-        }
-      });
+    HdsNavigation() {
       this.SearchFilterSheetBody();
     }
     .width('100%')
     .height('100%')
+    .mode(NavigationMode.Stack)
+    .titleBar(this.searchFilterTitleOptions())
+    .titleMode(HdsNavigationTitleMode.MODAL)
+    .hideBackButton(true)
+    .hideToolBar(true)
+    .bindToScrollable([this.searchFilterScroller])
+    .backgroundColor(Color.Transparent)
+    .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     .onAppear(() => {
       this.activateSearchAdvancedTransitions();
     })
@@ -18888,7 +18535,7 @@ struct Index {
           .id('search-advanced-switch')
           .systemMaterial(IMMERSIVE_CONTROL_MATERIAL)
           .onChange((isOn: boolean) => {
-            this.searchAdvancedEnabled = isOn;
+            this.setSearchAdvancedEnabled(isOn);
           });
       }
       .width('100%')
@@ -18933,166 +18580,165 @@ struct Index {
 
   @Builder
   private SearchFilterSheetBody(): void {
-    Scroll() {
-      Column({ space: 12 }) {
-        this.SearchFilterQuickSearches();
-
-        List({ space: 12 }) {
-          ListItemGroup({
-            style: ListItemGroupStyle.CARD,
-            header: (): void => {
-              this.SearchSectionCardHeader('当前站点', this.siteDisplayName(this.siteMode));
-            }
-          }) {
-            ListItem() {
-              Column({ space: 12 }) {
-                Column({ space: 8 }) {
-                  Text('搜索模式')
-                    .fontSize(14)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor('#2B2027');
-                  Select(this.searchModeSelectOptions())
-                    .systemMaterial(IMMERSIVE_CONTROL_MATERIAL)
-                    .menuSystemMaterial(IMMERSIVE_MENU_MATERIAL)
-                    .selected(this.searchModeSelectedIndex())
-                    .value(this.searchModeLabel(this.searchMode))
-                    .width('100%')
-                    .height(36)
-                    .font({ size: 13 })
-                    .fontColor($r('sys.color.font_primary'))
-                    .selectedOptionFont({ size: 13, weight: FontWeight.Medium })
-                    .selectedOptionFontColor($r('sys.color.font_primary'))
-                    .optionFont({ size: 13 })
-                    .optionFontColor($r('sys.color.font_primary'))
-                    .onSelect((index: number, _value: string) => {
-                      this.applySearchModeByIndex(index);
-                    });
-                }
-                .width('100%')
-                .alignItems(HorizontalAlign.Start);
-
-                this.SearchFilterCategoryGroups();
-
-                Column() {
-                  if (this.searchAdvancedContentMounted) {
-                    Column({ space: 8 }) {
-                      Row({ space: 10 }) {
-                        Text('分数筛选')
-                          .width(64)
-                          .fontSize(13)
-                          .fontColor('#6F5964');
-                        TextInput({ text: this.searchMinRating, placeholder: '最低评分 2-5' })
-                          .layoutWeight(1)
-                          .height(38)
-                          .backgroundColor('#F8F8F8')
-                          .borderRadius(10)
-                          .fontSize(13)
-                          .caretColor('#A85474')
-                          .onFocus(() => {
-                            this.searchAdvancedInputFocused = true;
-                          })
-                          .onBlur(() => {
-                            this.searchAdvancedInputFocused = false;
-                          })
-                          .onChange((value: string) => {
-                            this.searchMinRating = value;
-                          });
-                      }
-                      .width('100%')
-                      .alignItems(VerticalAlign.Center);
-
-                      Row({ space: 10 }) {
-                        Text('页数筛选')
-                          .width(64)
-                          .fontSize(13)
-                          .fontColor('#6F5964');
-                        TextInput({ text: this.searchPageFrom, placeholder: '页数从' })
-                          .layoutWeight(1)
-                          .height(38)
-                          .backgroundColor('#F8F8F8')
-                          .borderRadius(10)
-                          .fontSize(13)
-                          .caretColor('#A85474')
-                          .onFocus(() => {
-                            this.searchAdvancedInputFocused = true;
-                          })
-                          .onBlur(() => {
-                            this.searchAdvancedInputFocused = false;
-                          })
-                          .onChange((value: string) => {
-                            this.searchPageFrom = value;
-                          });
-                        TextInput({ text: this.searchPageTo, placeholder: '页数到' })
-                          .layoutWeight(1)
-                          .height(38)
-                          .backgroundColor('#F8F8F8')
-                          .borderRadius(10)
-                          .fontSize(13)
-                          .caretColor('#A85474')
-                          .onFocus(() => {
-                            this.searchAdvancedInputFocused = true;
-                          })
-                          .onBlur(() => {
-                            this.searchAdvancedInputFocused = false;
-                          })
-                          .onChange((value: string) => {
-                            this.searchPageTo = value;
-                          });
-                      }
-                      .width('100%')
-                      .alignItems(VerticalAlign.Center);
-                    }
-                    .width('100%')
-                    .height(84);
-                  }
-                }
-                .width('100%')
-                .height(this.searchAdvancedFieldsHeight)
-                .opacity(this.searchAdvancedContentOpacity)
-                .enabled(this.searchAdvancedEnabled)
-                .clip(true)
-                .alignItems(HorizontalAlign.Start);
-
-                Row({ space: 8 }) {
-                  Button('保存快捷搜索')
-                    .layoutWeight(1)
-                    .height(34)
-                    .backgroundColor('#F8E4ED')
-                    .fontColor('#A85474')
-                    .borderRadius(17)
-                    .onClick(() => {
-                      this.saveCurrentQuickSearch();
-                    });
-                  Button('重置筛选')
-                    .layoutWeight(1)
-                    .height(34)
-                    .backgroundColor('#F3E3EA')
-                    .fontColor('#2B2027')
-                    .borderRadius(17)
-                    .onClick(() => {
-                      this.resetSearchFilters();
-                    });
-                }
-                .width('100%');
-
-              }
-              .width('100%')
-              .padding(12)
-              .alignItems(HorizontalAlign.Start);
-            }
-          }
-        }
-        .width('100%')
-        .scrollBar(BarState.Off)
-        .edgeEffect(EdgeEffect.Spring)
-        .listDirection(Axis.Vertical);
+    List({ space: FILTER_HEADER_GAP, scroller: this.searchFilterScroller }) {
+      // Keep the inset in the scrolling content so both card groups start
+      // below the same mask and can travel underneath the entire header.
+      ListItem() {
+        Column() {}
+          .height(FILTER_MODAL_TITLE_HEIGHT + this.searchAdvancedHeaderHeight);
       }
-      .width('100%')
-      .padding({ left: 12, right: 12, top: 12, bottom: 24 })
-      .alignItems(HorizontalAlign.Start);
+      .backgroundColor(Color.Transparent);
+      this.SearchFilterQuickSearches();
+
+      ListItemGroup({
+        style: ListItemGroupStyle.CARD,
+        header: (): void => {
+          this.SearchSectionCardHeader('当前站点', this.siteDisplayName(this.siteMode));
+        }
+      }) {
+        ListItem() {
+          Column({ space: 12 }) {
+            Column({ space: 8 }) {
+              Text('搜索模式')
+                .fontSize(14)
+                .fontWeight(FontWeight.Medium)
+                .fontColor('#2B2027');
+              Select(this.searchModeSelectOptions())
+                .systemMaterial(IMMERSIVE_CONTROL_MATERIAL)
+                .menuSystemMaterial(IMMERSIVE_MENU_MATERIAL)
+                .selected(this.searchModeSelectedIndex())
+                .value(this.searchModeLabel(this.searchMode))
+                .width('100%')
+                .height(36)
+                .font({ size: 13 })
+                .fontColor($r('sys.color.font_primary'))
+                .selectedOptionFont({ size: 13, weight: FontWeight.Medium })
+                .selectedOptionFontColor($r('sys.color.font_primary'))
+                .optionFont({ size: 13 })
+                .optionFontColor($r('sys.color.font_primary'))
+                .onSelect((index: number, _value: string) => {
+                  this.applySearchModeByIndex(index);
+                });
+            }
+            .width('100%')
+            .alignItems(HorizontalAlign.Start);
+
+            this.SearchFilterCategoryGroups();
+
+            Column() {
+              if (this.searchAdvancedContentMounted) {
+                Column({ space: 8 }) {
+                  Row({ space: 10 }) {
+                    Text('分数筛选')
+                      .width(64)
+                      .fontSize(13)
+                      .fontColor('#6F5964');
+                    TextInput({ text: this.searchMinRating, placeholder: '最低评分 2-5' })
+                      .layoutWeight(1)
+                      .height(38)
+                      .backgroundColor('#F8F8F8')
+                      .borderRadius(10)
+                      .fontSize(13)
+                      .caretColor('#A85474')
+                      .onFocus(() => {
+                        this.searchAdvancedInputFocused = true;
+                      })
+                      .onBlur(() => {
+                        this.searchAdvancedInputFocused = false;
+                      })
+                      .onChange((value: string) => {
+                        this.setSearchNumericFilter('minRating', value);
+                      });
+                  }
+                  .width('100%')
+                  .alignItems(VerticalAlign.Center);
+
+                  Row({ space: 10 }) {
+                    Text('页数筛选')
+                      .width(64)
+                      .fontSize(13)
+                      .fontColor('#6F5964');
+                    TextInput({ text: this.searchPageFrom, placeholder: '页数从' })
+                      .layoutWeight(1)
+                      .height(38)
+                      .backgroundColor('#F8F8F8')
+                      .borderRadius(10)
+                      .fontSize(13)
+                      .caretColor('#A85474')
+                      .onFocus(() => {
+                        this.searchAdvancedInputFocused = true;
+                      })
+                      .onBlur(() => {
+                        this.searchAdvancedInputFocused = false;
+                      })
+                      .onChange((value: string) => {
+                        this.setSearchNumericFilter('pageFrom', value);
+                      });
+                    TextInput({ text: this.searchPageTo, placeholder: '页数到' })
+                      .layoutWeight(1)
+                      .height(38)
+                      .backgroundColor('#F8F8F8')
+                      .borderRadius(10)
+                      .fontSize(13)
+                      .caretColor('#A85474')
+                      .onFocus(() => {
+                        this.searchAdvancedInputFocused = true;
+                      })
+                      .onBlur(() => {
+                        this.searchAdvancedInputFocused = false;
+                      })
+                      .onChange((value: string) => {
+                        this.setSearchNumericFilter('pageTo', value);
+                      });
+                  }
+                  .width('100%')
+                  .alignItems(VerticalAlign.Center);
+                }
+                .width('100%')
+                .height(84);
+              }
+            }
+            .width('100%')
+            .height(this.searchAdvancedFieldsHeight)
+            .opacity(this.searchAdvancedContentOpacity)
+            .enabled(this.searchAdvancedEnabled)
+            .clip(true)
+            .alignItems(HorizontalAlign.Start);
+
+            Row({ space: 8 }) {
+              Button('保存快捷搜索')
+                .layoutWeight(1)
+                .height(34)
+                .backgroundColor('#F8E4ED')
+                .fontColor('#A85474')
+                .borderRadius(17)
+                .onClick(() => {
+                  this.saveCurrentQuickSearch();
+                });
+              Button('重置筛选')
+                .layoutWeight(1)
+                .height(34)
+                .backgroundColor('#F3E3EA')
+                .fontColor('#2B2027')
+                .borderRadius(17)
+                .onClick(() => {
+                  this.resetSearchFilters();
+                });
+            }
+            .width('100%');
+
+          }
+          .width('100%')
+          .padding(12)
+          .alignItems(HorizontalAlign.Start);
+        }
+      }
     }
     .width('100%')
-    .layoutWeight(1)
+    .height('100%')
+    .padding({ left: 12, right: 12 })
+    .contentEndOffset(24)
+    .listDirection(Axis.Vertical)
     .scrollBar(BarState.Auto)
     .edgeEffect(EdgeEffect.Spring);
   }
@@ -19158,16 +18804,14 @@ struct Index {
       })
       .bindSheet($$this.searchFilterSheetVisible, this.SearchFilterSheetContent(), {
         mode: SheetMode.OVERLAY,
+        width: this.bottomSheetWidth(),
         height: SheetSize.MEDIUM,
         detents: [SheetSize.MEDIUM, SheetSize.LARGE],
         scrollSizeMode: ScrollSizeMode.CONTINUOUS,
         systemMaterial: IMMERSIVE_SHEET_MATERIAL,
         dragBar: true,
-        showClose: true,
-        preferType: SheetType.BOTTOM,
-        title: (): void => {
-          this.SearchFilterSheetTitle();
-        }
+        showClose: false,
+        preferType: SheetType.BOTTOM
       })
       .onScrollEdge((side: Edge) => {
         this.handleSearchScrollEdge(side);
@@ -19573,128 +19217,18 @@ struct Index {
     }
   }
 
-  private activePreviewItemsForLayout(): NativeGalleryPreview[] {
-    return this.nativeViewMode === 'previews' ?
-      this.nativeAllPreviewItems : this.nativePreviewItems;
-  }
-
-  private previewLengthToNumber(value: Length): number {
-    if (typeof value === 'number') {
-      return value;
-    }
-    if (typeof value === 'string') {
-      const parsed = Number.parseFloat(value);
-      return Number.isFinite(parsed) ? parsed : 0;
-    }
-    return 0;
-  }
-
-  private updateNativePreviewStripWidth(value: Length): void {
-    const nextWidth = this.previewLengthToNumber(value);
-    if (nextWidth <= 0 || Math.abs(nextWidth - this.nativePreviewStripWidth) < 1) {
-      return;
-    }
-    this.nativePreviewStripWidth = nextWidth;
-  }
-
-  private previewStripColumnCount(): number {
-    const contentWidth = Math.max(1, this.nativePreviewStripWidth - 20);
-    const cardWidth = PREVIEW_THUMB_WIDTH + 12;
-    const gap = 10;
-    return Math.max(1, Math.floor((contentWidth + gap) / (cardWidth + gap)));
-  }
-
-  private previewStripColumnsTemplate(): string {
-    const columns: string[] = [];
-    const columnCount = this.previewStripColumnCount();
-    for (let index = 0; index < columnCount; index++) {
-      columns.push('1fr');
-    }
-    return columns.join(' ');
-  }
-
-  private previewSpriteSize(item: NativeGalleryPreview): NativePreviewSpriteSize {
-    const items = this.activePreviewItemsForLayout();
-    if (items !== this.previewSpriteLayoutItems) {
-      this.previewSpriteLayoutItems = items;
-      this.previewSpriteSizes.clear();
-      for (const preview of items) {
-        const measured = this.previewSpriteSizes.get(preview.thumbUrl);
-        const width = preview.thumbWidth > 0 ? preview.thumbOffsetX + preview.thumbWidth : 0;
-        const height = preview.thumbHeight > 0 ? preview.thumbOffsetY + preview.thumbHeight : 0;
-        this.previewSpriteSizes.set(preview.thumbUrl, {
-          width: Math.max(measured?.width ?? 0, width),
-          height: Math.max(measured?.height ?? 0, height)
-        });
-      }
-    }
-    const measured = this.previewSpriteSizes.get(item.thumbUrl);
-    return {
-      width: Math.max(item.thumbWidth, item.thumbOffsetX + item.thumbWidth, measured?.width ?? 0),
-      height: Math.max(item.thumbHeight, item.thumbOffsetY + item.thumbHeight, measured?.height ?? 0)
-    };
-  }
-
-  private nativePreviewTransitionId(item: NativeGalleryPreview): string {
-    return `gallery-preview:${this.nativeDetail.gid}:${this.nativeDetail.token}:${item.pageUrl}`;
-  }
-
-  private previewThumbScale(item: NativeGalleryPreview): number {
-    if (item.thumbWidth <= 0 || item.thumbHeight <= 0) {
-      return 1;
-    }
-    return Math.min(PREVIEW_THUMB_WIDTH / item.thumbWidth, PREVIEW_THUMB_HEIGHT / item.thumbHeight);
-  }
-
-  private previewThumbInsetX(item: NativeGalleryPreview): number {
-    return (PREVIEW_THUMB_WIDTH - item.thumbWidth * this.previewThumbScale(item)) / 2;
-  }
-
-  private previewThumbInsetY(item: NativeGalleryPreview): number {
-    return (PREVIEW_THUMB_HEIGHT - item.thumbHeight * this.previewThumbScale(item)) / 2;
-  }
-
   @Builder
-  private NativePreviewThumb(item: NativeGalleryPreview): void {
-    if (item.thumbUrl.length > 0) {
-      if (item.thumbWidth > 0 && item.thumbHeight > 0) {
-        Stack({ alignContent: Alignment.TopStart }) {
-          Image(this.galleryImageDisplayUrl(item.thumbUrl))
-            .width(this.previewSpriteSize(item).width * this.previewThumbScale(item))
-            .height(this.previewSpriteSize(item).height * this.previewThumbScale(item))
-            .objectFit(ImageFit.Fill)
-            .translate({
-              x: this.previewThumbInsetX(item) - item.thumbOffsetX * this.previewThumbScale(item),
-              y: this.previewThumbInsetY(item) - item.thumbOffsetY * this.previewThumbScale(item)
-            });
-        }
-        .width(PREVIEW_THUMB_WIDTH)
-        .height(PREVIEW_THUMB_HEIGHT)
-        .clip(true)
-        .borderRadius(6)
-        .geometryTransition(this.nativePreviewTransitionId(item));
-      } else {
-        Image(this.galleryImageDisplayUrl(item.thumbUrl))
-          .width(PREVIEW_THUMB_WIDTH)
-          .height(PREVIEW_THUMB_HEIGHT)
-          .objectFit(ImageFit.Contain)
-          .backgroundColor('#F3E3EA')
-          .borderRadius(6)
-          .geometryTransition(this.nativePreviewTransitionId(item));
+  private NativePreviewGrid(allPages: boolean): void {
+    GalleryPreviewGrid({
+      items: allPages ? this.nativeAllPreviewItems : this.nativePreviewItems,
+      initialWidth: Math.max(0, this.pageViewportWidth - 2 * (PAGE_SIDE_GUTTER + 10)),
+      transitionPrefix: `gallery-preview:${this.nativeDetail.gid}:${this.nativeDetail.token}:`,
+      imageVersion: this.galleryImageCacheVersion,
+      imageUrlFor: (url: string): string => this.galleryImageDisplayUrl(url),
+      onOpenPage: (url: string): void => {
+        void this.openNativeReaderByPageUrl(url);
       }
-    } else {
-      Column() {
-        Text(item.pageLabel)
-          .fontSize(12)
-          .fontColor('#9A7D8A');
-      }
-      .width(PREVIEW_THUMB_WIDTH)
-      .height(PREVIEW_THUMB_HEIGHT)
-      .justifyContent(FlexAlign.Center)
-      .backgroundColor('#EDEDED')
-      .borderRadius(6)
-      .geometryTransition(this.nativePreviewTransitionId(item));
-    }
+    });
   }
 
   @Builder
@@ -19723,31 +19257,7 @@ struct Index {
           .fontSize(12)
           .fontColor('#7C6470');
       } else {
-        Grid() {
-          ForEach(this.nativePreviewItems, (item: NativeGalleryPreview) => {
-            GridItem() {
-              Column({ space: 6 }) {
-                this.NativePreviewThumb(item);
-                Text(`第 ${item.pageLabel} 页`)
-                  .fontSize(11)
-                  .fontColor('#6F5964');
-              }
-              .width('100%')
-              .padding(6)
-              .backgroundColor('#FFFFFF')
-              .borderRadius(8)
-              .alignItems(HorizontalAlign.Center)
-              .onClick(() => {
-                void this.openNativeReaderByPageUrl(item.pageUrl);
-              });
-            }
-          }, (item: NativeGalleryPreview) => item.pageUrl);
-        }
-        .columnsTemplate(this.previewStripColumnsTemplate())
-        .columnsGap(10)
-        .rowsGap(10)
-        .width('100%')
-        .edgeEffect(EdgeEffect.Spring);
+        this.NativePreviewGrid(false);
       }
       this.NativePreviewPager();
     }
@@ -19755,10 +19265,7 @@ struct Index {
     .padding(10)
     .backgroundColor('#FFFFFF')
     .borderRadius(8)
-    .alignItems(HorizontalAlign.Start)
-    .onAreaChange((_oldValue: Area, newValue: Area) => {
-      this.updateNativePreviewStripWidth(newValue.width);
-    });
+    .alignItems(HorizontalAlign.Start);
   }
 
   @Builder
@@ -19838,23 +19345,8 @@ struct Index {
             .borderRadius(8);
         }
       } else {
-        Flex({ wrap: FlexWrap.Wrap }) {
-          ForEach(this.nativeAllPreviewItems, (item: NativeGalleryPreview) => {
-            Column({ space: 6 }) {
-              this.NativePreviewThumb(item);
-              Text(`第 ${item.pageLabel} 页`)
-                .fontSize(11)
-                .fontColor('#6F5964');
-            }
-            .width(PREVIEW_THUMB_WIDTH)
-            .margin({ right: 10, bottom: 10 })
-            .padding(6)
-            .backgroundColor('#FFFFFF')
-            .borderRadius(8)
-            .onClick(() => {
-              void this.openNativeReaderByPageUrl(item.pageUrl);
-            });
-          }, (item: NativeGalleryPreview) => item.pageUrl);
+        Column() {
+          this.NativePreviewGrid(true);
         }
         .width('100%')
         .padding(10)
@@ -20680,6 +20172,7 @@ struct Index {
       })
       .bindSheet($$this.detailActionSheetVisible, this.NativeDetailActionSheetContent(), {
         mode: SheetMode.OVERLAY,
+        width: this.bottomSheetWidth(),
         height: SheetSize.MEDIUM,
         detents: [SheetSize.MEDIUM, SheetSize.LARGE],
         scrollSizeMode: ScrollSizeMode.CONTINUOUS,
@@ -21087,7 +20580,7 @@ struct Index {
           })
       )
       .onClick((event: ClickEvent) => {
-        this.handleReaderTap(event);
+        this.handleReaderTap(event.x, event.y);
       });
     } else {
       Row({ space: 0 }) {
@@ -21141,7 +20634,7 @@ struct Index {
           })
       )
       .onClick((event: ClickEvent) => {
-        this.handleReaderTap(event);
+        this.handleReaderTap(event.x, event.y);
       });
     }
   }
@@ -21153,30 +20646,26 @@ struct Index {
         controller: this.readerSwiperController,
         dataSource: this.readerPageDataSource,
         currentIndex: this.readerSwiperIndex,
-        cachedCount: READER_PRELOAD_SIDE_COUNT,
+        // Only adjacent pages need decoded bitmaps. The wider preloader
+        // window stores files and shares its promises with these children.
+        cachedCount: 1,
         vertical: this.isReaderVerticalDirection(),
         itemSpace: this.readerPagerInterval(),
         fitContain: this.readerFitContain,
         onIndexChange: (index: number): void => {
           this.handleReaderSwiperChange(index);
         },
-        onPageAppear: (page: ReaderVirtualPage): void => {
-          this.handleReaderVirtualPageAppear(page);
-        },
-        onPageTap: (event: ClickEvent): void => {
-          this.handleReaderTap(event);
+        onPageTap: (x: number, y: number): void => {
+          this.handleReaderTap(x, y);
         },
         onResolvePage: async (page: ReaderVirtualPage): Promise<ReaderResolvedPage> => {
           return await this.resolveReaderVirtualPage(page);
         },
-        onCachePageImage: async (page: ReaderResolvedPage): Promise<string> => {
-          return await this.cacheReaderResolvedPageImage(page);
+        onPageImageReady: (page: ReaderVirtualPage, imageUrl: string): void => {
+          this.handleReaderVirtualPageImageReady(page, imageUrl);
         },
-        onPageImageReady: (page: ReaderVirtualPage, _imageUrl: string): void => {
-          this.handleReaderVirtualPageImageReady(page);
-        },
-        onPageImageError: (page: ReaderVirtualPage, _imageUrl: string): void => {
-          this.handleReaderVirtualPageImageError(page);
+        onPageImageError: (page: ReaderVirtualPage, imageUrl: string): void => {
+          this.handleReaderVirtualPageImageError(page, imageUrl);
         }
       });
     }
@@ -21316,62 +20805,44 @@ struct Index {
 
   @Builder
   private ReaderFullscreenTitleBarContent(): void {
-    Column({ space: 0 }) {
-      if (this.readerShowBattery || this.readerShowProgress || this.readerShowClock) {
+    Row({ space: 10 }) {
+      if (this.readerShowBattery || this.readerShowClock) {
         Row({ space: 10 }) {
-          if (this.readerShowBattery || this.readerShowClock) {
-            Row({ space: 10 }) {
-              if (this.readerShowBattery) {
-                Text(this.readerBatteryText)
-                  .fontSize(12)
-                  .fontColor($r('sys.color.font_primary'));
-              }
-              if (this.readerShowClock) {
-                Text(this.readerNowText)
-                  .fontSize(12)
-                  .fontColor($r('sys.color.font_primary'));
-              }
-            }
-            .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-            .systemMaterial(IMMERSIVE_READER_TOP_INFO_MATERIAL)
-            .borderRadius(14);
+          if (this.readerShowBattery) {
+            Text(this.readerBatteryText)
+              .fontSize(12)
+              .fontColor($r('sys.color.font_primary'));
           }
-
-          Blank()
-            .layoutWeight(1)
-            .hitTestBehavior(HitTestMode.None);
-
-          if (this.readerShowProgress && this.readerProgressText().length > 0) {
-            Text(this.readerProgressText())
+          if (this.readerShowClock) {
+            Text(this.readerNowText)
               .fontSize(12)
-              .fontWeight(FontWeight.Medium)
-              .fontColor($r('sys.color.font_primary'))
-              .textAlign(TextAlign.End)
-              .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-              .systemMaterial(IMMERSIVE_READER_TOP_INFO_MATERIAL)
-              .borderRadius(14);
-          } else {
-            Text(this.readerPageInfoText())
-              .fontSize(12)
-              .fontWeight(FontWeight.Medium)
-              .fontColor($r('sys.color.font_primary'))
-              .textAlign(TextAlign.End)
-              .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-              .systemMaterial(IMMERSIVE_READER_TOP_INFO_MATERIAL)
-              .borderRadius(14);
+              .fontColor($r('sys.color.font_primary'));
           }
         }
-        .width('100%')
-        .padding({ left: 16, right: 16, top: 12, bottom: 10 })
-        .opacity(this.readerTopInfoVisible ? 1 : 0)
-        .translate({ y: this.readerTopInfoVisible ? 0 : -8 })
-        .animation({ duration: 240, curve: Curve.EaseOut });
+        .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+        .systemMaterial(IMMERSIVE_READER_TOP_INFO_MATERIAL)
+        .borderRadius(14);
       }
 
+      Blank()
+        .layoutWeight(1)
+        .hitTestBehavior(HitTestMode.None);
+
+      if (this.readerShowProgress) {
+        Text(this.readerTopPageText())
+          .fontSize(12)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('sys.color.font_primary'))
+          .textAlign(TextAlign.End)
+          .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+          .systemMaterial(IMMERSIVE_READER_TOP_INFO_MATERIAL)
+          .borderRadius(14);
+      }
     }
     .width('100%')
     .height(52)
-    .hitTestBehavior(HitTestMode.BLOCK_DESCENDANTS);
+    .padding({ left: 16, right: 16, top: 12, bottom: 10 })
+    .hitTestBehavior(HitTestMode.None);
   }
 
   @Builder
@@ -21511,10 +20982,9 @@ struct Index {
     ReaderFullscreenPage({
       customLightness: this.readerCustomScreenLightness,
       overlayMaskColor: this.readerOverlayMaskColor(),
-      titleBarVisible: this.readerShowBattery || this.readerShowProgress || this.readerShowClock,
-      bottomBarVisible: this.readerMenuVisible || !this.readerReadingFullscreen ||
-        this.shouldShowReaderGlobalLoading() || this.readerCurrentError.length > 0,
-      menuBarVisible: this.readerMenuVisible || !this.readerReadingFullscreen,
+      titleBarVisible: this.shouldShowReaderTitleBar(),
+      bottomBarVisible: this.shouldShowReaderGlobalLoading() || this.readerCurrentError.length > 0,
+      menuBarVisible: this.shouldShowReaderMenu(),
       onReaderAreaChange: (_: Area, value: Area): void => {
         const nextWidth = Math.max(1, Number(value.width));
         const nextHeight = Math.max(1, Number(value.height));
@@ -21833,6 +21303,9 @@ struct Index {
       });
     } else {
       DownloadQueueView({
+        contentWidth: this.waterfallContentWidth(),
+        largeCards: this.waterfallLargeCards,
+        onPinch: this.onWaterfallPinch,
         items: this.downloadItemsSource(),
         viewMode: this.effectiveDownloadViewMode(),
         activeScroller: this.libraryScroller,
@@ -22344,6 +21817,11 @@ struct Index {
     this.SettingsSectionForPage(this.myPage);
   }
 
+  private profileSidePadding(): number {
+    // Keep the system list background and scrolling surface edge-to-edge.
+    return PAGE_SIDE_GUTTER + Math.max(0, (this.pageViewportWidth - PROFILE_CONTENT_MAX_WIDTH) / 2);
+  }
+
   @Builder
   private SettingsSectionForPage(page: string): void {
     List({ space: 12, scroller: this.settingsScroller }) {
@@ -22395,9 +21873,8 @@ struct Index {
     }
     .layoutWeight(1)
     .width('100%')
-    .constraintSize({ maxWidth: 840 })
     .height('100%')
-    .padding({ left: PAGE_SIDE_GUTTER, right: PAGE_SIDE_GUTTER })
+    .padding({ left: this.profileSidePadding(), right: this.profileSidePadding() })
     .backgroundColor($r('sys.color.ohos_id_color_sub_background'))
     .contentStartOffset(this.pageContentContainerStartOffset())
     .contentEndOffset(this.pageContentEndOffset())
@@ -22619,6 +22096,9 @@ struct Index {
         if (this.shouldShowCurrentTopListGalleryWaterfall()) {
           this.LocalFilterStatusCard(this.topListGalleryFilteredCount);
           HomeGalleryPage({
+            contentWidth: this.waterfallContentWidth(),
+            largeCards: this.waterfallLargeCards,
+            onPinch: this.onWaterfallPinch,
             items: this.topListGalleryResults,
             loading: this.topListGalleryLoading,
             loadingMessage: this.topListGalleryLoadingMessage,
@@ -22635,7 +22115,6 @@ struct Index {
             lastEnabled: this.topListGalleryLastUrl.length > 0 &&
               this.topListGalleryLastUrl !== this.topListGalleryListUrl && !this.topListGalleryLoading,
             imageVersion: this.galleryImageCacheVersion,
-            contentWidth: this.waterfallContentWidth(),
             imageUrlForItem: (item: NativeGallerySummary): string => this.galleryImageDisplayUrl(item.thumb),
             categoryColorForItem: (category: string): string => categoryColor(category),
             formatRatingValue: (rating: number): string => formatRating(rating),
@@ -22964,7 +22443,7 @@ struct Index {
         .borderRadius(16)
         .clip(true);
       Column({ space: 6 }) {
-        Text('E-Harmony')
+        Text($r('app.string.EntryAbility_label'))
           .fontSize(22)
           .fontWeight(FontWeight.Bold)
           .fontColor($r('sys.color.ohos_id_color_text_primary'));
@@ -23870,9 +23349,8 @@ struct Index {
     }
     .layoutWeight(1)
     .width('100%')
-    .constraintSize({ maxWidth: 840 })
     .height('100%')
-    .padding({ left: PAGE_SIDE_GUTTER, right: PAGE_SIDE_GUTTER })
+    .padding({ left: this.profileSidePadding(), right: this.profileSidePadding() })
     .backgroundColor($r('sys.color.ohos_id_color_sub_background'))
     .contentStartOffset(this.pageContentContainerStartOffset())
     .contentEndOffset(this.pageContentEndOffset())
@@ -24056,6 +23534,7 @@ struct Index {
                 .barFloatingStyle({
                   adaptToHandedness: true,
                   barBottomMargin: this.systemSafeBottom,
+                  gradientMask: { maskColor: Color.Transparent, maskHeight: 0 },
                   systemMaterialEffect: {
                     materialType: hdsMaterial.MaterialType.ADAPTIVE,
                     materialLevel: hdsMaterial.MaterialLevel.ADAPTIVE
@@ -24079,6 +23558,7 @@ struct Index {
             .titleMode(this.currentTitleMode())
             .bindSheet($$this.watchedTagSheetVisible, this.WatchedTagSheetContent(), {
               mode: SheetMode.OVERLAY,
+              width: this.bottomSheetWidth(),
               height: SheetSize.MEDIUM,
               detents: [SheetSize.MEDIUM, SheetSize.LARGE],
               systemMaterial: IMMERSIVE_SHEET_MATERIAL,
@@ -24098,6 +23578,7 @@ struct Index {
         .backgroundColor('#FFFFFF')
         .bindSheet($$this.updateDetailsVisible, this.AppUpdateSheetContent(), {
           mode: SheetMode.OVERLAY,
+          width: this.bottomSheetWidth(),
           height: SheetSize.MEDIUM,
           detents: [SheetSize.MEDIUM, SheetSize.LARGE],
           scrollSizeMode: ScrollSizeMode.CONTINUOUS,

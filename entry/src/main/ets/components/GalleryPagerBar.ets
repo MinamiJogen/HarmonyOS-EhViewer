@@ -43,8 +43,6 @@ export struct GalleryPagerBar {
       }
       .width('100%')
       .padding(12)
-      .backgroundColor('#FFFFFF')
-      .borderRadius(8)
       .transition(feedbackTransition());
     }
   }

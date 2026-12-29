@@ -1623,27 +1623,48 @@ function extractPreviewNumber(fragment: string): number {
   return 0;
 }
 
-function extractPreviewDimension(fragment: string, name: string): number {
-  const pattern = new RegExp(`${name}\\s*:\\s*(\\d+)px|${name}\\s*:\\s*(\\d+)`, 'i');
-  const match = pattern.exec(fragment);
-  if (!match) {
-    return 0;
+function previewGeometryAttributes(fragment: string): Record<string, string> {
+  // Read the image or sprite tile itself, not its wrapper, caption or placeholder.
+  const tag = /<img\b[^>]*>/i.exec(fragment) ||
+    /<[\w-]+\b[^>]*\bbackground(?:-image)?\s*:[^>]*url\([^>]*>/i.exec(fragment) ||
+    /<[\w-]+\b[^>]*\stitle\s*=\s*["']Page\s+[\d,]+:[^>]*>/i.exec(fragment);
+  const attributes: Record<string, string> = {};
+  if (!tag) {
+    return attributes;
   }
-  return parsePreviewNumber(match[1] || match[2]);
+  const pattern = /\s+([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s/>]+))/g;
+  let match = pattern.exec(tag[0]);
+  while (match !== null) {
+    const name = match[1].toLowerCase();
+    if (name === 'style' || name === 'width' || name === 'height') {
+      attributes[name] = match[2] || match[3] || match[4] || '';
+    }
+    match = pattern.exec(tag[0]);
+  }
+  return attributes;
 }
 
-function extractPreviewOffset(fragment: string, axis: 'x' | 'y'): number {
-  const backgroundPosition = /background(?:-position)?[^;"]*:\s*(-?\d+)px\s+(-?\d+)px/i.exec(fragment);
-  if (backgroundPosition) {
-    return Math.abs(parsePreviewNumber(axis === 'x' ? backgroundPosition[1] : backgroundPosition[2]));
+function extractPreviewDimension(attributes: Record<string, string>, name: string): number {
+  // A percentage, min-width or data-width is not the image's pixel size.
+  const pattern = new RegExp(`(?:^|;)\\s*${name}\\s*:\\s*(\\d+(?:\\.\\d+)?)(?:px)?\\s*(?:!important\\s*)?(?:;|$)`, 'i');
+  const match = pattern.exec(attributes['style'] || '') ||
+    /^\s*(\d+(?:\.\d+)?)(?:px)?\s*$/i.exec(attributes[name] || '');
+  return match ? parsePreviewNumber(match[1]) : 0;
+}
+
+function extractPreviewOffsets(style: string): number[] {
+  const position = /(?:^|;)\s*background-position\s*:\s*([^;]+)/i.exec(style) ||
+    /(?:^|;)\s*background\s*:\s*([^;]+)/i.exec(style);
+  if (!position) {
+    return [0, 0];
   }
-  if (axis === 'x') {
-    const xMatch = /\)[^"'<>]*\s+(-?\d+)px/i.exec(fragment);
-    if (xMatch && xMatch[1]) {
-      return Math.abs(parsePreviewNumber(xMatch[1]));
-    }
+  // Strip the URL and any /background-size before matching the two coordinates.
+  const value = position[1].replace(/url\([^)]*\)/gi, ' ').split('/')[0].trim();
+  const offsets = /(?:^|\s)(-?\d+(?:\.\d+)?px|0)(?:\s+(-?\d+(?:\.\d+)?px|0))?(?=\s|$)/i.exec(value);
+  if (!offsets) {
+    return [0, 0];
   }
-  return 0;
+  return [Math.abs(Number.parseFloat(offsets[1])), Math.abs(Number.parseFloat(offsets[2] || '0'))];
 }
 
 function addPreviewItem(
@@ -1688,6 +1709,8 @@ function parsePreviewItems(html: string, site: string): NativeGalleryPreview[] {
   while (match !== null) {
     const fragment = match[2] || '';
     const previewNumber = extractPreviewNumber(fragment);
+    const attributes = previewGeometryAttributes(fragment);
+    const offsets = extractPreviewOffsets(attributes['style'] || '');
     addPreviewItem(
       items,
       seenUrls,
@@ -1695,10 +1718,10 @@ function parsePreviewItems(html: string, site: string): NativeGalleryPreview[] {
       match[1],
       previewNumber > 0 ? previewNumber - 1 : -1,
       extractPreviewThumbUrl(fragment, site),
-      extractPreviewDimension(fragment, 'width'),
-      extractPreviewDimension(fragment, 'height'),
-      extractPreviewOffset(fragment, 'x'),
-      extractPreviewOffset(fragment, 'y')
+      extractPreviewDimension(attributes, 'width'),
+      extractPreviewDimension(attributes, 'height'),
+      offsets[0],
+      offsets[1]
     );
     match = PREVIEW_LINK_PATTERN.exec(html);
   }

@@ -72,6 +72,7 @@ const methods = [
   'isRuntimeStringArrayMarked', 'isDownloadKeyCancelled', 'isDownloadKeyRemoved',
   'shouldStopDownload', 'assertDownloadRunActive', 'registerDownloadActiveRequest',
   'unregisterDownloadActiveRequest', 'createDownloadRequestControl', 'ensureLocalDirectory',
+  'imageResponseBytes', 'stringToArrayBuffer',
   'downloadSinglePage', 'downloadImageFile', 'downloadUsesOriginalImage', 'downloadTargetPath',
   'galleryDownloadDir', 'downloadRoot', 'readerImageExtensionFromUrl', 'galleryDirectoryIdentity',
   'existingDownloadPath', 'removeReplacedDownloadPageFiles', 'downloadCookieHeader',

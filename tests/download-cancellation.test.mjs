@@ -51,6 +51,7 @@ const methods = [
   'isDownloadKeyCancelled', 'isDownloadKeyRemoved', 'shouldStopDownload', 'assertDownloadRunActive',
   'registerDownloadActiveRequest', 'unregisterDownloadActiveRequest', 'cancelDownloadActiveRequests',
   'createDownloadRequestControl',
+  'imageResponseBytes', 'stringToArrayBuffer',
   'downloadImageFile', 'downloadSinglePage', 'downloadPageWithRetry', 'downloadUsesOriginalImage',
   'downloadTargetPath', 'readerImageExtensionFromUrl', 'galleryDownloadDir', 'downloadRoot',
   'galleryDirectoryIdentity', 'removeReplacedDownloadPageFiles',
@@ -263,7 +264,6 @@ function createDownload({ plans = [], originalPlans = [], metadata = undefined, 
     page.isRuntimeStringArrayMarked = (kind, candidate) =>
       (kind === production.runtimeCancelKey ? runtimeCancelled : runtimeRemoved).has(candidate);
     page.ensureLocalDirectory = (path) => { operations.push({ kind: 'directory', path }); return true; };
-    page.stringToArrayBuffer = (value) => Uint8Array.from(value, (character) => character.charCodeAt(0)).buffer;
     return page;
   }
 

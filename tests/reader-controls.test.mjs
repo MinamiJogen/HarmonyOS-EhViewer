@@ -9,6 +9,7 @@ import vm from 'node:vm';
 // verify device animation, clipping, material appearance, or touch handling.
 // Run with Node.js 22.13+: node --test tests/reader-controls.test.mjs
 const pageSource = readFileSync(new URL('../entry/src/main/ets/pages/reader/ReaderPage.ets', import.meta.url), 'utf8');
+const indexSource = readFileSync(new URL('../entry/src/main/ets/pages/Index.ets', import.meta.url), 'utf8');
 const componentStart = pageSource.indexOf('export struct ReaderFullscreenPage {');
 assert.notEqual(componentStart, -1, 'Missing ReaderFullscreenPage');
 const componentSource = pageSource.slice(componentStart);
@@ -25,15 +26,14 @@ const methodNames = [
   'shouldDisplayBottomBar',
   'bottomBarHeight',
   'menuBarHeight',
-  'syncBottomBarVisibility',
-  'animateBottomBar',
-  'animateMenuBar'
+  'syncChromeVisibility',
+  'animateChrome'
 ];
 
-function pageMethod(name) {
-  const start = componentSource.search(new RegExp(`\\n  (?:private )?${name}\\(`));
+function pageMethod(name, source) {
+  const start = source.search(new RegExp(`\\n  (?:private )?${name}\\(`));
   assert.notEqual(start, -1, `Missing reader method: ${name}`);
-  const tail = componentSource.slice(start + 1);
+  const tail = source.slice(start + 1);
   const nextMethod = tail.slice(1).search(/\n  (?:private |aboutTo|@Builder)/);
   assert.notEqual(nextMethod, -1, `Missing end of reader method: ${name}`);
   return tail.slice(0, nextMethod + 1);
@@ -52,12 +52,12 @@ const harnessSource = stripTypeScriptTypes(`(() => {
     ChromeFrameCallback: ReaderChromeFrameCallback,
     Harness: class ReaderHarness {
       ${fields}
-      ${methodNames.map(pageMethod).join('\n')}
+      ${methodNames.map((name) => pageMethod(name, componentSource)).join('\n')}
     }
   };
 })()`);
 
-function createPage({ statusVisible = false, menuVisible = false } = {}) {
+function createPage({ statusVisible = false, menuVisible = false, titleVisible = menuVisible } = {}) {
   const frames = [];
   const animations = [];
   const writes = [];
@@ -74,13 +74,14 @@ function createPage({ statusVisible = false, menuVisible = false } = {}) {
   });
   page.bottomBarVisible = statusVisible;
   page.menuBarVisible = menuVisible;
+  page.titleBarVisible = titleVisible;
   page.getUIContext = () => ({
     postFrameCallback(callback) {
       assert.ok(callback instanceof ChromeFrameCallback, 'Use the production frame callback');
       frames.push(callback);
     },
     animateTo(options, mutation) {
-      animations.push({ finish: options.onFinish, finished: false });
+      animations.push({ ...options, finish: options.onFinish, finished: false });
       mutation();
     }
   });
@@ -110,10 +111,11 @@ function createPage({ statusVisible = false, menuVisible = false } = {}) {
         }
       }
     },
-    setVisibility(statusVisible, menuVisible) {
+    setVisibility(statusVisible, menuVisible, titleVisible = menuVisible) {
       page.bottomBarVisible = statusVisible;
       page.menuBarVisible = menuVisible;
-      page.syncBottomBarVisibility();
+      page.titleBarVisible = titleVisible;
+      page.syncChromeVisibility();
     }
   };
 }
@@ -122,6 +124,9 @@ function snapshot(page) {
   return {
     active: page.chromeActive,
     generation: page.chromeAnimationGeneration,
+    titleMounted: page.titleBarMounted,
+    titleOpacity: page.titleBarOpacity,
+    titleOffset: page.titleBarOffsetY,
     barMounted: page.bottomBarMounted,
     barOpacity: page.bottomBarOpacity,
     barOffset: page.bottomBarOffsetY,
@@ -137,22 +142,122 @@ function snapshot(page) {
   };
 }
 
-test('the toolbar and menu mount before the next frame starts their entrance', () => {
+function createControls() {
+  const methods = [
+    'shouldShowReaderMenu', 'readerHasTopInfo', 'shouldShowReaderTitleBar', 'toggleReaderOverlayMenu',
+    'handleReaderTap', 'isReaderVerticalDirection',
+    'showReaderTopInfo', 'hideReaderTopInfo', 'clearReaderTopInfoTimer'
+  ];
+  const timers = new Map();
+  let nextId = 0;
+  const Controls = vm.runInNewContext(stripTypeScriptTypes(`(class Controls {
+    ${methods.map((name) => pageMethod(name, indexSource)).join('\n')}
+  })`), {
+    setTimeout(callback, delay) {
+      assert.equal(delay, 2000);
+      timers.set(++nextId, callback);
+      return nextId;
+    },
+    clearTimeout(id) {
+      timers.delete(id);
+    }
+  });
+  return Object.assign(new Controls(), {
+    timers,
+    readerShowBattery: true,
+    readerShowClock: true,
+    readerShowProgress: true,
+    readerReadingFullscreen: true,
+    readerDirection: '1',
+    readerViewportWidth: 360,
+    readerViewportHeight: 800,
+    readerMenuVisible: false,
+    readerTopInfoVisible: false,
+    readerTopInfoTimerId: -1,
+    refreshReaderClockText() {}
+  });
+}
+
+test('a menu tap pins the title, cancels any page-turn timeout and hides both on the next tap', () => {
+  const controls = createControls();
+  assert.equal(controls.shouldShowReaderTitleBar(), false);
+  controls.handleReaderTap(180, 400);
+  assert.equal(controls.shouldShowReaderMenu(), true);
+  assert.equal(controls.shouldShowReaderTitleBar(), true);
+  controls.showReaderTopInfo();
+  assert.equal(controls.timers.size, 0);
+  controls.handleReaderTap(180, 400);
+  assert.equal(controls.shouldShowReaderMenu(), false);
+  assert.equal(controls.shouldShowReaderTitleBar(), false);
+
+  controls.showReaderTopInfo();
+  assert.equal(controls.timers.size, 1);
+  controls.readerDirection = '2';
+  controls.handleReaderTap(180, 400);
+  assert.equal(controls.timers.size, 0);
+  assert.equal(controls.shouldShowReaderTitleBar(), true);
+  controls.handleReaderTap(180, 400);
+  assert.equal(controls.shouldShowReaderTitleBar(), false);
+});
+
+test('page turns alone transiently display just the title', () => {
+  const controls = createControls();
+  const harness = createPage();
+  const { page } = harness;
+  page.aboutToAppear();
+  controls.showReaderTopInfo();
+  harness.setVisibility(false, controls.shouldShowReaderMenu(), controls.shouldShowReaderTitleBar());
+  harness.flushFrames();
+  harness.finishAll();
+  assert.equal(page.titleBarOpacity, 1);
+  assert.equal(page.bottomBarMounted, false);
+  controls.timers.get(controls.readerTopInfoTimerId)();
+  harness.setVisibility(false, controls.shouldShowReaderMenu(), controls.shouldShowReaderTitleBar());
+  harness.flushFrames();
+  assert.equal(page.titleBarOpacity, 0);
+  assert.equal(page.titleBarMounted, true);
+  harness.finishAll();
+  assert.equal(page.titleBarMounted, false);
+});
+
+test('the persistent menu respects which title items are enabled', () => {
+  const controls = createControls();
+  controls.readerReadingFullscreen = false;
+  assert.equal(controls.shouldShowReaderTitleBar(), true);
+  controls.readerShowClock = controls.readerShowProgress = controls.readerShowBattery = false;
+  assert.equal(controls.shouldShowReaderMenu(), true);
+  assert.equal(controls.shouldShowReaderTitleBar(), false);
+  controls.readerShowProgress = true;
+  assert.equal(controls.shouldShowReaderTitleBar(), true);
+});
+
+test('title and toolbar mount together, then slide in on one animation without doubling the menu offset', () => {
   const harness = createPage({ menuVisible: true });
   const { page } = harness;
   assert.equal(page.shouldDisplayBottomBar(), true);
   assert.equal(page.bottomBarHeight(), 0);
 
   page.aboutToAppear();
+  assert.equal(page.titleBarMounted, true);
+  assert.equal(page.titleBarOpacity, 0);
+  assert.ok(page.titleBarOffsetY < 0);
+  assert.equal(page.titleBarOffsetY, -page.bottomBarOffsetY);
   assert.equal(page.bottomBarMounted, true);
   assert.equal(page.menuBarMounted, true);
   assert.equal(page.bottomBarOpacity, 0);
-  assert.equal(page.menuBarOpacity, 0);
+  assert.equal(page.menuBarOpacity, 1, 'The menu inherits the toolbar fade');
+  assert.equal(page.menuBarOffsetY, 0);
   assert.equal(harness.animations.length, 0);
   assert.equal(harness.frames.length, 1);
   assert.equal(page.bottomBarHeight(), 'auto');
 
   harness.flushFrames();
+  assert.equal(harness.animations.length, 1);
+  assert.equal(harness.animations[0].duration, 240);
+  assert.equal(harness.animations[0].curve, 'ease-out');
+  assert.equal(page.titleBarOpacity, 1);
+  assert.equal(page.titleBarOffsetY, 0);
+  assert.equal(page.bottomBarOffsetY, 0);
   assert.equal(page.bottomBarOpacity, 1);
   assert.equal(page.menuBarOpacity, 1);
   harness.finishAll();
@@ -177,11 +282,15 @@ test('exit keeps the toolbar mounted at its previous measured height until compl
 
   harness.flushFrames();
   assert.equal(page.bottomBarOpacity, 0);
-  assert.equal(page.menuBarOpacity, 0);
+  assert.equal(page.titleBarOpacity, 0);
+  assert.equal(page.titleBarOffsetY, -page.bottomBarOffsetY);
+  assert.equal(page.menuBarOffsetY, 0);
+  assert.equal(page.titleBarMounted, true);
   assert.equal(page.bottomBarMounted, true);
   assert.equal(page.bottomBarHeight(), previousHeight);
 
   harness.finishAll();
+  assert.equal(page.titleBarMounted, false);
   assert.equal(page.bottomBarMounted, false);
   assert.equal(page.menuBarMounted, false);
   assert.equal(page.bottomBarMeasuredHeight, 0);
@@ -204,11 +313,13 @@ test('reopening invalidates old exit completions before the new frame arrives', 
   for (const exit of exits) {
     harness.finish(exit);
   }
+  assert.equal(page.titleBarMounted, true);
   assert.equal(page.bottomBarMounted, true);
   assert.equal(page.menuBarMounted, true);
 
   harness.flushFrames();
   harness.finishAll();
+  assert.equal(page.titleBarOpacity, 1);
   assert.equal(page.bottomBarMounted, true);
   assert.equal(page.menuBarMounted, true);
   assert.equal(page.bottomBarOpacity, 1);
@@ -283,7 +394,7 @@ for (const phase of ['queued frame', 'pending completion']) {
     harness.writes.length = 0;
     harness.flushFrames();
     harness.finishAll();
-    page.syncBottomBarVisibility();
+    page.syncChromeVisibility();
     assert.deepEqual(snapshot(page), stateAfterLeaving);
     assert.deepEqual(harness.writes, [], 'Old frames and completions must not write after route exit');
     assert.equal(harness.frames.length, 0);
@@ -304,6 +415,7 @@ test('an old route completion cannot unmount controls after the reader reappears
 
   const newAnimationStart = harness.animations.length;
   page.menuBarVisible = true;
+  page.titleBarVisible = true;
   page.aboutToAppear();
   harness.flushFrames();
   for (const entrance of harness.animations.slice(newAnimationStart)) {
@@ -342,6 +454,8 @@ test('a loading or error status keeps the bar present while the menu exits indep
   assert.equal(page.bottomBarOpacity, 1);
   assert.equal(page.menuBarMounted, true);
   assert.equal(page.menuBarOpacity, 0);
+  assert.equal(page.titleBarOffsetY, -page.menuBarOffsetY);
+  assert.equal(page.titleBarOpacity, 0);
   assert.equal(page.menuBarHeight(), 0);
   assert.equal(page.menuBarMeasuredHeight, measuredMenuHeight);
   harness.finishAll();

@@ -7,7 +7,8 @@ import {
   GalleryTransitionIdResolver,
   GalleryWaterfallView
 } from '../../components/GalleryWaterfallView';
-import { GalleryPagerBar, PagerAction } from '../../components/GalleryPagerBar';
+import { WaterfallPinchHandler } from '../../components/WaterfallLayout';
+import { PagerAction } from '../../components/GalleryPagerBar';
 import { SystemLoadingBlock } from '../../components/SystemLoadingBlock';
 import { contentAppearTransition, feedbackTransition } from '../../styles/Transitions';
 
@@ -25,6 +26,9 @@ export struct SearchResultsPage {
   @Prop nextEnabled: boolean = false;
   @Prop lastEnabled: boolean = false;
   @Prop imageVersion: number = 0;
+  @Prop contentWidth: number = 0;
+  @Prop largeCards: boolean = false;
+  onPinch: WaterfallPinchHandler = (_event: GestureEvent, _flow: Scroller): void => {};
   imageUrlForItem: GalleryImageResolver = (item: NativeGallerySummary): string => item.thumb;
   categoryColorForItem: GalleryCategoryColorResolver = (_category: string): string => '#607D8B';
   formatRatingValue: GalleryRatingFormatter = (rating: number): string => {
@@ -86,17 +90,11 @@ export struct SearchResultsPage {
           emptyText: this.emptyText,
           itemKeyPrefix: 'search',
           imageVersion: this.imageVersion,
-          imageUrlForItem: this.imageUrlForItem,
-          categoryColorForItem: this.categoryColorForItem,
-          formatRatingValue: this.formatRatingValue,
-          transitionIdForItem: this.transitionIdForItem,
-          onOpenItem: this.onOpenItem
-        })
-          .transition(contentAppearTransition());
-        if (this.loading) {
-          this.LoadingBlock();
-        }
-        GalleryPagerBar({
+          contentWidth: this.contentWidth,
+          largeCards: this.largeCards,
+          onPinch: this.onPinch,
+          loading: this.loading,
+          loadingMessage: this.loadingMessage,
           firstEnabled: this.firstEnabled,
           prevEnabled: this.prevEnabled,
           nextEnabled: this.nextEnabled,
@@ -104,8 +102,14 @@ export struct SearchResultsPage {
           onFirst: this.onFirst,
           onPrev: this.onPrev,
           onNext: this.onNext,
-          onLast: this.onLast
-        });
+          onLast: this.onLast,
+          imageUrlForItem: this.imageUrlForItem,
+          categoryColorForItem: this.categoryColorForItem,
+          formatRatingValue: this.formatRatingValue,
+          transitionIdForItem: this.transitionIdForItem,
+          onOpenItem: this.onOpenItem
+        })
+          .transition(contentAppearTransition());
       }
     }
     .width('100%')

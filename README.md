@@ -1,6 +1,6 @@
-# HarmonyOS EhViewer / 鸿蒙 Ehviewer
+# HarmonyOS EhViewer / 鸿蒙 EhViewer
 
-HarmonyOS EhViewer（鸿蒙 Ehviewer）是一个面向 HarmonyOS 7 / API 26 及以上系统的非官方 E-Hentai / ExHentai 浏览器，使用 ArkTS、ArkUI 原生开发，界面简洁好用，适配多种设备和屏幕比例。
+EhViewer 是一个面向 HarmonyOS 7 / API 26 及以上系统的非官方 E-Hentai / ExHentai 浏览器，使用 ArkTS、ArkUI 原生开发，适配多种设备和屏幕比例。
 
 原代码已开源：[HarmonyOS-EhViewer](https://github.com/MinamiJogen/HarmonyOS-EhViewer)
 
@@ -14,8 +14,10 @@ HarmonyOS EhViewer（鸿蒙 Ehviewer）是一个面向 HarmonyOS 7 / API 26 及�
 
 - E-Hentai / ExHentai 插画、漫画等资源浏览
 - 原生列表、详情、阅读和下载界面
+- 在折叠屏展开或平板宽屏下，双指张开放大瀑布流卡片，捏合恢复标准列数。应用会记住视图选择。
+- 高级筛选参数随修改自动保存，重新启动后仍可使用。
 - 添加下载时通过沉浸光感弹窗选择原图或压缩图；选择随任务保存，继续和重试沿用原画质。
-- 下载内容可在系统文件管理的“我的手机 / Download / E-Harmony”中浏览，画廊文件夹按画廊名称命名。
+- 下载内容可在系统文件管理的“我的手机 / Download”中浏览，应用目录以下载页显示的实际路径为准，画廊文件夹按画廊名称命名。
 - Web 登录与 Cookie 同步
 - 收藏、本地收藏、搜索历史和快捷搜索
 - 标签翻译、标签搜索与关键词联想
@@ -90,14 +92,28 @@ HarmonyOS EhViewer（鸿蒙 Ehviewer）是一个面向 HarmonyOS 7 / API 26 及�
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/wide-system-file-manager.jpg" alt="系统文件管理中浏览 E-Harmony 下载的画廊图片" width="90%">
+  <img src="docs/screenshots/wide-system-file-manager.jpg" alt="系统文件管理中浏览已下载的画廊图片" width="90%">
 </p>
 
 <p align="center">
-  <sub>在系统文件管理中打开“我的手机 / Download / E-Harmony”，按画廊名称查找文件夹，浏览和分享下载的图片。</sub>
+  <sub>在系统文件管理中打开应用下载目录，按画廊名称查找文件夹，浏览和分享下载的图片。截图中的 E-Harmony 是旧版本使用的目录名。</sub>
 </p>
 
 ## 更新记录
+
+### 1.1.3 (2026-12-29)
+
+#### 功能更新
+
+- 阅读器新增图片缩放功能，支持双指缩放、双击放大或还原，放大后可拖动查看细节。
+- 折叠屏展开或使用平板时，支持双指缩放瀑布流，调整每行显示的列数。
+- 高级筛选设置会自动保存，重启应用后仍然保留。
+
+#### 问题修复
+
+- 修复阅读器翻页时，已加载的图片偶尔会重新加载的问题。
+- 修复画廊详情和“全部预览”中预览图挤在左侧、横竖图高度不一致及末行图片过大的问题。
+- 修复底部导航栏遮挡瀑布流、大屏下“我的”页面背景未铺满、高级筛选模糊效果异常等界面问题。
 
 ### 1.1.2 (2026-12-01)
 
