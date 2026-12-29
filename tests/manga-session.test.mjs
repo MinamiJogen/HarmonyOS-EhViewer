@@ -5,9 +5,10 @@ import test from 'node:test';
 import vm from 'node:vm';
 
 const read = path => readFileSync(new URL('../entry/src/main/ets/' + path, import.meta.url), 'utf8');
-const session = read('reader/translation/MangaSession.ets').replace(/^import .*$/gm, '').replace(/^export /gm, '');
+const session = ['MangaText', 'MangaSession'].map(name => read('reader/translation/' + name + '.ets')
+  .replace(/^import .*$/gm, '').replace(/^export /gm, '')).join('\n');
 const index = read('pages/Index.ets');
-const methods = ['mangaButtonLabel', 'toggleMangaTranslation', 'changeMangaModel', 'stopReaderAutoTransfer',
+const methods = ['mangaButtonLabel', 'toggleMangaTranslation', 'applyMangaText', 'changeMangaModel', 'stopReaderAutoTransfer',
   'startReaderAutoTransfer', 'onPageHide'].map(name => {
   const start = index.search(new RegExp('\\n  (?:private )?(?:async )?' + name + '\\('));
   assert.notEqual(start, -1);
@@ -51,7 +52,7 @@ function fixture() {
     readerAutoTransferSeconds: 2, readerAutoTransferTimerId: -1,
     readerPageSourceGeneration: 3, readerPreloader: { ready: () => ({ displayUrl: state.ready }) },
     abilityFilesDir: () => '/private', uiAbilityContext: () => ({ filesDir: '/private' }),
-    toast: text => state.toasts.push(text), showMangaModelDialog: (_, callback) => { state.resume = callback; }
+    toast: text => state.toasts.push(text), mangaSheetVisible: false, readerModelReady: state.installed
   });
   return { state, reader, manga: reader.manga, press: () => reader.toggleMangaTranslation() };
 }
@@ -93,30 +94,67 @@ test('duplicate lines reuse inference and hidden lettering can be restored witho
   assert.equal(reader.mangaButtonLabel(), '翻译本页');
 });
 
-test('import resumes only on the page originally selected', async () => {
-  for (const changePage of [true, false]) {
-    const { reader, state, press, manga } = fixture();
-    state.installed = false;
-    state.pick = Promise.resolve(true);
-    await press();
-    assert.equal(state.read.length, 0);
-    const finish = reader.changeMangaModel(false, state.resume);
-    if (changePage) reader.nativeReaderPage.pageIndex++;
-    await finish;
-    assert.equal(state.read.length, changePage ? 0 : 1);
-    assert.equal(manga.visible, !changePage);
-    await reader.changeMangaModel(true);
-    assert.equal(state.installed, false);
-    assert.equal(manga.visible, false);
-  }
+test('without a model, system selection needs no import and explicit paste can typeset a whole page', async () => {
+  const { reader, state, press, manga } = fixture();
+  state.installed = reader.readerModelReady = false;
+  state.ocr.push(region('Good evening', 0.7));
+  assert.equal(reader.mangaButtonLabel(), '系统翻译');
+  await press();
+  assert.equal(reader.mangaSheetVisible, true);
+  assert.equal(manga.visible, false);
+  assert.deepEqual(state.calls, []);
+  assert.deepEqual(state.read, [uri]);
+  assert.match(reader.applyMangaText(manga.source, '[1] 早上好\n[1] 晚上好'), /编号/);
+  assert.equal(reader.mangaSheetVisible, true);
+  assert.equal(manga.visible, false);
+  const input = '[2] 晚上好\n[1] 早上好';
+  assert.equal(reader.applyMangaText(manga.source, input), '');
+  assert.equal(reader.mangaSheetVisible, false);
+  assert.deepEqual(structuredClone(manga.page.regions), [region('早上好'), region('晚上好', 0.7)]);
+  await press();
+  assert.equal(manga.visible, false);
+  await reader.toggleMangaTranslation(true);
+  assert.equal(reader.mangaSheetVisible, true);
+  assert.equal(manga.appliedText, input);
+  assert.deepEqual(state.read, [uri]);
+  manga.reset();
+  assert.equal(manga.appliedText, '');
+  assert.equal(manga.source.regions.length, 0);
+});
+
+test('forced system translation bypasses an installed model and rejects a stale source', async () => {
+  const { reader, state, manga } = fixture();
+  await reader.toggleMangaTranslation(true);
+  assert.equal(reader.mangaSheetVisible, true);
+  assert.equal(state.calls.length, 0);
+  const old = manga.source;
+  reader.readerPageSourceGeneration++;
+  assert.match(reader.applyMangaText(old, '你好'), /页面已切换/);
+  assert.equal(manga.visible, false);
+  manga.reset();
+  assert.throws(() => manga.applyText(old, '你好'), /页面已切换/);
+});
+
+test('optional import enables automatic inference and removal restores system translation', async () => {
+  const { reader, state, press, manga } = fixture();
+  state.installed = false;
+  state.pick = Promise.resolve(true);
+  await reader.changeMangaModel(false);
+  assert.equal(state.read.length, 0);
+  await press();
+  assert.equal(state.calls.length, 1);
+  assert.equal(manga.visible, true);
+  await reader.changeMangaModel(true);
+  assert.equal(state.installed, false);
+  assert.equal(manga.visible, false);
+  assert.equal(reader.mangaButtonLabel(), '系统翻译');
 });
 
 test('a model import finishing in the background never launches OCR or posts a toast', async () => {
-  const { reader, state, press } = fixture();
+  const { reader, state } = fixture();
   state.installed = false;
   state.pick = Promise.resolve(true);
-  await press();
-  const finish = reader.changeMangaModel(false, state.resume);
+  const finish = reader.changeMangaModel(false);
   reader.onPageHide();
   await finish;
   assert.equal(reader.readerModelReady, true);
@@ -168,13 +206,14 @@ test('late results after cancel, page turn, source replacement or route exit are
   }
 });
 
-test('auto paging stops before the picker opens and cannot interrupt active inference', async () => {
+test('auto paging stops before system translation opens and cannot interrupt active inference', async () => {
   const { reader, state, press } = fixture();
   reader.startReaderAutoTransfer();
   state.installed = false;
   await press();
   assert.equal(reader.readerAutoTransferring, false);
   assert.equal(state.timers.size, 0);
+  reader.mangaSheetVisible = false;
   state.installed = true;
   const waiting = Promise.withResolvers();
   state.answers = waiting.promise;

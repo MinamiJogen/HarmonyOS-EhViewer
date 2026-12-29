@@ -12,7 +12,7 @@ EhViewer 是一个面向 HarmonyOS 7 / API 26 及以上系统的非官方 E-Hent
 
 ## 功能
 
-本实验分支增加了[离线漫画翻译和自动嵌字](docs/offline-manga-translation.zh-CN.md)。在阅读菜单点「翻译本页」，首次使用需要导入约 1.13 GB 的本地模型。译文可随时隐藏，原图保持不变。
+本实验分支增加了[漫画翻译和自动嵌字](docs/offline-manga-translation.zh-CN.md)。默认点「系统翻译」即可选取识别出的对白，粘贴译文后按编号嵌字，无需导入模型。系统翻译可能联网。需要整页全自动离线翻译时，可在阅读设置中另行导入本地模型。
 
 - E-Hentai / ExHentai 插画、漫画等资源浏览
 - 原生列表、详情、阅读和下载界面

@@ -1,12 +1,20 @@
 import mangaMT from 'libmangamt.so';
 import { recognizeMangaPage } from './MangaOcr';
 import { MangaRegion } from './MangaRegions';
+import { parseMangaText } from './MangaText';
 
 export class MangaPage {
-  index: number = -1;
-  generation: number = -1;
-  uri: string = '';
-  regions: MangaRegion[] = [];
+  index: number;
+  generation: number;
+  uri: string;
+  regions: MangaRegion[];
+
+  constructor(index: number = -1, generation: number = -1, uri: string = '', regions: MangaRegion[] = []) {
+    this.index = index;
+    this.generation = generation;
+    this.uri = uri;
+    this.regions = regions;
+  }
 
   matches(index: number, generation: number, uri: string): boolean {
     return this.index === index && this.generation === generation && this.uri === uri && uri.length > 0;
@@ -34,6 +42,8 @@ function translatedRegions(source: MangaRegion[], lines: string[], translations:
 // call finishes, including during OCR where the SDK has no abort operation.
 export class MangaSession {
   page: MangaPage = new MangaPage();
+  source: MangaPage = new MangaPage();
+  appliedText: string = '';
   visible: boolean = false;
   status: string = '';
   private serial: number = 0;
@@ -45,9 +55,21 @@ export class MangaSession {
     if (this.inferring) mangaMT.cancel();
     if (this.visible) this.visible = false;
     if (this.page.uri) this.page = new MangaPage();
+    if (this.source.uri) this.source = new MangaPage();
+    if (this.appliedText) this.appliedText = '';
   }
 
-  async translate(index: number, generation: number, uri: string, model: string,
+  applyText(source: MangaPage, text: string): void {
+    if (!this.source.matches(source.index, source.generation, source.uri)) {
+      throw new Error('页面已切换，请重新识别');
+    }
+    const regions = parseMangaText(text, this.source.regions);
+    this.page = new MangaPage(source.index, source.generation, source.uri, regions);
+    this.appliedText = text;
+    this.visible = true;
+  }
+
+  async translate(index: number, generation: number, uri: string, model: string | undefined,
     stillCurrent: () => boolean): Promise<string> {
     if (this.status || !stillCurrent()) return '';
     const ticket = ++this.serial;
@@ -55,8 +77,19 @@ export class MangaSession {
     let timer = -1;
     this.status = '正在识别本页文字';
     try {
-      const source = await recognizeMangaPage(uri);
+      const reuse = this.source.matches(index, generation, uri);
+      const source = reuse ? this.source.regions : await recognizeMangaPage(uri);
       if (!current()) return '';
+      if (source.length === 0) return '本页未识别到适合翻译的外文';
+      // Without an explicitly imported model, stop at selectable text.
+      // Only the user can invoke the OS translation item and return its result.
+      if (!model) {
+        if (!reuse) {
+          this.source = new MangaPage(index, generation, uri, source);
+          this.appliedText = '';
+        }
+        return '';
+      }
       const lines: string[] = [];
       for (const region of source) {
         if (region.text.length <= 240 && !lines.includes(region.text)) lines.push(region.text);
@@ -73,12 +106,7 @@ export class MangaSession {
       if (answers.length !== lines.length) return '译文数量不匹配，已保留原图';
       const regions = translatedRegions(source, lines, answers);
       if (!regions.length) return '未获得可用译文，已保留原图';
-      const result = new MangaPage();
-      result.index = index;
-      result.generation = generation;
-      result.uri = uri;
-      result.regions = regions;
-      this.page = result;
+      this.page = new MangaPage(index, generation, uri, regions);
       this.visible = true;
       const skipped = source.length - regions.length;
       return skipped ? '已嵌字 ' + regions.length + ' 处，另 ' + skipped + ' 处保留原文' : '';

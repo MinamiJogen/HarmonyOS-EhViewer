@@ -31,10 +31,10 @@ test('native bottom sheets use the current window width when folding and enterin
   }
 });
 
-test('the panel width is set on all four bindSheet surfaces, including the native header', () => {
+test('the panel width is set on all bindSheet surfaces, including the native header', () => {
   const bindings = [...source.matchAll(/\.bindSheet\(\$\$this\.(\w+),[\s\S]*?\n\s*\}\)/g)];
   assert.deepEqual(bindings.map(match => match[1]).sort(), [
-    'detailActionSheetVisible', 'searchFilterSheetVisible', 'updateDetailsVisible', 'watchedTagSheetVisible'
+    'detailActionSheetVisible', 'mangaSheetVisible', 'searchFilterSheetVisible', 'updateDetailsVisible', 'watchedTagSheetVisible'
   ]);
   for (const [options] of bindings) {
     assert.match(options, /width: this\.bottomSheetWidth\(\)/);
