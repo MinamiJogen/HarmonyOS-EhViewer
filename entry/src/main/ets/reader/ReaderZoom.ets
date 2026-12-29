@@ -9,7 +9,7 @@ export class ReaderZoom {
 
   private width: number = 0;
   private height: number = 0;
-  private aspect: number = 0;
+  aspect: number = 0;
   private fitContain: boolean = true;
   private baseScale: number = 1;
   private startScale: number = 1;

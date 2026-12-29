@@ -357,6 +357,8 @@ import { clampNumber } from '../utils/NumberUtils';
 import { readObjectBoolean, readObjectNumber, readObjectString } from '../utils/RecordUtils';
 import { rawBytesToString, safeFileName } from '../utils/TextUtils';
 import { ReaderPreloader, ReaderResolvedPage } from '../reader/ReaderPreloader';
+import { MangaPage, MangaSession } from '../reader/translation/MangaSession';
+import { hasMangaModel, importMangaModel, MANGA_MODEL_NAME, mangaModelPath, removeMangaModel } from '../reader/translation/MangaModel';
 import { parseReaderProgress, readerProgressSnapshot } from '../reader/ReaderProgressStore';
 import {
   emptyFavoriteCategoryCounts,
@@ -490,7 +492,7 @@ struct Index {
   private settingsStore?: preferences.Preferences = undefined;
   private didHandleAutomaticAppUpdate: boolean = false;
   @State private homeUpdateRelease: AppRelease | undefined = undefined;
-  @State private updatePopupPageVisible: boolean = true;
+  @State private appPageVisible: boolean = true;
   @State private updateBannerHeight: number = 0;
   @State private updateDetailsRelease: AppRelease | undefined = undefined;
   @State private updateDetailsVisible: boolean = false;
@@ -582,6 +584,10 @@ struct Index {
   private readonly readerLoadedPreviewPages: Set<number> = new Set();
   private readonly readerPreviewPageInFlight: Map<number, Promise<void>> = new Map();
   private readerPageSourceGeneration: number = 0;
+  private readonly emptyTranslation: MangaPage = new MangaPage();
+  @State private manga: MangaSession = new MangaSession();
+  @State private readerModelBusy: boolean = false;
+  @State private readerModelReady: boolean = false;
   private readerCacheEpoch: number = 0;
   private readonly readerPreloader: ReaderPreloader = new ReaderPreloader(
     (index: number): Promise<ReaderResolvedPage> => this.loadReaderPageImage(index),
@@ -982,7 +988,7 @@ struct Index {
   }
 
   onPageShow(): void {
-    this.updatePopupPageVisible = true;
+    this.appPageVisible = true;
     this.refreshPrivacySettingsFromStore();
     if (this.localDao) {
       void this.reloadLocalGalleryFilters();
@@ -997,7 +1003,8 @@ struct Index {
   }
 
   onPageHide(): void {
-    this.updatePopupPageVisible = false;
+    if (this.manga.status) this.manga.reset();
+    this.appPageVisible = false;
   }
 
   aboutToDisappear(): void {
@@ -2785,6 +2792,7 @@ struct Index {
       return;
     }
     if (forcePageReload) {
+      this.manga.reset();
       this.readerPageSourceGeneration++;
       this.readerPreloader.clear();
     }
@@ -2967,6 +2975,7 @@ struct Index {
     }
     const failed = this.readerPreloader.invalidate(page.pageIndex, imageUrl);
     if (failed) {
+      if (page.pageIndex === this.nativeReaderPage.pageIndex) this.manga.reset();
       this.markReaderPageForRetryRefresh(failed.page.pageUrl);
     }
   }
@@ -2989,6 +2998,7 @@ struct Index {
     }
     // Commit the selection synchronously, even at a preview-batch boundary.
     // The only asynchronous work is acquiring the image for its own slot.
+    this.manga.reset();
     const ready = this.readerPreloader.ready(pageIndex);
     const preview = this.readerPreviewForAbsolutePosition(pageIndex);
     const pageUrl = preview ? preview.pageUrl : '';
@@ -3292,7 +3302,7 @@ struct Index {
     this.readerAutoTransferSeconds = intervalSeconds;
     this.readerAutoTransferring = true;
     const handle = setInterval(() => {
-      if (this.nativeViewMode !== 'reader' || this.nativeLoading) {
+      if (this.nativeViewMode !== 'reader' || this.nativeLoading || this.readerModelBusy || this.manga.status) {
         return;
       }
       if (!this.canShiftNativeReaderForward()) {
@@ -3313,6 +3323,7 @@ struct Index {
   }
 
   private onReaderEntered(): void {
+    this.readerModelReady = hasMangaModel(this.abilityFilesDir());
     this.readerSettingsVisible = false;
     this.readerMenuVisible = !this.readerReadingFullscreen;
     this.hideReaderTopInfo();
@@ -3336,6 +3347,7 @@ struct Index {
   }
 
   private cancelReaderPrefetchWindow(): void {
+    this.manga.reset();
     this.readerPageSourceGeneration++;
     this.readerCacheEpoch++;
     this.readerPreloader.clear();
@@ -4202,6 +4214,94 @@ struct Index {
   private readerCacheSummaryText(): string {
     const mode = this.readerUseOriginImage ? '原图' : '压缩图';
     return `${mode}缓存 · 前后 ${READER_PRELOAD_SIDE_COUNT} 页 · ${this.readerCacheStatus}`;
+  }
+
+  private mangaButtonLabel(): string {
+    if (this.readerModelBusy) return '处理中';
+    if (this.manga.status) return '取消翻译';
+    if (!this.manga.page.uri) return '翻译本页';
+    return this.manga.visible ? '查看原文' : '显示译文';
+  }
+
+  private async toggleMangaTranslation(): Promise<void> {
+    if (this.readerModelBusy) return;
+    if (this.manga.status) {
+      this.manga.reset();
+      return;
+    }
+    const index = this.nativeReaderPage.pageIndex;
+    const generation = this.readerPageSourceGeneration;
+    const uri = this.readerDisplayImageUrl;
+    const stillCurrent = (): boolean => !this.downloadPageDetached && this.appPageVisible && this.nativeViewMode === 'reader' &&
+      index === this.nativeReaderPage.pageIndex && generation === this.readerPageSourceGeneration &&
+      uri === this.readerDisplayImageUrl && uri === this.readerPreloader.ready(index)?.displayUrl;
+    if (!uri.startsWith('file://') || !stillCurrent()) {
+      this.toast('请等待本页图片加载完成');
+      return;
+    }
+    if (this.manga.page.matches(index, generation, uri)) {
+      this.manga.visible = !this.manga.visible;
+      return;
+    }
+    if (!canIUse('SystemCapability.AI.OCR.TextRecognition')) {
+      this.toast('此设备暂不支持鸿蒙文字识别');
+      return;
+    }
+    // The reader can otherwise turn the page while the picker is still open.
+    this.stopReaderAutoTransfer();
+    const dir = this.abilityFilesDir();
+    this.readerModelReady = hasMangaModel(dir);
+    if (!this.readerModelReady) {
+      this.showMangaModelDialog(false, stillCurrent);
+      return;
+    }
+    const message = await this.manga.translate(index, generation, uri, mangaModelPath(dir), stillCurrent);
+    if (message && stillCurrent()) this.toast(message);
+  }
+
+  private showMangaModelDialog(remove: boolean, resume?: () => boolean): void {
+    const options: AlertDialogParamWithOptions = {
+      title: remove ? '移除离线模型？' : '离线翻译为简体中文',
+      systemMaterial: IMMERSIVE_DIALOG_MATERIAL,
+      message: remove ? '将删除应用内的模型副本，释放约 1.13 GB。原文件和漫画会保留。' :
+        '使用鸿蒙文字识别和腾讯混元翻译模型，仅在本机处理本页，不修改原图。请从本地文件选择官方模型（约 1.13 GB）。\n\n' + MANGA_MODEL_NAME,
+      buttons: [
+        { value: '取消', action: (): void => {} },
+        {
+          value: remove ? '移除' : (resume ? '导入并翻译' : '导入模型'),
+          action: (): void => { void this.changeMangaModel(remove, resume); }
+        }
+      ]
+    };
+    this.getUIContext().showAlertDialog(options);
+  }
+
+  private async changeMangaModel(remove: boolean, resume?: () => boolean): Promise<void> {
+    const context = this.uiAbilityContext();
+    if (!context || this.readerModelBusy || this.manga.status) return;
+    this.readerModelBusy = true;
+    try {
+      if (remove) {
+        await removeMangaModel(context.filesDir);
+        this.manga.reset();
+      } else if (!await importMangaModel(context)) {
+        return;
+      }
+    } catch (error) {
+      if (!this.downloadPageDetached && this.appPageVisible) this.toast((error as Error).message);
+      return;
+    } finally {
+      if (!this.downloadPageDetached) {
+        this.readerModelReady = hasMangaModel(context.filesDir);
+        this.readerModelBusy = false;
+      }
+    }
+    if (this.downloadPageDetached || !this.appPageVisible) return;
+    if (!remove && resume && resume()) {
+      await this.toggleMangaTranslation();
+    } else {
+      this.toast(remove ? '已移除离线模型' : '离线模型已就绪');
+    }
   }
 
   private adjustReaderPreloadImageCount(delta: number): void {
@@ -17253,7 +17353,7 @@ struct Index {
   }
 
   private shouldPresentAppUpdatePopup(): boolean {
-    return this.shouldShowAppUpdateBanner() && this.updatePopupPageVisible &&
+    return this.shouldShowAppUpdateBanner() && this.appPageVisible &&
       this.pageViewportWidth > PAGE_SIDE_GUTTER * 2 && !this.updateDetailsVisible &&
       !this.shouldShowLoginGate() && !this.shouldShowAppLockOverlay();
   }
@@ -20361,6 +20461,27 @@ struct Index {
   private ReaderSettingsPanel(): void {
     Scroll() {
       Column({ space: 16 }) {
+        Column({ space: 8 }) {
+          this.ReaderSettingHeader('离线翻译 · 实验功能', this.readerModelBusy ? '处理中' :
+            (this.readerModelReady ? '已导入' : '未导入'));
+          Text('鸿蒙文字识别 · HY-MT1.5 · 简体中文')
+            .width('100%')
+            .fontSize(12)
+            .fontColor($r('sys.color.font_secondary'));
+          Button(this.readerModelReady ? '移除模型（1.13 GB）' : '导入本地模型（1.13 GB）')
+            .width('100%')
+            .height(34)
+            .fontSize(13)
+            .fontColor($r('sys.color.font_primary'))
+            .backgroundColor($r('sys.color.comp_background_tertiary'))
+            .enabled(!this.readerModelBusy && !this.manga.status)
+            .onClick(() => this.showMangaModelDialog(this.readerModelReady));
+        }
+        .width('100%')
+        .padding(12)
+        .backgroundColor('rgba(127,127,127,0.10)')
+        .borderRadius(6);
+
         this.ReaderSelectSetting(
           '屏幕方向',
           this.readerScreenRotationLabel(),
@@ -20652,6 +20773,7 @@ struct Index {
         vertical: this.isReaderVerticalDirection(),
         itemSpace: this.readerPagerInterval(),
         fitContain: this.readerFitContain,
+        translation: this.manga.visible ? this.manga.page : this.emptyTranslation,
         onIndexChange: (index: number): void => {
           this.handleReaderSwiperChange(index);
         },
@@ -20902,6 +21024,14 @@ struct Index {
         .layoutWeight(1)
         .alignItems(HorizontalAlign.Start);
 
+        Button(this.mangaButtonLabel())
+          .fontSize(13)
+          .fontColor($r('sys.color.font_primary'))
+          .height(38)
+          .backgroundColor(Color.Transparent)
+          .systemMaterial(IMMERSIVE_SEARCH_MATERIAL)
+          .enabled(!this.readerModelBusy)
+          .onClick(() => { void this.toggleMangaTranslation(); });
         this.ReaderIconButton($r('sys.symbol.eye'), '详情', true, false, (): void => {
             this.handleNativeTitleBarBack();
           });
@@ -20911,7 +21041,7 @@ struct Index {
       }
       .width('100%');
 
-      Text(this.readerCacheSummaryText())
+      Text(this.readerModelBusy ? '正在处理本地翻译模型…' : (this.manga.status || this.readerCacheSummaryText()))
         .width('100%')
         .fontSize(11)
         .fontColor($r('sys.color.font_secondary'))

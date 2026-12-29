@@ -1,6 +1,8 @@
 import { ReaderResolvedPage } from '../../reader/ReaderPreloader';
 import { FrameCallback } from '@kit.ArkUI';
 import { ReaderZoom } from '../../reader/ReaderZoom';
+import { MangaOverlay } from '../../reader/translation/MangaOverlay';
+import { MangaPage } from '../../reader/translation/MangaSession';
 import { IMMERSIVE_TOOLBAR_MATERIAL } from '../../styles/ImmersiveMaterials';
 
 export type ReaderAreaChangeHandler = (oldValue: Area, newValue: Area) => void;
@@ -115,6 +117,7 @@ export struct ReaderSwiperView {
   @Prop vertical: boolean = false;
   @Prop itemSpace: number = 0;
   @Prop fitContain: boolean = true;
+  @Prop translation: MangaPage = new MangaPage();
 
   onIndexChange: ReaderSwiperIndexChangeHandler = (_index: number): void => {};
   onPageTap: ReaderPageTapHandler = (_x: number, _y: number): void => {};
@@ -136,6 +139,7 @@ export struct ReaderSwiperView {
           selected: item.pageIndex === this.dataSource.getData(this.currentIndex).pageIndex,
           zoomedPage: $zoomedPage,
           fitContain: this.fitContain,
+          translation: this.translation,
           onPageTap: this.onPageTap,
           onResolvePage: this.onResolvePage,
           onPageImageReady: this.onPageImageReady,
@@ -171,6 +175,7 @@ struct ReaderImagePage {
   page: ReaderVirtualPage = EMPTY_READER_VIRTUAL_PAGE;
   @Prop @Watch('onSelectionChanged') selected: boolean = false;
   @Prop @Watch('updateFit') fitContain: boolean = true;
+  @Prop translation: MangaPage = new MangaPage();
   @Link @Watch('resetInactiveZoom') zoomedPage: string;
   @State private zoom: ReaderZoom = new ReaderZoom();
   onPageTap: ReaderPageTapHandler = (_x: number, _y: number): void => {};
@@ -472,6 +477,15 @@ struct ReaderImagePage {
 
       if (this.imageUrl.length > 0) {
         this.PageImage(this.imageUrl, this.loadGeneration);
+        if (this.imageReady && this.selected &&
+          this.translation.matches(this.page.pageIndex, this.page.generation, this.imageUrl)) {
+          MangaOverlay({ regions: this.translation.regions, aspect: this.zoom.aspect })
+            .width('100%')
+            .height('100%')
+            .scale({ x: this.zoom.scale, y: this.zoom.scale })
+            .translate({ x: this.zoom.x, y: this.zoom.y })
+            .hitTestBehavior(HitTestMode.None);
+        }
       }
 
       this.LoadingState();

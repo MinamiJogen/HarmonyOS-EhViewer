@@ -49,6 +49,7 @@ const harness = stripTypeScriptTypes(`(() => {
   ${view.split('\n').filter(line => /^const READER_IMAGE_RENDER_/.test(line)).join('\n')}
   return {
     Reader: class {
+      manga = { reset() {} };
       readerPageDataSource = new ReaderPageDataSource();
       readerPreloader = new ReaderPreloader(i => this.loadReaderPageImage(i), 2);
       ${methods(index, indexMethods)}
