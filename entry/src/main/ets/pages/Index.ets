@@ -4,6 +4,7 @@ import batteryInfo from '@ohos.batteryInfo';
 import preferences from '@ohos.data.preferences';
 import fileIo from '@ohos.file.fs';
 import { image } from '@kit.ImageKit';
+import { util } from '@kit.ArkTS';
 import { getPublicDownloadDirectory, openPublicDownloadDirectory, publicDownloadFileUri } from '../download/PublicDownloadDirectory';
 import {
   chooseGalleryDirectory,
@@ -359,6 +360,7 @@ import { rawBytesToString, safeFileName } from '../utils/TextUtils';
 import { ReaderPreloader, ReaderResolvedPage } from '../reader/ReaderPreloader';
 import { MangaPage, MangaSession } from '../reader/translation/MangaSession';
 import { MangaSystemSheet } from '../reader/translation/MangaSystemSheet';
+import { MANGA_DOWNLOAD_KEY, mangaDownload, MangaDownloadState } from '../reader/translation/MangaDownload';
 import { hasMangaModel, importMangaModel, MANGA_MODEL_NAME, mangaModelPath, removeMangaModel } from '../reader/translation/MangaModel';
 import { parseReaderProgress, readerProgressSnapshot } from '../reader/ReaderProgressStore';
 import {
@@ -590,6 +592,9 @@ struct Index {
   @State private mangaSheetVisible: boolean = false;
   @State private readerModelBusy: boolean = false;
   @State private readerModelReady: boolean = false;
+  @State private readerModelMobileData: boolean = false;
+  @StorageLink(MANGA_DOWNLOAD_KEY) @Watch('onModelDownloadChange')
+  private readerModelDownload: MangaDownloadState = new MangaDownloadState();
   private readerCacheEpoch: number = 0;
   private readonly readerPreloader: ReaderPreloader = new ReaderPreloader(
     (index: number): Promise<ReaderResolvedPage> => this.loadReaderPageImage(index),
@@ -991,6 +996,7 @@ struct Index {
 
   onPageShow(): void {
     this.appPageVisible = true;
+    if (this.nativeViewMode === 'reader') this.refreshMangaModel();
     this.refreshPrivacySettingsFromStore();
     if (this.localDao) {
       void this.reloadLocalGalleryFilters();
@@ -3336,7 +3342,8 @@ struct Index {
   }
 
   private onReaderEntered(): void {
-    this.readerModelReady = hasMangaModel(this.abilityFilesDir());
+    this.readerModelMobileData = false;
+    this.refreshMangaModel();
     this.readerSettingsVisible = false;
     this.readerMenuVisible = !this.readerReadingFullscreen;
     this.hideReaderTopInfo();
@@ -4286,6 +4293,46 @@ struct Index {
       return '';
     } catch (error) {
       return (error as Error).message;
+    }
+  }
+
+  private refreshMangaModel(): void {
+    const context = this.uiAbilityContext();
+    this.readerModelReady = hasMangaModel(this.abilityFilesDir());
+    if (context) void mangaDownload.restore(context);
+  }
+
+  private onModelDownloadChange(): void {
+    if (this.readerModelDownload.active || this.downloadPageDetached || this.nativeViewMode !== 'reader') return;
+    const installed = hasMangaModel(this.abilityFilesDir());
+    if (installed && !this.readerModelReady && this.appPageVisible) this.toast('混元模型已就绪，可使用「翻译本页」');
+    this.readerModelReady = installed;
+  }
+
+  private startMangaDownload(): void {
+    const context = this.uiAbilityContext();
+    if (!context || this.readerModelBusy || this.readerModelDownload.active || this.readerModelReady) return;
+    const wifiOnly = !this.readerModelMobileData;
+    this.readerModelMobileData = false;
+    void mangaDownload.start(context, wifiOnly);
+  }
+
+  private async showMangaLicense(): Promise<void> {
+    const context = this.uiAbilityContext();
+    if (!context) return;
+    try {
+      const notice = await context.resourceManager.getRawFileContent('Tencent-HY-Notice.txt');
+      const agreement = await context.resourceManager.getRawFileContent('Tencent-HY-LICENSE.txt');
+      if (!this.appPageVisible || this.downloadPageDetached || this.nativeViewMode !== 'reader') return;
+      const decoder = util.TextDecoder.create('utf-8');
+      this.getUIContext().showAlertDialog({
+        title: '混元模型许可与使用限制',
+        systemMaterial: IMMERSIVE_DIALOG_MATERIAL,
+        message: decoder.decodeToString(notice) + '\n' + decoder.decodeToString(agreement),
+        primaryButton: { value: '关闭', action: (): void => {} }
+      });
+    } catch (_) {
+      this.toast('无法读取模型许可');
     }
   }
 
@@ -20496,18 +20543,74 @@ struct Index {
             .backgroundColor($r('sys.color.comp_background_tertiary'))
             .enabled(!this.readerModelBusy && !this.manga.status)
             .onClick(() => { void this.toggleMangaTranslation(true); });
-          Text('系统选词翻译无需导入模型。可选用混元模型自动翻译整页并嵌字。')
+          Text(this.readerModelReady ? '「翻译本页」会在本机自动识别、翻译和嵌字。' :
+            '可选用混元 HY-MT1.5 自动翻译整页并嵌字。模型从魔搭腾讯混元仓库下载，校验通过后自动启用。')
             .width('100%')
             .fontSize(12)
             .fontColor($r('sys.color.font_secondary'));
-          Button(this.readerModelReady ? '移除模型（1.13 GB）' : '导入本地模型（1.13 GB）')
+          if (this.readerModelDownload.active || (!this.readerModelReady && this.readerModelDownload.message)) {
+            Text(this.readerModelDownload.message)
+              .width('100%')
+              .fontSize(13)
+              .fontColor($r('sys.color.font_primary'));
+          }
+          if (this.readerModelDownload.active) {
+            Progress({ value: this.readerModelDownload.percent, total: 100, type: ProgressType.Linear })
+              .color('#C86B8C')
+              .width('100%');
+            if (this.readerModelDownload.cancellable) {
+              Row({ space: 8 }) {
+                Button(this.readerModelDownload.paused ? '继续下载' : '暂停下载')
+                  .layoutWeight(1)
+                  .height(34)
+                  .fontSize(13)
+                  .fontColor(Color.White)
+                  .backgroundColor('#B64970')
+                  .onClick(() => {
+                    if (this.readerModelDownload.paused) void mangaDownload.resume();
+                    else void mangaDownload.pause();
+                  });
+                Button('取消下载')
+                  .layoutWeight(1)
+                  .height(34)
+                  .fontSize(13)
+                  .fontColor($r('sys.color.font_primary'))
+                  .backgroundColor($r('sys.color.comp_background_tertiary'))
+                  .onClick(() => { void mangaDownload.cancel(); });
+              }
+              .width('100%');
+            }
+          } else if (!this.readerModelReady) {
+            this.ReaderSwitchSetting('允许本次使用移动数据', this.readerModelMobileData, !this.readerModelBusy,
+              (enabled: boolean): void => { this.readerModelMobileData = enabled; });
+            Button(this.readerModelMobileData ? '下载混元（1.13 GB）' : 'Wi-Fi 下载混元（1.13 GB）')
+              .width('100%')
+              .height(36)
+              .fontSize(14)
+              .fontColor(Color.White)
+              .backgroundColor('#B64970')
+              .enabled(!this.readerModelBusy)
+              .onClick(() => this.startMangaDownload());
+          }
+          if (!this.readerModelDownload.active) {
+            Button(this.readerModelReady ? '移除模型（1.13 GB）' : '从本地文件导入')
+              .width('100%')
+              .height(34)
+              .fontSize(13)
+              .fontColor($r('sys.color.font_primary'))
+              .backgroundColor($r('sys.color.comp_background_tertiary'))
+              .enabled(!this.readerModelBusy && !this.manga.status)
+              .onClick(() => this.showMangaModelDialog(this.readerModelReady));
+          }
+          Text('模型许可不适用于欧盟、英国和韩国。此功能由本应用独立提供，与腾讯无关联，未获腾讯赞助或背书。')
             .width('100%')
-            .height(34)
+            .fontSize(12)
+            .fontColor($r('sys.color.font_secondary'));
+          Text('查看混元模型许可与使用限制')
             .fontSize(13)
-            .fontColor($r('sys.color.font_primary'))
-            .backgroundColor($r('sys.color.comp_background_tertiary'))
-            .enabled(!this.readerModelBusy && !this.manga.status)
-            .onClick(() => this.showMangaModelDialog(this.readerModelReady));
+            .fontColor($r('sys.color.font_emphasize'))
+            .padding(4)
+            .onClick(() => { void this.showMangaLicense(); });
         }
         .width('100%')
         .padding(12)

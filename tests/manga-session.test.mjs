@@ -9,7 +9,7 @@ const session = ['MangaText', 'MangaSession'].map(name => read('reader/translati
   .replace(/^import .*$/gm, '').replace(/^export /gm, '')).join('\n');
 const index = read('pages/Index.ets');
 const methods = ['mangaButtonLabel', 'toggleMangaTranslation', 'applyMangaText', 'changeMangaModel', 'stopReaderAutoTransfer',
-  'startReaderAutoTransfer', 'onPageHide'].map(name => {
+  'startReaderAutoTransfer', 'onPageHide', 'startMangaDownload', 'onModelDownloadChange'].map(name => {
   const start = index.search(new RegExp('\\n  (?:private )?(?:async )?' + name + '\\('));
   assert.notEqual(start, -1);
   return index.slice(start, index.indexOf('\n  }', start) + 4);
@@ -29,13 +29,14 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
 function fixture() {
   const state = {
     ready: uri, ocr: [region('Good morning')], answers: ['早上好'], supported: true, installed: true,
-    read: [], calls: [], toasts: [], timers: new Map(), cancelled: 0
+    read: [], calls: [], toasts: [], timers: new Map(), downloads: [], cancelled: 0
   };
   const Reader = script.runInNewContext({
     recognizeMangaPage: async input => { state.read.push(input); return state.ocr; },
     canIUse: () => state.supported,
     clampNumber: (n, min, max) => Math.max(min, Math.min(max, n)),
     hasMangaModel: () => state.installed,
+    mangaDownload: { start: (context, wifiOnly) => state.downloads.push([context.filesDir, wifiOnly]) },
     importMangaModel: async () => { state.installed = await state.pick; return state.installed; },
     removeMangaModel: async () => { state.installed = false; },
     mangaModelPath: root => root + '/model.gguf',
@@ -56,6 +57,27 @@ function fixture() {
   });
   return { state, reader, manga: reader.manga, press: () => reader.toggleMangaTranslation() };
 }
+
+test('the reader opts into mobile data once and only switches to automatic translation after verification', () => {
+  const { reader, state } = fixture();
+  reader.readerModelReady = state.installed = false;
+  reader.readerModelDownload = { active: false };
+  reader.readerModelMobileData = true;
+  reader.startMangaDownload();
+  assert.equal(reader.readerModelMobileData, false);
+  reader.readerModelDownload.active = true;
+  reader.startMangaDownload();
+  reader.onModelDownloadChange();
+  assert.equal(reader.mangaButtonLabel(), '系统翻译');
+  reader.readerModelDownload.active = false;
+  reader.startMangaDownload();
+  assert.deepEqual(state.downloads, [['/private', false], ['/private', true]]);
+  state.installed = true;
+  reader.onModelDownloadChange();
+  assert.equal(reader.mangaButtonLabel(), '翻译本页');
+  assert.equal(state.calls.length, 0);
+  assert.equal(state.toasts.length, 1);
+});
 
 test('only a matching local page on a supported device can start recognition', async () => {
   const { reader, state, press } = fixture();

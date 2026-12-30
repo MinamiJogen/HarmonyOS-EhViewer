@@ -4,7 +4,7 @@ import { fileIo, hash, picker } from '@kit.CoreFileKit';
 
 // tencent/HY-MT1.5-1.8B-GGUF, revision 265b2e615a7dc9b06c435dc878829ad99a512ba2.
 export const MANGA_MODEL_NAME: string = 'HY-MT1.5-1.8B-Q4_K_M.gguf';
-const MODEL_BYTES: number = 1133080512;
+export const MODEL_BYTES: number = 1133080512;
 const MODEL_SHA256: string = '4383ac0c3c8e476de98ff979c2a3f069f8c4fb385e7860cf2d28da896cc477c7';
 const TEMP_SUFFIX: string = '.importing';
 let modelBusy: boolean = false;
@@ -16,7 +16,7 @@ export function mangaModelPath(filesDir: string): string {
   return `${filesDir}/${MANGA_MODEL_NAME}`;
 }
 
-// Only the verified import is published under this name. Never hash 1 GB on the UI thread.
+// Only a verified import or download is published under this name.
 export function hasMangaModel(filesDir: string): boolean {
   const path = mangaModelPath(filesDir);
   if (!path) {
@@ -30,14 +30,18 @@ export function hasMangaModel(filesDir: string): boolean {
   }
 }
 
-function beginModelChange(): void {
+export function beginModelChange(): void {
   if (modelBusy) {
     throw new Error('正在处理翻译模型，请稍后再试');
   }
   modelBusy = true;
 }
 
-async function unlinkIfPresent(path: string): Promise<void> {
+export function endModelChange(): void {
+  modelBusy = false;
+}
+
+export async function unlinkIfPresent(path: string): Promise<void> {
   try {
     await fileIo.unlink(path);
   } catch (error) {
@@ -49,6 +53,21 @@ async function unlinkIfPresent(path: string): Promise<void> {
 
 async function matchesHash(path: string): Promise<boolean> {
   return (await hash.hash(path, 'sha256')).toLowerCase() === MODEL_SHA256;
+}
+
+// A downloaded model is already in the private directory. Publish by rename
+// after checking the actual bytes on disk, without a second gigabyte copy.
+export async function publishMangaModel(temporary: string, filesDir: string): Promise<boolean> {
+  const path = mangaModelPath(filesDir);
+  if (!path || (await fileIo.stat(temporary)).size !== MODEL_BYTES || !await matchesHash(temporary)) {
+    return false;
+  }
+  if (hasMangaModel(filesDir) && await matchesHash(path)) {
+    await unlinkIfPresent(temporary);
+    return true;
+  }
+  await fileIo.rename(temporary, path);
+  return true;
 }
 
 async function installModel(uri: string, filesDir: string): Promise<boolean> {
@@ -71,16 +90,8 @@ async function installModel(uri: string, filesDir: string): Promise<boolean> {
     } finally {
       await fileIo.close(source);
     }
-    // Verify the bytes actually copied, even if the original changed during the copy.
-    if ((await fileIo.stat(temporary)).size !== MODEL_BYTES || !await matchesHash(temporary)) {
-      return false;
-    }
-    if (hasMangaModel(filesDir) && await matchesHash(path)) {
-      return true;
-    }
-    await fileIo.rename(temporary, path);
-    published = true;
-    return true;
+    published = await publishMangaModel(temporary, filesDir);
+    return published;
   } finally {
     if (!published) {
       await unlinkIfPresent(temporary);
@@ -112,7 +123,7 @@ export async function importMangaModel(context: common.UIAbilityContext): Promis
     }
     return true;
   } finally {
-    modelBusy = false;
+    endModelChange();
   }
 }
 
@@ -126,6 +137,6 @@ export async function removeMangaModel(filesDir: string): Promise<void> {
     await unlinkIfPresent(path + TEMP_SUFFIX);
     await unlinkIfPresent(path);
   } finally {
-    modelBusy = false;
+    endModelChange();
   }
 }
