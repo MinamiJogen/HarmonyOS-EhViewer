@@ -12,6 +12,7 @@ export interface PageRouteParams {
   activeSection: string;
   myPage: string;
   myPageTitle: string;
+  fineTasks?: string;
   webUrl?: string;
   webTitle?: string;
   webMode?: string;

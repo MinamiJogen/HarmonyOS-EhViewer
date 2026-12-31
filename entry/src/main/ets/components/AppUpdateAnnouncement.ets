@@ -99,7 +99,7 @@ export struct AppUpdateDetails {
       .width('100%')
       .layoutWeight(1)
       .align(Alignment.Top)
-      .scrollBar(BarState.Auto)
+      .scrollBar(BarState.Off)
       .edgeEffect(EdgeEffect.Spring);
 
       Row({ space: 8 }) {
@@ -116,7 +116,7 @@ export struct AppUpdateDetails {
           .height(44)
           .fontSize(14)
           .fontWeight(FontWeight.Medium)
-          .fontColor('#693A4F')
+          .fontColor($r('sys.color.font_primary'))
           .backgroundColor('#F8E4ED')
           .onClick(() => this.onIgnore());
       }

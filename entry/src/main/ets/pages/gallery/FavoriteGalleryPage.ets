@@ -18,7 +18,7 @@ export struct FavoriteGalleryPage {
   @Prop loading: boolean = false;
   @Prop loadingMessage: string = '正在加载收藏...';
   @Prop error: string = '';
-  @Prop emptyText: string = '暂无收藏数据。下拉刷新当前收藏。';
+  @Prop emptyText: string = '暂无收藏';
   @Prop itemKeyPrefix: string = 'favorite';
   @Prop firstEnabled: boolean = false;
   @Prop prevEnabled: boolean = false;
@@ -27,6 +27,7 @@ export struct FavoriteGalleryPage {
   @Prop imageVersion: number = 0;
   @Prop contentWidth: number = 0;
   @Prop largeCards: boolean = false;
+  @Prop badges: Record<string, string> = {};
   onPinch: WaterfallPinchHandler = (_event: GestureEvent, _flow: Scroller): void => {};
   imageUrlForItem: GalleryImageResolver = (item: NativeGallerySummary): string => item.thumb;
   categoryColorForItem: GalleryCategoryColorResolver = (_category: string): string => '#607D8B';
@@ -75,6 +76,7 @@ export struct FavoriteGalleryPage {
           imageVersion: this.imageVersion,
           contentWidth: this.contentWidth,
           largeCards: this.largeCards,
+          badges: this.badges,
           onPinch: this.onPinch,
           loading: this.loading,
           loadingMessage: this.loadingMessage,

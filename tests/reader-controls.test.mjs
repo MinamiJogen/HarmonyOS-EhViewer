@@ -10,6 +10,9 @@ import vm from 'node:vm';
 // Run with Node.js 22.13+: node --test tests/reader-controls.test.mjs
 const pageSource = readFileSync(new URL('../entry/src/main/ets/pages/reader/ReaderPage.ets', import.meta.url), 'utf8');
 const indexSource = readFileSync(new URL('../entry/src/main/ets/pages/Index.ets', import.meta.url), 'utf8');
+const layoutSource = readFileSync(new URL('../entry/src/main/ets/reader/ReaderLayout.ets', import.meta.url), 'utf8');
+const tapCommand = vm.runInNewContext(stripTypeScriptTypes(
+  layoutSource.replace(/^export /gm, '') + '\nreaderTapCommand'));
 const componentStart = pageSource.indexOf('export struct ReaderFullscreenPage {');
 assert.notEqual(componentStart, -1, 'Missing ReaderFullscreenPage');
 const componentSource = pageSource.slice(componentStart);
@@ -153,6 +156,7 @@ function createControls() {
   const Controls = vm.runInNewContext(stripTypeScriptTypes(`(class Controls {
     ${methods.map((name) => pageMethod(name, indexSource)).join('\n')}
   })`), {
+    readerTapCommand: tapCommand,
     setTimeout(callback, delay) {
       assert.equal(delay, 2000);
       timers.set(++nextId, callback);
@@ -169,6 +173,8 @@ function createControls() {
     readerShowProgress: true,
     readerReadingFullscreen: true,
     readerDirection: '1',
+    readerLayout: { tapSize: 30, tapMode: 0 },
+    refreshReaderInput() {},
     readerViewportWidth: 360,
     readerViewportHeight: 800,
     readerMenuVisible: false,

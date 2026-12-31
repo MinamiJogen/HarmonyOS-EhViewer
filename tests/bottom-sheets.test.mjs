@@ -13,6 +13,108 @@ function method(name) {
   return source.slice(start, source.indexOf('\n  }', start) + 4);
 }
 
+test('image search keeps the native switch proportions and expands only the touch target', () => {
+  const row = method('ManagementSwitchSetting');
+  const toggle = row.slice(row.indexOf('Toggle('), row.indexOf('.onChange('));
+  assert.match(toggle, /ToggleType\.Switch/);
+  assert.match(toggle, /\.responseRegion\(.*height: 48/);
+  assert.doesNotMatch(toggle, /\.(?:width|height|scale|size)\(/);
+  assert.equal(method('ImageSearchSection').match(/this\.ManagementSwitchSetting\(/g).length, 3);
+  assert.match(method('SettingsSwitchItem'), /this\.ManagementSwitchSetting\(/);
+});
+
+test('download preferences use the same padded card switch as the rest of settings', () => {
+  const group = method('MyDownloadSettingsCard');
+  for (const label of ['显示书架阅读进度', '新版复用相同页面']) {
+    assert.ok(group.includes("this.SettingsSwitchItem('" + label + "'"));
+  }
+  assert.match(method('SettingsSwitchItem'), /ManagementSwitchSetting\(title, description, value, onChange, true\)/);
+});
+
+test('reader preferences have a single three-way mode control and cross-book switches stay in the app', () => {
+  const rows = new Map(), writes = new Map();
+  const page = vm.runInNewContext(stripTypeScriptTypes(`
+    new class {
+      readerLayout = { continuous: false, dual: false, cover: false, offset: false };
+      readerVolumePage = false;
+      writeValue(key, value) { writes.set(key, value); return true; }
+      SettingsSwitchItem(title, description, value, action) { rows.set(title, { value, action }); }
+      ReaderSwitchSetting(title, value, enabled, action) { rows.set(title, { value, action }); }
+      ReaderSelectSetting(title, options, value, action, card) { rows.set(title, { options, value, action, card }); }
+      changeReaderMode(mode) { this.readerLayout.dual = mode === 1; this.readerLayout.continuous = mode === 2; }
+      changeLayout(change) { change(this.readerLayout); }
+      ${method('ReaderModeSetting')}
+      ${method('ReaderLibraryPreferences')}
+      ${method('ReaderSpreadOptions')}
+    }()
+  `), { rows, writes });
+  page.ReaderModeSetting('默认阅读模式', true);
+  page.ReaderModeSetting('阅读模式');
+  page.ReaderSpreadOptions();
+  assert.ok(!rows.has('封面独立显示'));
+  const app = rows.get('默认阅读模式'), reader = rows.get('阅读模式');
+  assert.equal(app.card, true);
+  assert.equal(reader.card, false);
+  assert.deepEqual(Array.from(reader.options, item => item.value), ['单页', '双页', '条漫']);
+  assert.equal(reader.value(), 0);
+  app.action(2);
+  assert.equal(reader.value(), 2);
+  reader.action(1);
+  assert.equal(app.value(), 1);
+  page.ReaderSpreadOptions();
+  rows.get('双页错开一页').action(true);
+  assert.equal(page.readerLayout.offset, true);
+  rows.clear();
+  page.ReaderLibraryPreferences();
+  assert.ok(!rows.has('反转音量键'));
+  page.readerVolumePage = true;
+  page.ReaderLibraryPreferences();
+  assert.ok(rows.has('反转音量键'));
+  for (const [label, key] of [['离线阅读时继续上次进度', 'resume_local_books'],
+    ['读完自动打开下一本离线书', 'reader_auto_next_book'], ['拖动进度时预览缩略图', 'reader_seek_preview']]) {
+    rows.get(label).action(true);
+    assert.equal(writes.get(key), true);
+    assert.equal(rows.get(label).value(), true);
+  }
+  assert.match(method('LibraryPreferences'), /this\.ReaderLibraryPreferences\(\)/);
+  for (const label of rows.keys()) assert.equal(source.split("'" + label + "'").length, 2, label);
+});
+
+test('reader setting categories stay above the scroll area and keep native material and animation', () => {
+  const sheet = method('ReadingOptionsSheet');
+  assert.match(sheet, /SegmentButton\(/);
+  assert.match(sheet, /selectedIndexes: \$readerSettingsSelection/);
+  assert.match(sheet, /enableStateAnimation: true/);
+  assert.match(sheet, /this\.ReaderSettingsPanel\(section\)/);
+  assert.doesNotMatch(sheet, /Scroll\(/);
+  const options = source.split('private readerSettingsTabs:')[1].split('});')[0];
+  assert.match(options, /backgroundSystemMaterial: IMMERSIVE_SEGMENT_MATERIAL/);
+  const panel = method('ReaderSettingsPanel');
+  assert.ok(panel.includes('Scroll()'));
+  assert.ok(panel.includes('TransitionEffect.OPACITY.animation'));
+  assert.ok(!method('ReaderSelectSetting').includes('ReaderSettingHeader('));
+  assert.ok(!method('ReaderPresetsPanel').includes('ReaderPresetStrip('));
+});
+
+test('reading layout selectors and library tools use flat interactive materials in sheets', () => {
+  const materials = readFileSync(new URL('../entry/src/main/ets/styles/ImmersiveMaterials.ets', import.meta.url), 'utf8');
+  for (const name of ['IMMERSIVE_INLINE_MATERIAL', 'IMMERSIVE_INLINE_SELECTED_MATERIAL']) {
+    const definition = materials.split('export const ' + name + ':')[1].split('});')[0];
+    assert.match(definition, /applyShadow: false/);
+    assert.match(definition, /interactive: true/);
+    assert.ok(method('ReaderPill').includes(name));
+  }
+  for (const name of ['ReaderPill', 'ReaderSelectSetting']) {
+    assert.match(method(name), /\.shadow\(\{ radius: 0 \}\)/);
+    assert.match(method(name), /IMMERSIVE_INLINE_MATERIAL/);
+  }
+  assert.match(method('UtilityButton'), /buttonStyle: ButtonStyleMode\.NORMAL/);
+  assert.match(method('UtilityButton'), /comp_background_tertiary/);
+  assert.doesNotMatch(method('UtilityButton'), /Color\.Transparent|isImmersiveMaterialSupported/);
+  assert.doesNotMatch(method('ImageSearchSection'), /isImmersiveMaterialSupported/);
+  assert.match(method('ReaderPill'), /!inSheet && uiMaterial\.isImmersiveMaterialSupported/);
+});
+
 test('native bottom sheets use the current window width when folding and entering split screen', () => {
   const limit = source.split('\n').find(line => line.startsWith('const BOTTOM_SHEET_MAX_WIDTH:'));
   const page = vm.runInNewContext(stripTypeScriptTypes(`
@@ -34,13 +136,37 @@ test('native bottom sheets use the current window width when folding and enterin
 test('the panel width is set on all bindSheet surfaces, including the native header', () => {
   const bindings = [...source.matchAll(/\.bindSheet\(\$\$this\.(\w+),[\s\S]*?\n\s*\}\)/g)];
   assert.deepEqual(bindings.map(match => match[1]).sort(), [
-    'detailActionSheetVisible', 'mangaSheetVisible', 'searchFilterSheetVisible', 'updateDetailsVisible', 'watchedTagSheetVisible'
+    'detailActionSheetVisible', 'readerPageSheet', 'readerSettingsVisible',
+    'searchFilterSheetVisible', 'updateDetailsVisible',
+    'utilityVisible', 'watchedTagSheetVisible'
   ]);
   for (const [options] of bindings) {
     assert.match(options, /width: this\.bottomSheetWidth\(\)/);
     assert.match(options, /preferType: SheetType\.BOTTOM/);
     assert.match(options, /systemMaterial: IMMERSIVE_SHEET_MATERIAL/);
+    assert.match(options, /dragBar: true/);
+    assert.match(options, /enableFloatingDragBar: true/);
   }
+});
+
+test('sheet title callbacks delegate UI creation to compiled ArkUI builders', () => {
+  // Inline Text(...) in a title callback survived SDK compilation as a plain
+  // function call, so the first chained attribute crashed when opening the sheet.
+  const bindings = [...source.matchAll(/\.bindSheet\(\$\$this\.(\w+),[\s\S]*?\n\s*\}\)/g)];
+  for (const [options, name] of bindings) {
+    if (name === 'searchFilterSheetVisible') continue;
+    const title = options.match(/\btitle:\s*\(\): void => \{\s*this\.(\w+)\(\);\s*\}/);
+    assert.ok(title, name + ' needs a dedicated title builder');
+    assert.ok(source.includes('@Builder\n  private ' + title[1] + '('), title[1]);
+    assert.match(method(title[1]), /\.padding\(SHEET_TITLE_PADDING\)/);
+    if (name === 'utilityVisible') assert.match(method(title[1]), /Text\(this\.utilityTitle\(\)\)/);
+  }
+});
+
+test('the reader page number stays in the fixed sheet title above the scrollable actions', () => {
+  assert.match(method('ReaderPageActionsTitle'), /this\.readerMarkedPage \+ 1/);
+  assert.doesNotMatch(method('ReaderPageActions'), /this\.readerMarkedPage/);
+  assert.match(method('ReaderPageActions'), /Scroll\(\)[\s\S]*this\.ReaderPageActionButton/);
 });
 
 test('the filter title and chips share one modal header above a single vertical list', () => {
@@ -79,7 +205,8 @@ function filterPage() {
       ${method('searchFilterTitleOptions')}
     }();
   `), {
-    $r: s => s, DividerShowType: { OFF: 'off' }, HdsScrollEffectType: { GRADIENT_BLUR: 'gradient' },
+    $r: s => s, DividerShowType: { OFF: 'off' },
+    HdsScrollEffectType: { GRADIENT_BLUR: 'gradient' },
     IconStyleMode: { SMALL: 'closeIcon' }, TextStyleMode: { NORMAL: 'text' }, BlurStrategy: { ENABLE: 'enabled' },
     hdsMaterial: { MaterialType: { ADAPTIVE: 1 }, MaterialLevel: { ADAPTIVE: 1 } }
   });
@@ -97,6 +224,7 @@ test('the spatial gradient ends at the first card at rest and stays fixed throug
     assert.equal(style.scrollEffectOpts.scrollEffectType, 'gradient');
     assert.equal(style.scrollEffectOpts.enableScrollEffect, false);
     const mask = style.originalStyle.backgroundStyle;
+    assert.equal(mask.backgroundColor, 'sys.color.comp_background_gray', 'keep scrolling cards behind the title tint');
     assert.ok(mask.blurRadius > 0);
     assert.ok(mask.maskExtraHeight > 0);
     assert.equal(mask.maskExtraHeight, page.gap);

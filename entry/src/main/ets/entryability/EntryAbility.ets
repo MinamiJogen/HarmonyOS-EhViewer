@@ -1,6 +1,8 @@
-import { AbilityConstant, ConfigurationConstant, UIAbility, Want } from '@kit.AbilityKit';
+import { AbilityConstant, ConfigurationConstant, UIAbility, Want, wantConstant } from '@kit.AbilityKit';
+import { workspaceBridge } from '../navigation/WorkspaceBridge';
+import { CONTINUATION_KEY, FOLD_COLUMNS_KEY } from '../navigation/WorkspacePolicy';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { CustomColors, CustomTheme, ThemeControl, window } from '@kit.ArkUI';
+import { CustomColors, CustomTheme, display, ThemeControl, window } from '@kit.ArkUI';
 import preferences from '@ohos.data.preferences';
 import webview from '@ohos.web.webview';
 import connection from '@ohos.net.connection';
@@ -110,6 +112,17 @@ const EH_BUILT_IN_HOSTS: Record<string, string[]> = {
 
 export default class EntryAbility extends UIAbility {
   private mainWindow?: window.Window = undefined;
+  private readonly foldChanged = (status: display.FoldStatus): void => {
+    let columns = 2;
+    if (status === display.FoldStatus.FOLD_STATUS_EXPANDED_WITH_SECOND_EXPANDED) {
+      columns = 3;
+    } else if (status === display.FoldStatus.FOLD_STATUS_FOLDED) {
+      columns = 1;
+    } else if (status === display.FoldStatus.FOLD_STATUS_UNKNOWN) {
+      columns = 0;
+    }
+    AppStorage.setOrCreate<number>(FOLD_COLUMNS_KEY, columns);
+  };
   private settingsStore?: preferences.Preferences = undefined;
   private windowPrivacyModeApplied: boolean = false;
 
@@ -141,6 +154,8 @@ export default class EntryAbility extends UIAbility {
     initializePrivacyAppStorageDefaults();
     this.publishDownloadRouteWant(want);
     this.syncPrivacySettingsToAppStorage();
+    workspaceBridge.setMission(this.context, false, true);
+    void workspaceBridge.receive(want, launchParam.launchReason === AbilityConstant.LaunchReason.CONTINUATION);
     try {
       this.context.getApplicationContext().setColorMode(ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET);
     } catch (err) {
@@ -161,7 +176,28 @@ export default class EntryAbility extends UIAbility {
 
   onNewWant(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     this.publishDownloadRouteWant(want);
+    void workspaceBridge.receive(want, launchParam.launchReason === AbilityConstant.LaunchReason.CONTINUATION);
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onNewWant');
+  }
+
+  onContinue(wantParam: Record<string, Object>): AbilityConstant.OnContinueResult {
+    const position = workspaceBridge.handoff();
+    if (!position) {
+      return AbilityConstant.OnContinueResult.REJECT;
+    }
+    wantParam[wantConstant.Params.SUPPORT_CONTINUE_PAGE_STACK_KEY] = false;
+    wantParam[wantConstant.Params.SUPPORT_CONTINUE_SOURCE_EXIT_KEY] = false;
+    wantParam[CONTINUATION_KEY] = position;
+    return AbilityConstant.OnContinueResult.AGREE;
+  }
+
+  onWindowStageRestore(windowStage: window.WindowStage): void {
+    // Continuation deliberately opts out of automatic router-stack transfer.
+    if (!this.mainWindow) {
+      this.onWindowStageCreate(windowStage);
+    } else {
+      workspaceBridge.attach(windowStage);
+    }
   }
 
   private configureEhHosts(): void {
@@ -320,6 +356,15 @@ export default class EntryAbility extends UIAbility {
   }
 
   onWindowStageCreate(windowStage: window.WindowStage): void {
+    workspaceBridge.attach(windowStage);
+    try {
+      if (display.isFoldable()) {
+        this.foldChanged(display.getFoldStatus());
+        display.on('foldStatusChange', this.foldChanged);
+      }
+    } catch (error) {
+      // Width-based breakpoints remain available without fold sensor support.
+    }
     // Main window is created, set main page for this ability
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onWindowStageCreate');
     this.registerWindowStageEvents(windowStage);
@@ -335,18 +380,29 @@ export default class EntryAbility extends UIAbility {
   }
 
   onWindowStageDestroy(): void {
+    try {
+      if (display.isFoldable()) {
+        display.off('foldStatusChange', this.foldChanged);
+      }
+    } catch (error) {
+      // The display service may already have gone away.
+    }
+    workspaceBridge.detach();
+    this.mainWindow = undefined;
     // Main window is destroyed, release UI related resources
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onWindowStageDestroy');
   }
 
   onForeground(): void {
     // Ability has brought to foreground
+    AppStorage.setOrCreate<boolean>('ehInBackground', false);
     this.applyWindowPrivacyMode(false);
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onForeground');
   }
 
   onBackground(): void {
     // Ability has back to background
+    AppStorage.setOrCreate<boolean>('ehInBackground', true);
     this.applyWindowPrivacyMode(this.isBackgroundPreviewProtectionEnabled());
     this.setAppLockForegroundRequired(true);
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onBackground');

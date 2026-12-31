@@ -4,11 +4,16 @@ import { DownloadQueueItem } from './DownloadModels';
 
 // All routed pages operate on the same live worker, pending commands and persistence chain.
 class DownloadRuntime {
+  privateNotice: boolean = true;
   workerRunning: boolean = false;
   activeKey: string = '';
   itemsSnapshot: DownloadQueueItem[] = [];
   itemsInitialized: boolean = false;
   waitKeys: string[] = [];
+  // Shelf order is independent from the order in which the worker receives jobs.
+  readingOrder: string[] = [];
+  queueOrder: string[] = [];
+  readonly updateChecks: Set<string> = new Set<string>();
   backgroundRunning: boolean = false;
   backgroundStarting: boolean = false;
   backgroundTaskId: number = -1;

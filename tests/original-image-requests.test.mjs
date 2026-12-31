@@ -9,7 +9,7 @@ import vm from 'node:vm';
 // platform boundaries. This does not validate live E/EX access or GP balances.
 // Node.js 22.13+: node --test tests/original-image-requests.test.mjs
 const source = readFileSync(new URL('../entry/src/main/ets/ehviewer/EhNative.ets', import.meta.url), 'utf8');
-const androidHtml = readFileSync(new URL('../EhviewerAndroid/app/src/test/resources/com/hippo/ehviewer/client/parser/GalleryPageParserTest.html', import.meta.url), 'utf8');
+const androidHtml = readFileSync(new URL('./fixtures/gallery-page.html', import.meta.url), 'utf8');
 const pageUrl = 'https://e-hentai.org/s/49c9e58c17/1363978-10';
 const originUrl = 'https://e-hentai.org/fullimg.php?gid=1363978&page=10&key=qt2hwrx98a4';
 const originAnchor = '<a href="https://e-hentai.org/fullimg.php?gid=1363978&amp;page=10&amp;key=qt2hwrx98a4">';
@@ -160,7 +160,7 @@ test('EX download credentials come from the same shared sources as native HTTP r
   assert.equal(native.client.hasExCredential(detailUrl), true);
 });
 
-test('the real Android HTML distinguishes the display image from the decoded full-size original link', () => {
+test('the synthetic gallery page distinguishes the display image from the decoded full-size original link', () => {
   const native = createNative();
   const page = native.parse(androidHtml, pageUrl);
   assert.equal(page.pageIndex, 9);

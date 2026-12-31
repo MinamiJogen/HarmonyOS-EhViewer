@@ -1,9 +1,15 @@
 import { ReaderResolvedPage } from '../../reader/ReaderPreloader';
-import { FrameCallback } from '@kit.ArkUI';
-import { ReaderZoom } from '../../reader/ReaderZoom';
-import { MangaOverlay } from '../../reader/translation/MangaOverlay';
+import { ReaderLayout, ReaderSpread, readerSpreads, readerSpreadIndex, readerSpreadHorizontal, copyReaderLayout,
+  passesReaderEnd } from '../../reader/ReaderLayout';
+import { image } from '@kit.ImageKit';
+import { prepareReaderArt, readerEffectsEnabled, ReaderArtCrop, ReaderArtResult, readerToneFilter, releaseReaderMap } from '../../reader/ReaderArt';
 import { MangaPage } from '../../reader/translation/MangaSession';
-import { IMMERSIVE_TOOLBAR_MATERIAL } from '../../styles/ImmersiveMaterials';
+import { MangaRegion } from '../../reader/translation/MangaRegions';
+import { MangaOverlay } from '../../reader/translation/MangaOverlay';
+import { display, FrameCallback, LengthMetrics, uiMaterial, window } from '@kit.ArkUI';
+import hdrCapability from '@ohos.graphics.hdrCapability';
+import { ReaderZoom } from '../../reader/ReaderZoom';
+import { IMMERSIVE_READER_NOTICE_MATERIAL, IMMERSIVE_TOOLBAR_MATERIAL } from '../../styles/ImmersiveMaterials';
 
 export type ReaderAreaChangeHandler = (oldValue: Area, newValue: Area) => void;
 export type ReaderSwiperIndexChangeHandler = (index: number) => void;
@@ -20,6 +26,8 @@ export interface ReaderVirtualPage {
 // order, page count or an explicit source change can invalidate Swiper items.
 export class ReaderPageDataSource implements IDataSource {
   private listeners: DataChangeListener[] = [];
+  private resizeListeners: Array<() => void> = [];
+  private activeRows: ReaderSpread[] = [];
   private count: number = 0;
   private reversed: boolean = false;
   private generation: number = 0;
@@ -29,6 +37,7 @@ export class ReaderPageDataSource implements IDataSource {
     if (this.count === count && this.reversed === reversed && this.generation === generation) {
       return;
     }
+    if (this.count !== count || this.generation !== generation) this.activeRows = [];
     this.count = count;
     this.reversed = reversed;
     this.generation = generation;
@@ -37,6 +46,22 @@ export class ReaderPageDataSource implements IDataSource {
 
   public totalCount(): number {
     return this.count;
+  }
+
+  public setSpreads(rows: ReaderSpread[], active: boolean): void {
+    if (active) this.activeRows = rows;
+    else if (this.activeRows === rows) this.activeRows = [];
+  }
+
+  // Resolve every step against the physical anchor, including repeated key or
+  // tap events received before the next frame has updated the visible range.
+  public adjacentPage(page: number, forward: boolean): number {
+    const step = forward ? 1 : -1;
+    if (!this.activeRows.length) return page + step;
+    const index = readerSpreadIndex(this.activeRows, page) + step;
+    if (index < 0) return -1;
+    if (index >= this.activeRows.length) return this.count;
+    return this.activeRows[index].first;
   }
 
   public getData(index: number): ReaderVirtualPage {
@@ -56,13 +81,19 @@ export class ReaderPageDataSource implements IDataSource {
     this.listeners = this.listeners.filter((item: DataChangeListener) => item !== listener);
   }
 
+  public watchSize(listener: () => void, active: boolean): void {
+    this.resizeListeners = this.resizeListeners.filter((item: () => void) => item !== listener);
+    if (active) this.resizeListeners.push(listener);
+  }
+
   private notifyDataReloaded(): void {
-    if (this.listeners.length === 0 || this.notifyPending) {
+    if ((this.listeners.length === 0 && this.resizeListeners.length === 0) || this.notifyPending) {
       return;
     }
     this.notifyPending = true;
     setTimeout(() => {
       this.notifyPending = false;
+      for (const listener of this.resizeListeners) listener();
       for (const listener of this.listeners) {
         listener.onDataReloaded();
       }
@@ -107,75 +138,589 @@ function readerErrorMessage(error: Object | string | undefined, fallback: string
   return raw;
 }
 
+// A spread is an independent projection. Never change the page count or the
+// preloader's keys when two images share one Swiper item.
+class ReaderSpreadData implements IDataSource {
+  readonly rows: ReaderSpread[];
+  readonly reversed: boolean;
+  readonly horizontal: boolean;
+  readonly generation: number;
+  readonly pages: number;
+
+  constructor(rows: ReaderSpread[] = [], reversed: boolean = false, horizontal: boolean = false,
+    generation: number = -1, pages: number = 0) {
+    this.rows = rows;
+    this.reversed = reversed;
+    this.horizontal = horizontal;
+    this.generation = generation;
+    this.pages = pages;
+  }
+
+  matches(next: ReaderSpreadData): boolean {
+    return this.reversed === next.reversed && this.horizontal === next.horizontal &&
+      this.generation === next.generation && this.pages === next.pages &&
+      this.rows.length === next.rows.length &&
+      this.rows.every((r: ReaderSpread, i: number) =>
+        r.first === next.rows[i].first && r.second === next.rows[i].second);
+  }
+
+  totalCount(): number {
+    return this.rows.length;
+  }
+
+  getData(index: number): ReaderSpread {
+    return this.rows[this.reversed ? this.rows.length - 1 - index : index];
+  }
+
+  // Immutable for the lifetime of this Swiper. Old callbacks must never
+  // interpret an index using a replacement projection.
+  registerDataChangeListener(_watch: DataChangeListener): void {}
+  unregisterDataChangeListener(_watch: DataChangeListener): void {}
+}
+
 @Component
 export struct ReaderSwiperView {
   controller: SwiperController = new SwiperController();
   dataSource: ReaderPageDataSource = new ReaderPageDataSource();
-  @Prop @Watch('clearZoom') currentIndex: number = 0;
-  @State private zoomedPage: string = '';
+  @Prop @Watch('selectionMoved') currentIndex: number = 0;
+  @State @Watch('resumeGroups') private zoomedPage: string = '';
   @Prop cachedCount: number = 2;
   @Prop vertical: boolean = false;
   @Prop itemSpace: number = 0;
   @Prop fitContain: boolean = true;
-  @Prop translation: MangaPage = new MangaPage();
-
+  @Prop translating: boolean = false;
+  @Prop translations: MangaPage[] = [];
+  @Prop fineRevision: number = -1;
+  @Prop fineJobId: string = '';
+  @Prop fineLanguage: string = '';
+  fineRegionsFor: (index: number) => MangaRegion[] = (_index: number): MangaRegion[] => [];
+  @Prop @Watch('layoutChanged') layout: ReaderLayout = new ReaderLayout();
+  @Prop @Watch('resetSource') sourceVersion: number = 0;
+  @Prop @Watch('resize') screenWidth: number = 1;
+  @Prop @Watch('resize') screenHeight: number = 1;
+  @Prop @Watch('moveList') seekSignal: number = 0;
   onIndexChange: ReaderSwiperIndexChangeHandler = (_index: number): void => {};
   onPageTap: ReaderPageTapHandler = (_x: number, _y: number): void => {};
+  onPageAction: (index: number) => void = (_index: number): void => {};
+  onStep: (next: boolean) => void = (_next: boolean): void => {};
+  onStripRange: (first: number, last: number) => void = (_first: number, _last: number): void => {};
+  onSpread: (first: number, last: number) => void = (_first: number, _last: number): void => {};
+  onFinish: () => void = (): void => {};
   onResolvePage: ReaderPageResolveHandler = async (_page: ReaderVirtualPage): Promise<ReaderResolvedPage> => {
     throw new Error('阅读器尚未初始化');
   };
   onPageImageReady: ReaderPageImageStateHandler = (_page: ReaderVirtualPage, _imageUrl: string): void => {};
   onPageImageError: ReaderPageImageStateHandler = (_page: ReaderVirtualPage, _imageUrl: string): void => {};
 
+  private spreadData: ReaderSpreadData = new ReaderSpreadData();
+  private sourceResized: () => void = () => {
+    if (this.paired() && this.spreadData.pages !== this.dataSource.totalCount()) this.regroup();
+  };
+  private aspects: Map<number, number> = new Map();
+  private scroller: Scroller = new Scroller();
+  private groupingTimer: number = -1;
+  private regroupPending: boolean = false;
+  private spreadDragging: boolean = false;
+  private spreadAnimating: boolean = false;
+  private mounted: boolean = false;
+  private scrollTarget: number = -1;
+  private scrollTimer: number = -1;
+  private pinchAnchor: number = 0;
+  private pinchBase: number = 1;
+  private pinchY: number = 0;
+  private pinchX: number = 0;
+  private panBase: number = 0;
+  private inPinch: boolean = false;
+  private atBookEnd: boolean = false;
+  private layoutKey: string = '';
+  @State private sharedZoom: number = 1;
+  @State private slideX: number = 0;
+  @State private groupIndex: number = 0;
+  @State private spreadCount: number = 0;
+  @State private spreadVersion: number = 0;
+  @State private lastVisible: number = 0;
+
+  aboutToAppear(): void {
+    this.mounted = true;
+    this.dataSource.watchSize(this.sourceResized, true);
+    this.layoutChanged();
+  }
+
+  aboutToDisappear(): void {
+    this.mounted = false;
+    this.dataSource.watchSize(this.sourceResized, false);
+    this.dataSource.setSpreads(this.spreadData.rows, false);
+    clearTimeout(this.groupingTimer);
+    clearTimeout(this.scrollTimer);
+    this.groupingTimer = -1;
+    this.scrollTimer = -1;
+  }
+
+  private resetSource(): void {
+    this.aspects.clear();
+    this.clearZoom();
+    this.layoutKey = '';
+    this.atBookEnd = false;
+    this.layoutChanged();
+    this.moveList();
+  }
+
+  private layoutChanged(): void {
+    const key = [this.layout.continuous, this.layout.dual, this.layout.cover, this.layout.offset].join('/') +
+      '/' + this.layout.direction + this.layout.scaling + '/' + this.layout.fixedScale;
+    if (key === this.layoutKey) return;
+    this.layoutKey = key;
+    this.sharedZoom = this.layout.scaling === '4' ? Math.max(1, this.layout.fixedScale / 100) : 1;
+    this.slideX = 0;
+    this.regroup();
+  }
+
+  private resize(): void {
+    this.slideX = this.clampX(this.slideX);
+    if (this.paired()) {
+      this.clearZoom();
+      this.scheduleGroups();
+    }
+  }
+
   private clearZoom(): void {
     this.zoomedPage = '';
   }
 
-  build() {
-    Swiper(this.controller) {
-      LazyForEach(this.dataSource, (item: ReaderVirtualPage) => {
-        ReaderImagePage({
-          page: item,
-          selected: item.pageIndex === this.dataSource.getData(this.currentIndex).pageIndex,
-          zoomedPage: $zoomedPage,
-          fitContain: this.fitContain,
-          translation: this.translation,
-          onPageTap: this.onPageTap,
-          onResolvePage: this.onResolvePage,
-          onPageImageReady: this.onPageImageReady,
-          onPageImageError: this.onPageImageError
-        });
-      }, (item: ReaderVirtualPage) => `${item.pageIndex}:${item.generation}`);
+  private selectionMoved(): void {
+    this.clearZoom();
+    this.updateGroup();
+    if (this.layout.continuous && (this.currentIndex < this.firstVisible || this.currentIndex > this.lastVisible)) {
+      this.moveList();
     }
-    .width('100%')
-    .height('100%')
-    .index(this.currentIndex)
-    .cachedCount(this.cachedCount)
-    .vertical(this.vertical)
-    .itemSpace(this.itemSpace)
-    .indicator(false)
-    .loop(false)
-    .disableSwipe(this.zoomedPage.length > 0)
-    .onGestureJudgeBegin((info: GestureInfo, event: BaseGestureEvent) => {
-      // Block two-finger swipes even before a pinch has passed its threshold.
-      return info.type === GestureControl.GestureType.PAN_GESTURE &&
-        (event.fingerInfos ?? event.fingerList).length > 1 ?
-        GestureJudgeResult.REJECT : GestureJudgeResult.CONTINUE;
-    })
-    .duration(180)
-    .effectMode(EdgeEffect.Spring)
-    .onChange((index: number) => {
-      this.onIndexChange(index);
+  }
+
+  private paired(): boolean {
+    return this.layout.dual && this.layout.direction !== '2' && !this.layout.continuous;
+  }
+
+  private scheduleGroups(): void {
+    if (!this.mounted || !this.paired()) return;
+    this.regroupPending = true;
+    clearTimeout(this.groupingTimer);
+    this.groupingTimer = setTimeout(() => {
+      this.groupingTimer = -1;
+      if (this.spreadDragging || this.spreadAnimating || this.zoomedPage.length > 0) return;
+      this.regroup();
+    }, 72);
+  }
+
+  private resumeGroups(): void {
+    if (this.regroupPending && !this.spreadDragging && !this.spreadAnimating &&
+      !this.zoomedPage) this.scheduleGroups();
+  }
+
+  private reportAspect(page: number, ratio: number, generation: number): void {
+    if (!this.mounted || generation !== this.sourceVersion || ratio <= 0 || !Number.isFinite(ratio)) return;
+    const changed = ((this.aspects.get(page) ?? 0) > 1) !== (ratio > 1);
+    this.aspects.set(page, ratio);
+    if (changed) this.scheduleGroups();
+  }
+
+  private regroup(): void {
+    clearTimeout(this.groupingTimer);
+    this.groupingTimer = -1;
+    this.regroupPending = false;
+    if (!this.paired()) {
+      if (this.spreadCount > 0) this.invalidateSpread();
+      this.spreadCount = 0;
+      this.dataSource.setSpreads(this.spreadData.rows, false);
+      this.spreadData = new ReaderSpreadData();
+      this.onSpread(-1, -1);
+      return;
+    }
+    const count = this.dataSource.totalCount();
+    const horizontal = readerSpreadHorizontal(this.screenWidth, this.screenHeight);
+    const rows = readerSpreads(count, horizontal, this.layout.cover, this.layout.offset, this.aspects);
+    const next = new ReaderSpreadData(rows, this.layout.direction === '1', horizontal, this.sourceVersion, count);
+    if (!this.spreadData.matches(next)) {
+      this.invalidateSpread();
+      this.spreadData = next;
+      this.spreadCount = rows.length;
+    }
+    this.dataSource.setSpreads(this.spreadData.rows, true);
+    if (!count) this.onSpread(-1, -1);
+    this.updateGroup();
+  }
+
+  private invalidateSpread(): void {
+    this.spreadVersion++;
+    this.atBookEnd = false;
+    this.spreadAnimating = false;
+    this.spreadDragging = false;
+    this.clearZoom();
+  }
+
+  private updateGroup(): void {
+    if (!this.paired() || this.spreadCount < 1) return;
+    const row = readerSpreadIndex(this.spreadData.rows, this.dataSource.getData(this.currentIndex).pageIndex);
+    this.groupIndex = this.spreadData.reversed ? this.spreadCount - 1 - row : row;
+    const item = this.spreadData.rows[row];
+    this.onSpread(item.first, Math.max(item.first, item.second));
+  }
+
+  private changeGroup(index: number, version: number): void {
+    if (!this.mounted || version !== this.spreadVersion || !this.paired() || index === this.groupIndex ||
+      this.spreadData.pages !== this.dataSource.totalCount() || this.spreadData.generation !== this.sourceVersion) return;
+    const row = this.spreadData.getData(index);
+    if (!row) return;
+    this.groupIndex = index;
+    this.onSpread(row.first, Math.max(row.first, row.second));
+    this.onIndexChange(this.spreadData.reversed ? this.dataSource.totalCount() - row.first - 1 : row.first);
+  }
+
+  private moveList(): void {
+    if (!this.layout.continuous) return;
+    this.scrollTarget = this.currentIndex;
+    clearTimeout(this.scrollTimer);
+    this.scrollTimer = setTimeout(() => {
+      if (this.layout.continuous && this.scrollTarget >= 0) {
+        this.scroller.scrollToIndex(this.scrollTarget, false, ScrollAlign.START);
+      }
+      this.scrollTarget = -1;
+    }, 16);
+  }
+
+  private clampX(x: number): number {
+    const limit = Math.max(0, this.screenWidth * (this.sharedZoom - 1) / 2);
+    return Math.max(-limit, Math.min(limit, x));
+  }
+
+  private pinchStart(x: number, y: number): void {
+    this.inPinch = true;
+    this.pinchBase = this.sharedZoom;
+    this.pinchX = (x - this.screenWidth / 2 - this.slideX) / this.sharedZoom;
+    try {
+      const anchor = this.scroller.getItemIndex(x, y);
+      this.pinchAnchor = anchor < 0 ? this.currentIndex : anchor;
+      this.pinchY = (y - this.scroller.getItemRect(this.pinchAnchor).y) / this.sharedZoom;
+    } catch (_) {
+      this.pinchAnchor = this.currentIndex;
+      this.pinchY = y / this.sharedZoom;
+    }
+  }
+
+  private pinchTo(x: number, y: number, zoom: number): void {
+    if (!Number.isFinite(zoom)) return;
+    this.sharedZoom = Math.min(4, Math.max(1, zoom));
+    this.slideX = this.clampX(x - this.screenWidth / 2 - this.pinchX * this.sharedZoom);
+    this.scroller.scrollToIndex(this.pinchAnchor, false, ScrollAlign.START,
+      { extraOffset: LengthMetrics.vp(this.pinchY * this.sharedZoom - y) });
+  }
+
+  @State private firstVisible: number = 0;
+
+  private selectedPage(index: number): boolean {
+    if (this.layout.continuous) return index >= this.firstVisible && index <= this.lastVisible;
+    if (this.paired() && this.spreadCount > 0) {
+      const pair = this.spreadData.getData(this.groupIndex);
+      return !!pair && (index === pair.first || index === pair.second);
+    }
+    return index === this.dataSource.getData(this.currentIndex).pageIndex;
+  }
+
+  // Keep the whole book out of the Swiper's reactive copies. A new source
+  // can still have old slots on screen during an animated transition.
+  private selectedFineRegions(page: ReaderVirtualPage): MangaRegion[] {
+    if (this.fineRevision < 0 || page.generation !== this.sourceVersion || !this.selectedPage(page.pageIndex)) return [];
+    return this.fineRegionsFor(page.pageIndex);
+  }
+
+  // A swipe that only makes the final image visible must never skip that image.
+  private beginEndGesture(): void {
+    const last = this.dataSource.totalCount() - 1;
+    this.atBookEnd = !this.inPinch && !this.zoomedPage && last >= 0 && this.selectedPage(last) &&
+      (!this.layout.continuous || this.scroller.isAtEnd());
+  }
+
+  private finishEndGesture(event: GestureEvent): void {
+    if (this.atBookEnd && !this.inPinch && !this.zoomedPage &&
+      passesReaderEnd(this.layout.direction, event.offsetX, event.offsetY)) this.onFinish();
+    this.atBookEnd = false;
+  }
+
+  @Builder
+  private Slot(item: ReaderVirtualPage, side: number) {
+    ReaderImagePage({
+      page: item,
+      selected: this.selectedPage(item.pageIndex),
+      zoomedPage: $zoomedPage,
+      fitContain: this.fitContain,
+      translating: this.translating,
+      translations: this.translations,
+      fineRegions: this.selectedFineRegions(item),
+      fineJobId: this.fineJobId,
+      fineLanguage: this.fineLanguage,
+      layout: this.layout,
+      viewport: this.screenWidth,
+      vertical: this.vertical,
+      sharedZoom: this.sharedZoom,
+      slideX: this.slideX,
+      onAspect: (index: number, shape: number) => this.reportAspect(index, shape, item.generation),
+      onPageTap: (x: number, y: number) => {
+        const second = side === 1;
+        this.onPageTap(second && this.spreadData.horizontal ? x + this.screenWidth / 2 : x,
+          second && !this.spreadData.horizontal ? y + this.screenHeight / 2 : y);
+      },
+      onLongPress: this.onPageAction,
+      onStep: this.onStep,
+      onResolvePage: this.onResolvePage,
+      onPageImageReady: this.onPageImageReady,
+      onPageImageError: this.onPageImageError
     });
+  }
+
+  @Builder
+  private SpreadSlot(index: number, side: number) {
+    Stack() {
+      this.Slot({ pageIndex: index, generation: this.sourceVersion }, side);
+    }
+    .height(this.spreadData.horizontal || side < 0 ? '100%' : '50%')
+    .width(this.spreadData.horizontal && side >= 0 ? '50%' : '100%')
+    .clip(true)
+    .transition(TransitionEffect.OPACITY.animation({ duration: 170, curve: Curve.EaseOut }));
+  }
+
+  @Builder
+  private Pair(row: ReaderSpread) {
+    Flex({ direction: this.spreadData.horizontal ? FlexDirection.Row : FlexDirection.Column }) {
+      if (row.second < 0) {
+        this.SpreadSlot(row.first, -1);
+      } else {
+        this.SpreadSlot(this.spreadData.horizontal && this.spreadData.reversed ? row.second : row.first, 0);
+        this.SpreadSlot(this.spreadData.horizontal && this.spreadData.reversed ? row.first : row.second, 1);
+      }
+    }.width('100%').height('100%');
+  }
+
+  @Builder
+  private Strip() {
+    List({ space: this.itemSpace > 0 ? 8 : 0, scroller: this.scroller, initialIndex: this.currentIndex }) {
+      LazyForEach(this.dataSource, (item: ReaderVirtualPage) => {
+        ListItem() {
+          Stack({ alignContent: Alignment.Center }) {
+            this.Slot(item, -1);
+          }.width('100%').clip(true);
+        }.width('100%');
+      }, (item: ReaderVirtualPage) => 'strip:' + item.pageIndex + ':' + item.generation);
+    }
+    .width('100%').height('100%').cachedCount(2)
+    .scrollBar(BarState.Off)
+    .onScrollIndex((start: number, end: number) => {
+      this.firstVisible = start;
+      this.lastVisible = end;
+      this.onStripRange(start, end);
+      if (!this.inPinch && this.scrollTarget < 0 && start >= 0 && start !== this.currentIndex) {
+        this.onIndexChange(start);
+      }
+    })
+    .parallelGesture(
+      GestureGroup(GestureMode.Exclusive,
+        PinchGesture({ fingers: 2, distance: 2 })
+          .onActionStart((event: GestureEvent) => this.pinchStart(event.pinchCenterX, event.pinchCenterY))
+          .onActionUpdate((event: GestureEvent) => {
+            this.pinchTo(event.pinchCenterX, event.pinchCenterY, event.scale * this.pinchBase);
+          })
+          .onActionEnd(() => { this.inPinch = false; })
+          .onActionCancel(() => { this.inPinch = false; }),
+        PanGesture({ fingers: 1, direction: PanDirection.Horizontal, isFingerCountLimited: true })
+          .onActionStart(() => { this.panBase = this.slideX; })
+          .onActionUpdate((event: GestureEvent) => { this.slideX = this.clampX(this.panBase + event.offsetX); }),
+        PanGesture({ fingers: 1, direction: PanDirection.Vertical, isFingerCountLimited: true })
+          .onActionStart(() => this.beginEndGesture())
+          .onActionEnd((event: GestureEvent) => this.finishEndGesture(event))
+          .onActionCancel(() => { this.atBookEnd = false; }),
+        TapGesture({ count: 2 })
+          .onAction((event: GestureEvent) => {
+            if (this.layout.doubleTap !== 0) return;
+            const finger = event.fingerInfos?.[0] ?? event.fingerList[0];
+            if (!finger) return;
+            const x = finger.localX;
+            const y = finger.localY;
+            this.pinchStart(x, y);
+            this.getUIContext().animateTo({ duration: 180, curve: Curve.EaseOut }, () => {
+              this.pinchTo(x, y, this.sharedZoom > 1 ? 1 : 2);
+            });
+            this.inPinch = false;
+          })
+      )
+    );
+  }
+
+  @Builder
+  private Pager(version: number) {
+      Swiper(version < 0 ? this.controller : undefined) {
+        if (version >= 0) {
+          LazyForEach(this.spreadData, (row: ReaderSpread) => {
+            this.Pair(row);
+          }, (row: ReaderSpread) => version + ':' + row.first + ':' + row.second);
+        } else {
+          LazyForEach(this.dataSource, (item: ReaderVirtualPage) => {
+            this.Slot(item, -1);
+          }, (item: ReaderVirtualPage) => item.pageIndex + ':' + item.generation);
+        }
+      }
+      .width('100%')
+      .height('100%')
+      .index(version >= 0 ? this.groupIndex : this.currentIndex)
+      .cachedCount(this.cachedCount)
+      .vertical(this.vertical)
+      .itemSpace(this.itemSpace)
+      .indicator(false)
+      .loop(false)
+      .disableSwipe(this.zoomedPage.length > 0)
+      .onGestureJudgeBegin((info: GestureInfo, event: BaseGestureEvent) => {
+        return info.type === GestureControl.GestureType.PAN_GESTURE &&
+          (event.fingerInfos ?? event.fingerList).length > 1 ?
+          GestureJudgeResult.REJECT : GestureJudgeResult.CONTINUE;
+      })
+      .duration(180)
+      .effectMode(EdgeEffect.Spring)
+      .onTouch((event: TouchEvent) => {
+        if (version !== this.spreadVersion) return;
+        if (event.type === TouchType.Down) this.spreadDragging = true;
+        if (event.type === TouchType.Cancel || event.type === TouchType.Up) {
+          this.spreadDragging = false;
+          this.resumeGroups();
+        }
+      })
+      .onAnimationStart(() => {
+        if (version === this.spreadVersion) this.spreadAnimating = true;
+      })
+      .onAnimationEnd(() => {
+        if (version !== this.spreadVersion) return;
+        this.spreadAnimating = false;
+        this.resumeGroups();
+      })
+      .parallelGesture(
+        PanGesture({ fingers: 1, isFingerCountLimited: true,
+          direction: this.vertical ? PanDirection.Vertical : PanDirection.Horizontal })
+          .onActionStart(() => this.beginEndGesture())
+          .onActionEnd((event: GestureEvent) => this.finishEndGesture(event))
+          .onActionCancel(() => { this.atBookEnd = false; })
+      )
+      .onChange((index: number) => {
+        if (version >= 0) this.changeGroup(index, version);
+        else if (!this.paired() && !this.layout.continuous) this.onIndexChange(index);
+      });
+  }
+
+  build() {
+    if (this.layout.continuous) {
+      this.Strip();
+    } else if (this.paired()) {
+      // A new page grouping gets a fresh pager at the physical page's new
+      // index. Late animation callbacks are identified by their old version.
+      ForEach([this.spreadVersion], (version: number) => {
+        this.Pager(version);
+      }, (version: number) => version.toString());
+    } else {
+      this.Pager(-1);
+    }
+  }
+}
+
+// On API 26 a generic Button only gets immersive material in a Navigation
+// title or a horizontal end TabBar. Keep the material area local to the
+// floating control so there is no extra full-screen touch surface.
+@Component
+struct ReaderFloatingMaterial {
+  @BuilderParam content: () => void;
+
+  @Builder
+  private Surface(): void {
+    this.content();
+  }
+
+  build() {
+    Tabs({ barPosition: BarPosition.End, index: 0 }) {
+      TabContent() {}.tabBar(this.Surface);
+    }
+    .width('100%').height('100%')
+    .vertical(false).scrollable(false)
+    .barMode(BarMode.Fixed)
+    .barHeight('100%')
+    .barOverlap(true)
+    .barBackgroundColor(Color.Transparent)
+    .barBackgroundBlurStyle(BlurStyle.NONE)
+    .divider(null);
+  }
+}
+
+@Component
+export struct ReaderProcessingNotice {
+  @Prop message: string = '';
+  @Prop busy: boolean = true;
+
+  @Builder
+  private Notice(): void {
+    Row() {
+      Button({ type: ButtonType.Capsule, buttonStyle: ButtonStyleMode.NORMAL }) {
+        Row({ space: 7 }) {
+          if (this.busy) {
+            LoadingProgress().width(15).height(15).color($r('sys.color.font_primary'));
+          }
+          Text(this.message).fontSize(13).fontWeight(FontWeight.Medium)
+            .fontColor($r('sys.color.font_primary')).maxLines(2).textAlign(TextAlign.Center);
+        }
+      }
+      .padding({ left: 14, right: 14, top: 9, bottom: 9 })
+      .backgroundColor(uiMaterial.isImmersiveMaterialSupported() ?
+        Color.Transparent : $r('sys.color.comp_background_primary'))
+      .systemMaterial(IMMERSIVE_READER_NOTICE_MATERIAL)
+      .shadow({ radius: 0 })
+      .focusable(false);
+    }
+    .justifyContent(FlexAlign.Center).padding({ left: 12, right: 12 });
+  }
+
+  build() {
+    Column() {
+      ReaderFloatingMaterial({ content: (): void => { this.Notice(); } }).width('100%').height(68);
+    }
+    .width('100%').height('100%').padding({ top: 56 })
+    .alignItems(HorizontalAlign.Center).justifyContent(FlexAlign.Start)
+    .hitTestBehavior(HitTestMode.BLOCK_DESCENDANTS)
+    .transition(TransitionEffect.OPACITY.animation({ duration: 140 }));
   }
 }
 
 @Component
 struct ReaderImagePage {
   page: ReaderVirtualPage = EMPTY_READER_VIRTUAL_PAGE;
+  @Prop @Watch('onLayoutChange') layout: ReaderLayout = new ReaderLayout();
+  @Prop viewport: number = 1;
+  @Prop vertical: boolean = false;
+  @Prop sharedZoom: number = 1;
+  @Prop slideX: number = 0;
+  @Prop translating: boolean = false;
+  @Prop translations: MangaPage[] = [];
+  @Prop fineRegions: MangaRegion[] = [];
+  @Prop fineJobId: string = '';
+  @Prop fineLanguage: string = '';
+  @State private shape: number = 0.75;
+  @State private enhanced?: image.PixelMap = undefined;
+  @State private enhancedHdr: boolean = false;
+  @State private artCrop?: ReaderArtCrop = undefined;
+  @State private enhancementStatus: string = '';
+  private renderToken: number = 0;
+  private displayedToken: number = 0;
+  private renderTimer: number = -1;
+  private feedbackTimer: number = -1;
+  private originalWidth: number = 0;
+  private originalHeight: number = 0;
+  private geometryKey: string = '';
+  private effectKey: string = '';
+  onAspect: (index: number, ratio: number) => void = (_index: number, _ratio: number): void => {};
+  onLongPress: (index: number) => void = (_index: number): void => {};
+  onStep: (next: boolean) => void = (_next: boolean): void => {};
   @Prop @Watch('onSelectionChanged') selected: boolean = false;
   @Prop @Watch('updateFit') fitContain: boolean = true;
-  @Prop translation: MangaPage = new MangaPage();
   @Link @Watch('resetInactiveZoom') zoomedPage: string;
   @State private zoom: ReaderZoom = new ReaderZoom();
   onPageTap: ReaderPageTapHandler = (_x: number, _y: number): void => {};
@@ -201,11 +746,18 @@ struct ReaderImagePage {
 
   aboutToAppear(): void {
     this.zoom.setFit(this.fitContain);
+    if (this.layout) {
+      // A cached page keeps its loaded source across an unmount but releases
+      // its derived bitmap, so no new Image.onComplete will be delivered.
+      this.effectKey = '';
+      this.onLayoutChange();
+    }
     this.startLoad(true);
   }
 
   aboutToDisappear(): void {
     this.loadGeneration++;
+    if (this.layout) this.dropArt();
     if (!this.imageReady) {
       this.activeKey = '';
     }
@@ -220,6 +772,119 @@ struct ReaderImagePage {
       this.activeKey = '';
       this.startLoad(true);
     }
+    if (this.layout) {
+      if (!this.selected) this.zoom.reset();
+      this.scheduleArt();
+    }
+  }
+
+  private onLayoutChange(): void {
+    const geometry = this.layout.scaling + '/' + this.layout.start + '/' + this.layout.fixedScale;
+    if (geometry !== this.geometryKey) {
+      this.geometryKey = geometry;
+      this.zoom.configure(this.layout.scaling, this.layout.start, this.layout.fixedScale);
+      this.releaseZoom();
+    }
+    const effects = [this.layout.crop, this.layout.superResolution, this.layout.hdr].join('/') + '/' +
+      this.layout.sharpness + (this.layout.hdr && this.canDisplayHdr() ?
+      '/' + [this.layout.brightness, this.layout.contrast, this.layout.exposure].join('/') : '');
+    if (effects !== this.effectKey) {
+      this.effectKey = effects;
+      this.scheduleArt();
+    }
+  }
+
+  private cancelArt(): void {
+    this.renderToken++;
+    clearTimeout(this.renderTimer);
+    clearTimeout(this.feedbackTimer);
+    this.enhancementStatus = '';
+  }
+
+  private displayArt(result?: ReaderArtResult): void {
+    const previous = this.enhanced;
+    this.displayedToken = this.renderToken;
+    this.enhancedHdr = result?.hdr ?? false;
+    this.artCrop = result?.crop;
+    this.enhanced = result?.bitmap;
+    const width = result ? result.naturalWidth : this.originalWidth;
+    const height = result ? result.naturalHeight : this.originalHeight;
+    if (width > 0 && height > 0) {
+      this.zoom.setRenderedSize(width, height);
+      this.releaseIfUnzoomed();
+      // Keep a cropped strip row's height while off screen to avoid moving
+      // the next page. Turning off crop must restore even cached rows.
+      if (result || this.selected || !this.layout.continuous || !this.layout.crop) this.shape = width / height;
+    }
+    if (previous && previous !== this.enhanced) setTimeout(() => { void releaseReaderMap(previous); }, 200);
+  }
+
+  private dropArt(): void {
+    this.cancelArt();
+    this.displayArt();
+  }
+
+  private showArtFeedback(message: string): void {
+    clearTimeout(this.feedbackTimer);
+    this.enhancementStatus = message;
+    this.feedbackTimer = setTimeout(() => { this.enhancementStatus = ''; }, 3000);
+  }
+
+  private canDisplayHdr(): boolean {
+    try {
+      const name = this.getUIContext().getWindowName();
+      if (!name) return true;
+      const id = window.findWindow(name).getWindowProperties().displayId;
+      return display.getDisplayByIdSync(id).hdrFormats.some((format: hdrCapability.HDRFormat) =>
+        format !== hdrCapability.HDRFormat.NONE);
+    } catch (_) {
+      // An unreported display capability is inconclusive. ImageKit still
+      // checks that the resulting PixelMap carries real HDR metadata.
+      return true;
+    }
+  }
+
+  private scheduleArt(): void {
+    if (!this.selected || !this.imageReady || !readerEffectsEnabled(this.layout)) {
+      this.dropArt();
+      return;
+    }
+    // Keep the previous output on screen while dragging a slider. Every job
+    // receives a snapshot, so it never merges two different slider positions.
+    this.cancelArt();
+    const options = copyReaderLayout(this.layout);
+    const token = this.renderToken;
+    this.renderTimer = setTimeout(() => {
+      const messages: string[] = [];
+      if (options.hdr && !this.canDisplayHdr()) {
+        options.hdr = false;
+        messages.push('当前屏幕不支持 HDR，已使用标准动态范围');
+        if (!readerEffectsEnabled(options)) {
+          this.displayArt();
+          this.showArtFeedback(messages[0]);
+          return;
+        }
+      }
+      this.feedbackTimer = setTimeout(() => {
+        if (token === this.renderToken) this.enhancementStatus = '正在处理图像…';
+      }, 450);
+      prepareReaderArt(this.imageUrl, options, () => token === this.renderToken, (message: string) => {
+        messages.push(message);
+      }).then((result?: ReaderArtResult) => {
+        if (token !== this.renderToken) {
+          void releaseReaderMap(result?.bitmap);
+          return;
+        }
+        clearTimeout(this.feedbackTimer);
+        this.enhancementStatus = '';
+        this.displayArt(result);
+        if (messages.length) this.showArtFeedback(messages.join(' · '));
+      }).catch(() => {
+        if (token !== this.renderToken) return;
+        this.dropArt();
+        this.showArtFeedback('图像增强不可用，显示原图');
+      });
+    }, 110);
   }
 
   private resetInactiveZoom(): void {
@@ -241,6 +906,12 @@ struct ReaderImagePage {
 
   private recordImageSize(width: number, height: number): void {
     this.zoom.setImage(width, height);
+    if (this.onAspect && width > 0 && height > 0) {
+      this.originalWidth = width;
+      this.originalHeight = height;
+      this.shape = width / height;
+      this.onAspect(this.page.pageIndex, this.shape);
+    }
     this.releaseIfUnzoomed();
   }
 
@@ -250,14 +921,21 @@ struct ReaderImagePage {
       return;
     }
     if (!doubleTap) {
-      this.onPageTap(finger.localX, finger.localY);
+      this.onPageTap(finger.localX, this.layout?.continuous ? finger.globalY : finger.localY);
     } else if (this.imageReady) {
+      if (this.layout && this.layout.doubleTap !== 0) {
+        if (this.layout.doubleTap === 1) this.onStep(true);
+        if (this.layout.doubleTap === 2) this.onLongPress(this.page.pageIndex);
+        return;
+      }
+      if (this.layout?.continuous) return;
       this.getUIContext().animateTo({ duration: 180, curve: Curve.EaseOut }, (): void => {
         this.zoom.doubleTap(finger.localX, finger.localY);
       });
       this.zoomedPage = this.zoom.isZoomed() ? this.pageKey() : '';
     }
   }
+
 
   private releaseIfUnzoomed(): void {
     if (!this.zoom.isZoomed()) {
@@ -365,6 +1043,7 @@ struct ReaderImagePage {
     this.stopProgressTicker();
     this.stopRenderRetryTimer();
     this.onPageImageReady(this.page, this.imageUrl);
+    if (this.layout) this.scheduleArt();
   }
 
   private retryOrFail(reason: string): void {
@@ -394,12 +1073,17 @@ struct ReaderImagePage {
     Image(url)
       .width('100%')
       .height('100%')
-      .objectFit(ImageFit.Contain)
+      .colorFilter(readerToneFilter(this.layout))
+      // The list row already has its scaled height. Keep the hit surface the
+      // width of the viewport and apply the matching horizontal zoom here.
+      .objectFit(this.layout.continuous ? ImageFit.Fill : ImageFit.Contain)
+      .interpolation((this.layout.continuous ? this.sharedZoom : this.zoom.scale) > 1 ?
+        ImageInterpolation.High : ImageInterpolation.Medium)
       .draggable(false)
-      .scale({ x: this.zoom.scale, y: this.zoom.scale })
-      .translate({ x: this.zoom.x, y: this.zoom.y })
+      .scale({ x: this.layout.continuous ? this.sharedZoom : this.zoom.scale, y: this.layout.continuous ? 1 : this.zoom.scale })
+      .translate({ x: this.layout.continuous ? this.slideX : this.zoom.x, y: this.layout.continuous ? 0 : this.zoom.y })
       .backgroundColor('#FFFFFF')
-      .opacity(this.imageReady ? 1 : 0)
+      .opacity(this.imageReady && !this.enhanced ? 1 : 0)
       .onComplete((event) => {
         if (!this.acceptImageEvent(url, generation)) {
           return;
@@ -425,6 +1109,33 @@ struct ReaderImagePage {
   }
 
   @Builder
+  private EnhancedImage(bitmap: image.PixelMap): void {
+    Image(bitmap)
+      .width('100%').height('100%').draggable(false)
+      .colorFilter(readerToneFilter(this.layout, this.enhancedHdr))
+      .objectFit(this.layout.continuous ? ImageFit.Fill : ImageFit.Contain)
+      .autoResize(false)
+      .interpolation((this.layout.continuous ? this.sharedZoom : this.zoom.scale) > 1 ?
+        ImageInterpolation.High : ImageInterpolation.Medium)
+      .dynamicRangeMode(this.enhancedHdr ? DynamicRangeMode.HIGH : DynamicRangeMode.STANDARD)
+      .scale({ x: this.layout.continuous ? this.sharedZoom : this.zoom.scale, y: this.layout.continuous ? 1 : this.zoom.scale })
+      .translate({ x: this.layout.continuous ? this.slideX : this.zoom.x, y: this.layout.continuous ? 0 : this.zoom.y })
+      .onError(() => {
+        if (bitmap !== this.enhanced) return;
+        this.displayArt();
+        this.showArtFeedback('图像增强不可用，显示原图');
+      })
+      .transition(TransitionEffect.OPACITY.animation({ duration: 120 }));
+  }
+
+  private translatedRegions(): MangaRegion[] {
+    if (this.fineRegions.length) return this.fineRegions;
+    const match = this.translations.find((item: MangaPage) =>
+      item.matches(this.page.pageIndex, this.page.generation, this.imageUrl));
+    return match?.regions ?? [];
+  }
+
+  @Builder
   private LoadingState(): void {
     if (!this.imageReady) {
       Column({ space: 10 }) {
@@ -443,11 +1154,11 @@ struct ReaderImagePage {
             .textAlign(TextAlign.Center)
             .maxLines(2);
           Button('重试')
-            .height(28)
-            .fontSize(12)
+            .height(36)
+            .fontSize(14)
             .fontColor('#FFFFFF')
             .backgroundColor('#B42318')
-            .borderRadius(6)
+            .borderRadius(18)
             .onClick(() => {
               this.activeKey = '';
               this.startLoad(true);
@@ -462,7 +1173,7 @@ struct ReaderImagePage {
       .width(176)
       .padding({ left: 14, right: 14, top: 16, bottom: 16 })
       .backgroundColor('#FFFFFFFF')
-      .borderRadius(6)
+      .borderRadius(18)
       .alignItems(HorizontalAlign.Center);
     }
   }
@@ -477,21 +1188,41 @@ struct ReaderImagePage {
 
       if (this.imageUrl.length > 0) {
         this.PageImage(this.imageUrl, this.loadGeneration);
-        if (this.imageReady && this.selected &&
-          this.translation.matches(this.page.pageIndex, this.page.generation, this.imageUrl)) {
-          MangaOverlay({ regions: this.translation.regions, aspect: this.zoom.aspect })
-            .width('100%')
-            .height('100%')
-            .scale({ x: this.zoom.scale, y: this.zoom.scale })
-            .translate({ x: this.zoom.x, y: this.zoom.y })
-            .hitTestBehavior(HitTestMode.None);
-        }
+      }
+      if (this.enhanced) {
+        // A builder parameter is passed by value. Give each completed render
+        // its own Image, including updates that never hide the old one.
+        ForEach([this.enhanced], (bitmap: image.PixelMap) => {
+          this.EnhancedImage(bitmap);
+        }, (_bitmap: image.PixelMap) => String(this.displayedToken));
+      }
+      if (this.imageReady && this.selected && this.translatedRegions().length > 0) {
+        // Strip rows already grow vertically during a pinch. Draw on a canvas
+        // at the unzoomed height and scale both axes so glyphs keep their shape.
+        MangaOverlay({
+          regions: this.translatedRegions(), aspect: this.shape, crop: this.artCrop, fill: this.layout.continuous,
+          finePage: this.fineRegions.length ? this.fineJobId + '/' + this.page.generation + '/' + this.page.pageIndex : '',
+          sourceUri: this.imageUrl, language: this.fineLanguage,
+          viewBrightness: this.layout.brightness, viewContrast: this.layout.contrast, viewExposure: this.layout.exposure
+        })
+          .width('100%')
+          .height(this.layout.continuous ? this.viewport / this.shape : '100%')
+          .scale({ x: this.layout.continuous ? this.sharedZoom : this.zoom.scale,
+            y: this.layout.continuous ? this.sharedZoom : this.zoom.scale })
+          .translate({ x: this.layout.continuous ? this.slideX : this.zoom.x, y: this.layout.continuous ? 0 : this.zoom.y })
+          .hitTestBehavior(HitTestMode.None);
+      }
+      if (this.enhancementStatus && !this.translating) {
+        ReaderProcessingNotice({
+          message: this.enhancementStatus,
+          busy: this.enhancementStatus === '正在处理图像…'
+        });
       }
 
       this.LoadingState();
     }
     .width('100%')
-    .height('100%')
+    .height(this.layout.continuous ? this.viewport * this.sharedZoom / this.shape : '100%')
     .backgroundColor('#FFFFFF')
     .clip(true)
     .onAreaChange((_old: Area, area: Area) => {
@@ -499,15 +1230,25 @@ struct ReaderImagePage {
       this.releaseIfUnzoomed();
     })
     .onDisAppear(() => this.releaseZoom())
-    .onGestureJudgeBegin((info: GestureInfo) => {
-      if ((info.type === GestureControl.GestureType.PAN_GESTURE && !this.zoom.isZoomed()) ||
-        (info.type === GestureControl.GestureType.PINCH_GESTURE && !this.imageReady)) {
+    .onGestureJudgeBegin((info: GestureInfo, event: BaseGestureEvent) => {
+      if (info.type === GestureControl.GestureType.PAN_GESTURE) {
+        if (this.layout.continuous || !this.zoom.canPan()) return GestureJudgeResult.REJECT;
+        const pan = event as PanGestureEvent;
+        const paging = this.vertical ? Math.abs(pan.offsetY) > Math.abs(pan.offsetX) :
+          Math.abs(pan.offsetX) > Math.abs(pan.offsetY);
+        if (paging && !this.zoom.canPanAxis(this.vertical) && !this.zoom.isZoomed()) {
+          return GestureJudgeResult.REJECT;
+        }
+      }
+      if (info.type === GestureControl.GestureType.PINCH_GESTURE && (this.layout.continuous || !this.imageReady)) {
         return GestureJudgeResult.REJECT;
       }
       return GestureJudgeResult.CONTINUE;
     })
     .gesture(
       GestureGroup(GestureMode.Exclusive,
+        LongPressGesture({ repeat: false, duration: 460 })
+          .onAction(() => this.onLongPress(this.page.pageIndex)),
         PinchGesture({ fingers: 2, distance: 2 })
           .onActionStart((event: GestureEvent) => {
             this.zoomedPage = this.pageKey();
@@ -520,7 +1261,11 @@ struct ReaderImagePage {
           .onActionCancel(() => this.releaseIfUnzoomed()),
         PanGesture({ fingers: 1, isFingerCountLimited: true, direction: PanDirection.All, distance: 5 })
           .onActionStart(() => this.zoom.beginPan())
-          .onActionUpdate((event: GestureEvent) => this.zoom.pan(event.offsetX, event.offsetY)),
+          .onActionUpdate((event: GestureEvent) => this.zoom.pan(event.offsetX, event.offsetY))
+          .onActionEnd((event: GestureEvent) => {
+            const step = this.zoom.edgeDrag(event.offsetX, event.offsetY, this.vertical);
+            if (step !== 0) this.onStep(this.layout.direction === '1' ? step > 0 : step < 0);
+          }),
         TapGesture({ count: 2, isFingerCountLimited: true, distanceThreshold: 10 })
           .onAction((event: GestureEvent) => this.handleTap(event, true)),
         TapGesture({ count: 1, isFingerCountLimited: true, distanceThreshold: 10 })
@@ -532,6 +1277,8 @@ struct ReaderImagePage {
 
 @Component
 export struct ReaderFullscreenPage {
+  @Prop floatingControlWidth: number = 0;
+  @Prop safeBottom: number = 0;
   @Prop customLightness: boolean = false;
   @Prop overlayMaskColor: string = '#00000000';
   @Prop @Watch('syncChromeVisibility') titleBarVisible: boolean = false;
@@ -543,6 +1290,7 @@ export struct ReaderFullscreenPage {
   @BuilderParam currentLayerContent: () => void = this.EmptySlot;
   @BuilderParam positiveLayerContent: () => void = this.EmptySlot;
   @BuilderParam loadingOverlayContent: () => void = this.EmptySlot;
+  @BuilderParam floatingContent: () => void = this.EmptySlot;
   @BuilderParam titleBarContent: () => void = this.EmptySlot;
   @BuilderParam statusBarContent: () => void = this.EmptySlot;
   @BuilderParam menuBarContent: () => void = this.EmptySlot;
@@ -710,6 +1458,13 @@ export struct ReaderFullscreenPage {
       }
 
       this.loadingOverlayContent();
+      if (this.floatingControlWidth > 0) {
+        ReaderFloatingMaterial({ content: this.floatingContent })
+          .width(this.floatingControlWidth).height(68)
+          .position({ right: 4, bottom: 4 + (this.shouldDisplayBottomBar() ?
+            Math.max(this.safeBottom, this.bottomBarMeasuredHeight) : this.safeBottom) })
+          .animation({ duration: READER_CHROME_ANIMATION_DURATION_MS, curve: Curve.EaseOut });
+      }
     }
     .width('100%')
     .height('100%')

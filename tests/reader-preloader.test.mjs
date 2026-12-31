@@ -158,3 +158,17 @@ test('clearing rejects queued and running jobs, isolating late success and failu
   assert.equal(await next, loads[3].value);
   assert.deepEqual(started(), [2, 3, 2, 3, 1]);
 });
+
+test('translation joins an existing preload without ever creating or retrying an image transfer', async () => {
+  const { preloader, started, loads } = createPreloader();
+  preloader.focus(0, 10, 1);
+  assert.equal(preloader.existing(8), undefined);
+  const pending = preloader.existing(1);
+  assert.equal(pending, preloader.request(1));
+  await loads[1].finish(new Error('offline'));
+  await assert.rejects(pending, /offline/);
+  assert.equal(preloader.existing(1), undefined);
+  assert.deepEqual(started(), [0, 1]);
+  await loads[0].finish();
+  assert.equal(await preloader.existing(0), preloader.ready(0));
+});

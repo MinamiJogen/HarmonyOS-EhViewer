@@ -38,6 +38,31 @@ function position(zoom) {
   return [zoom.scale, zoom.x, zoom.y];
 }
 
+test('portrait spreads ignore sideways drift when panning a magnified half vertically', () => {
+  for (const side of [-1, 1]) {
+    const { zoom } = createReader();
+    zoom.setViewport(380, 407);
+    zoom.doubleTap(side > 0 ? 30 : 350, 204);
+    for (const [dx, dy, expected] of [[86, -196, 0], [90, 90, 0], [64, 0, 0], [86, 15, side]]) {
+      zoom.beginPan();
+      zoom.pan(side * dx, dy);
+      assert.equal(zoom.edgeDrag(side * dx, dy, false), expected);
+    }
+  }
+});
+
+test('vertical paging also requires the drag to favor its page axis', () => {
+  const { zoom } = createReader(1200, 800);
+  zoom.setViewport(380, 407);
+  zoom.doubleTap(190, 364);
+  zoom.beginPan();
+  zoom.pan(160, -92);
+  assert.equal(zoom.edgeDrag(160, -92, true), 0);
+  zoom.beginPan();
+  zoom.pan(20, -92);
+  assert.equal(zoom.edgeDrag(20, -92, true), -1);
+});
+
 test('pinching follows the image point under the fingers, including after an earlier zoom', () => {
   const { zoom } = createReader();
   zoom.beginPinch(150, 400);
@@ -79,6 +104,31 @@ test('tall images only pan vertically until the drawn image exceeds the viewport
   assert.deepEqual(position(zoom), [2, 0, 300]);
   zoom.setViewport(600, 400);
   assert.deepEqual(position(zoom), [1, 0, 0]);
+});
+
+test('fill covers either axis regardless of pixel count, and switching to fit clears the pan', () => {
+  for (const [w, h, scale, x, y] of [[80, 80, 1.5, 100, 0], [4000, 4000, 1.5, 100, 0],
+    [200, 600, 2, 0, 300], [400, 600, 1, 0, 0]]) {
+    const { zoom } = createReader(w, h);
+    zoom.configure('0', '4', 150);
+    assert.deepEqual(position(zoom), [scale, 0, 0]);
+    zoom.beginPan();
+    zoom.pan(2000, 2000);
+    assert.deepEqual(position(zoom), [scale, x, y]);
+    zoom.configure('3', '4', 150);
+    assert.deepEqual(position(zoom), [1, 0, 0]);
+  }
+});
+
+test('fill recalculates for a folded viewport and an asynchronously cropped page', () => {
+  const { zoom } = createReader(800, 1200);
+  zoom.configure('0', '4', 150);
+  zoom.setViewport(600, 400);
+  assert.ok(Math.abs(zoom.scale - 2.25) < 1e-9);
+  zoom.setRenderedSize(800, 800);
+  assert.equal(zoom.scale, 1.5);
+  zoom.setViewport(300, 400);
+  assert.equal(zoom.scale, 4 / 3);
 });
 
 test('fill mode reveals cropped areas while zoomed and resets on a fit change', () => {

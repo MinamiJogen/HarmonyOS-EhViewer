@@ -1,20 +1,45 @@
+import { fileUri } from '@kit.CoreFileKit';
+import { util } from '@kit.ArkTS';
+import { NearbyTransfer } from '../library/NearbyTransfer';
+import { LibraryBackup, parseLibraryBackup, readLibrarySelection, safeRecord } from '../library/LibraryBackup';
+import { chooseDocument, discardTemporaryDirectory, exportPages, importPages, readableBookImage, saveDocument, searchJpeg, writeBytes } from '../library/BookFiles';
+import { KeyCode } from '@ohos.multimodalInput.keyCode';
+import { ReaderInput } from '../reader/ReaderInput';
+import { ReaderLayout, ReaderNote, ReaderPreset, copyReaderLayout, readerPreset, readerTapCommand, switchReaderMode,
+  nextReaderBookKey, validReaderLayout } from '../reader/ReaderLayout';
+import { ReaderFileAction, readerFileAction, writeReaderThumb } from '../reader/ReaderFiles';
+import { ReaderSeekPreview } from './reader/ReaderSeekPreview';
 import common from '@ohos.app.ability.common';
+import { workspaceBridge, droppedFile, WorkspaceAction } from '../navigation/WorkspaceBridge';
+import {
+  FOLD_COLUMNS_KEY, GRIP_WIDTH, HANDOFF_KEY, LAUNCH_EVENT_KEY, PREVIEW_RATIO_KEY, ReadingPosition,
+  sharedGalleryUrl, SPLIT_RATIO_KEY, WINDOW_READER_KEY, WORKSPACE_ENABLED_KEY, WorkspaceWidths, workspaceWidths
+} from '../navigation/WorkspacePolicy';
 import wantAgent from '@ohos.app.ability.wantAgent';
 import batteryInfo from '@ohos.batteryInfo';
 import preferences from '@ohos.data.preferences';
 import fileIo from '@ohos.file.fs';
 import { image } from '@kit.ImageKit';
-import { util } from '@kit.ArkTS';
 import { getPublicDownloadDirectory, openPublicDownloadDirectory, publicDownloadFileUri } from '../download/PublicDownloadDirectory';
 import {
+  acceptsGalleryQuality,
   chooseGalleryDirectory,
+  galleryDirectorySegment,
   findGalleryDirectory,
   GalleryDirectoryIdentity,
   isGalleryDirectory,
   migrateGalleryDirectory,
+  ownsGalleryDirectory,
+  removeManagedGalleryFiles,
   writeGalleryDirectoryIdentity
 } from '../download/GalleryDownloadDirectory';
 import { downloadRuntime } from '../download/DownloadRuntime';
+import { downloadBodyWidth, DOWNLOAD_TABS_HEIGHT, DOWNLOAD_TOP_GAP } from '../download/DownloadLayout';
+import { GalleryPageIndex, indexedGalleryPages, reusablePageIndices } from '../download/DownloadVersion';
+import { BOOK_SNAPSHOT_NAME, PAGE_INDEX_NAME, copyMatchingDownload, existingGalleryIndex } from '../download/DownloadReuse';
+import {
+  bookKey, DownloadBookTags, displayedDownloadOrder, downloadQueueKeys, DOWNLOAD_SHELF_SORTS, modifyBookTags, parseQueueOrder, readBookTags
+} from '../download/DownloadLibrary';
 import { recordOriginalDownloadPage, verifiedOriginalDownloadPath } from '../download/OriginalDownloadPages';
 import photoAccessHelper from '@ohos.file.photoAccessHelper';
 import connection from '@ohos.net.connection';
@@ -98,12 +123,16 @@ import { PrivacySettingsCard } from './settings/PrivacySettingsCard';
 import { SystemLoadingBlock } from '../components/SystemLoadingBlock';
 import { APP_UPDATE_BANNER_MATERIAL, AppUpdateBanner, AppUpdateDetails } from '../components/AppUpdateAnnouncement';
 import { ImmersiveTitleSurface } from '../components/ImmersiveTitleSurface';
+import { QueuePager } from '../components/QueuePager';
 import { AppRelease, checkForAppUpdate } from '../network/AppUpdateService';
 import { FrameCallback } from '@kit.ArkUI';
 import { ContentTransition } from '../components/ContentTransition';
+import { WorkspacePagination, WorkspaceRail } from '../components/WorkspaceRail';
 import { contentAppearTransition, feedbackTransition, listItemTransition } from '../styles/Transitions';
 import {
   IMMERSIVE_CONTROL_MATERIAL,
+  IMMERSIVE_INLINE_MATERIAL,
+  IMMERSIVE_INLINE_SELECTED_MATERIAL,
   IMMERSIVE_MENU_MATERIAL,
   IMMERSIVE_DIALOG_MATERIAL,
   IMMERSIVE_SHEET_MATERIAL,
@@ -156,6 +185,7 @@ import {
 import {
   ReaderFullscreenPage,
   ReaderInlinePage,
+  ReaderProcessingNotice,
   ReaderPageDataSource,
   ReaderSwiperView,
   ReaderVirtualPage
@@ -183,10 +213,12 @@ import {
   APP_DISPLAY_NAME,
   APP_LOCK_ENABLED_KEY,
   BACKGROUND_PREVIEW_PROTECTION_KEY,
+  SHOWCASE_MODE_KEY,
   BOTTOM_NAV_SAFE_FALLBACK,
   CACHE_CATEGORY_GALLERY,
   CACHE_CATEGORY_IMAGE_SEARCH,
   CACHE_CATEGORY_READER,
+  CACHE_CATEGORY_TRANSLATION,
   CACHE_DEFAULT_MAX_SIZE_MB,
   CACHE_DEFAULT_RETENTION_DAYS,
   CACHE_KEY_MAX_SIZE_MB,
@@ -253,6 +285,7 @@ import {
   MY_PAGE_ACCOUNT,
   MY_PAGE_BLACKLIST,
   MY_PAGE_BOOKMARKS,
+  MY_PAGE_FINE,
   MY_PAGE_DOWNLOADS,
   MY_PAGE_FAVORITES,
   MY_PAGE_FILTERS,
@@ -261,6 +294,7 @@ import {
   MY_PAGE_MAIN,
   MY_PAGE_MY_TAGS,
   MY_PAGE_SETTINGS,
+  MY_PAGE_TRANSLATION,
   NAV_HOME,
   NAV_LIBRARY,
   NAV_MY,
@@ -277,6 +311,7 @@ import {
   READER_KEY_CUSTOM_LIGHTNESS,
   READER_KEY_DOWNLOAD_ORIGIN_IMAGE,
   READER_KEY_FULLSCREEN,
+  READER_KEY_HIDE_TRANSLATION_BUTTONS,
   READER_KEY_KEEP_SCREEN_ON,
   READER_KEY_PAGE_SCALING,
   READER_KEY_PRELOAD_IMAGE,
@@ -348,8 +383,9 @@ import {
 } from '../models/AppModels';
 import { EhLocalDataDao } from '../data/EhLocalDataDao';
 import { authenticateAppLock, AppLockAuthenticationResult } from '../privacy/AppLockAuthentication';
+import { isNonHCategory, showcaseListUrl, showcaseWebPageAllowed } from '../privacy/ShowcaseMode';
 import {
-  readPrivacySettings,
+  isAppLockAuthActive, readPrivacySettings,
   setAppLockAuthActive as setAppLockAuthActiveStorage,
   setAppLockForegroundRequired as setAppLockForegroundRequiredStorage
 } from '../privacy/PrivacySettings';
@@ -358,10 +394,21 @@ import { clampNumber } from '../utils/NumberUtils';
 import { readObjectBoolean, readObjectNumber, readObjectString } from '../utils/RecordUtils';
 import { rawBytesToString, safeFileName } from '../utils/TextUtils';
 import { ReaderPreloader, ReaderResolvedPage } from '../reader/ReaderPreloader';
-import { MangaPage, MangaSession } from '../reader/translation/MangaSession';
-import { MangaSystemSheet } from '../reader/translation/MangaSystemSheet';
-import { MANGA_DOWNLOAD_KEY, mangaDownload, MangaDownloadState } from '../reader/translation/MangaDownload';
-import { hasMangaModel, importMangaModel, MANGA_MODEL_NAME, mangaModelPath, removeMangaModel } from '../reader/translation/MangaModel';
+import { MangaPage, MangaQueue, MangaRemoval, MangaSession } from '../reader/translation/MangaSession';
+import { mangaCacheRoot, removeMangaCache } from '../reader/translation/MangaCache';
+import { MangaRegion } from '../reader/translation/MangaRegions';
+import { readFineService } from '../reader/translation/FineKey';
+import { FineModel, fineModels } from '../reader/translation/FineBatchApi';
+import { FINE_QUEUE_NOTICE, FINE_SERVICE_NAME } from '../reader/translation/FineNotice';
+import { FineConfirmOptions, FineConfirmPanel, FineDialog } from '../reader/translation/FineConfirmDialog';
+import { FineBatch, FineJob, fineBackground, fineCreating, fineLettering, fineLanguageWarning, fineRecord } from '../reader/translation/FinePlan';
+import { FineHost, FineUploadPlan, fineUploadPlan } from '../reader/translation/FineSource';
+import { fineJobs, fineKeyId } from '../reader/translation/FineJobs';
+import { clearFinePages, prefetchFinePage } from '../reader/translation/FinePrepare';
+import { FineQueueView, openFineBilling } from '../reader/translation/FineQueueView';
+import { FineServiceCard, MangaModelManager } from '../reader/translation/MangaModelManager';
+import { mangaModelPath, selectedMangaModel } from '../reader/translation/MangaModel';
+import { MANGA_DOWNLOAD_KEY, MangaDownloadState, mangaDownload } from '../reader/translation/MangaDownload';
 import { parseReaderProgress, readerProgressSnapshot } from '../reader/ReaderProgressStore';
 import {
   emptyFavoriteCategoryCounts,
@@ -420,12 +467,13 @@ enum DetailActionSheetPanel {
 
 const sharedNativeRouteSnapshots: Map<string, NativeRouteSnapshot> = new Map<string, NativeRouteSnapshot>();
 const SHARED_NATIVE_ROUTE_SNAPSHOT_LIMIT: number = 24;
+const SHOWCASE_HIDDEN_MESSAGE: string = '展示模式下仅可打开 Non-H 画廊';
 const WATERFALL_BATCH_PAGE_COUNT: number = 2;
 const WATERFALL_LOAD_REMAINING_RATIO: number = 0.3;
 const SEARCH_HISTORY_DEFAULT_VISIBLE_COUNT: number = 3;
 const SEARCH_FILTER_SETTINGS_KEY: string = 'search_filter_settings';
 const LOGIN_GATE_SEEN_KEY: string = 'login_gate_seen';
-const LOGIN_GATE_DEFAULT_MESSAGE: string = '请选择网页登录或 Cookie 登录，也可以先以游客模式继续。';
+const LOGIN_GATE_DEFAULT_MESSAGE: string = '';
 const LOGIN_GATE_CLOUD_FAVORITE_MESSAGE: string = '登录后才能使用云端收藏夹。本地收藏可继续保存在本机。';
 const APP_UPDATE_SNOOZE_UNTIL_KEY: string = 'app_update_snooze_until';
 const APP_UPDATE_IGNORED_VERSION_KEY: string = 'app_update_ignored_version';
@@ -457,12 +505,34 @@ const DOWNLOAD_VIEW_SEGMENT_BUTTONS: ItemRestriction<SegmentButtonTextItem> = [
   { text: '已下载' },
   { text: '下载中' }
 ];
+const FINE_VIEW_SEGMENT_BUTTONS: ItemRestriction<SegmentButtonTextItem> = [
+  { text: '已精翻' },
+  { text: '精翻中' }
+];
+
+function queueSegmentOptions(buttons: ItemRestriction<SegmentButtonTextItem>): SegmentButtonOptions {
+  return SegmentButtonOptions.capsule({
+    buttons, multiply: false,
+    fontColor: $r('sys.color.font_primary'), selectedFontColor: $r('sys.color.font_primary'),
+    fontSize: 14, selectedFontSize: 14,
+    fontWeight: FontWeight.Regular, selectedFontWeight: FontWeight.Medium,
+    backgroundColor: Color.Transparent,
+    selectedBackgroundColor: $r('sys.color.segment_button_checked_foreground_color'),
+    backgroundSystemMaterial: IMMERSIVE_DOWNLOAD_SEGMENT_MATERIAL,
+    textPadding: { left: 12, right: 12, top: 7, bottom: 7 }
+  });
+}
+const READER_SETTINGS_TABS: ItemRestriction<SegmentButtonTextItem> = [
+  { text: '排版' }, { text: '翻页' }, { text: '显示' }, { text: '图像' }, { text: '预设' }
+];
 const HDS_FULL_TITLE_BAR_HEIGHT: number = 112;
 const DOWNLOAD_TITLE_BAR_BOTTOM_HEIGHT: number = 54;
 const SEARCH_INPUT_BAR_HEIGHT: number = 44;
 const SEARCH_TITLE_BAR_BOTTOM_HEIGHT: number = 60;
 const SEARCH_SUGGESTION_OVERLAY_GAP: number = 8;
 const BOTTOM_SHEET_MAX_WIDTH: number = 520;
+// Leave room for the floating drag handle and the system close button.
+const SHEET_TITLE_PADDING: Padding = { left: 16, right: 56, top: 18, bottom: 10 };
 // Single-line HDS modal title, including the 8vp above its 56vp action row.
 const FILTER_MODAL_TITLE_HEIGHT: number = 64;
 const FILTER_HEADER_GAP: number = 12;
@@ -487,20 +557,63 @@ class SearchAdvancedFrameCallback extends FrameCallback {
   }
 }
 
+@Extend(Column)
+function readerSettingGroup() {
+  .width('100%')
+  .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+  .borderRadius(18)
+  .backgroundColor($r('sys.color.comp_background_tertiary'))
+  .alignItems(HorizontalAlign.Start)
+}
+
+// Device support does not imply a generic button is in a material-capable
+// region. Keep a visible fill for ordinary content and sheet actions.
+@Extend(Button)
+function inlineAction(primary: boolean) {
+  .fontColor(primary ? Color.White : $r('sys.color.font_primary'))
+  .backgroundColor(primary ? '#A85474' : $r('sys.color.comp_background_tertiary'))
+}
+
 @Entry
 @Component
 struct Index {
+  @StorageLink(LAUNCH_EVENT_KEY) @Watch('consumeWorkspaceAction') private workspaceEvent: number = 0;
+  @StorageLink(WORKSPACE_ENABLED_KEY) private splitEnabled: boolean = true;
+  @StorageLink(FOLD_COLUMNS_KEY) private foldColumns: number = 0;
+  @StorageLink(WINDOW_READER_KEY) private separateReader: boolean = false;
+  @StorageLink(HANDOFF_KEY) @Watch('refreshHandoff') private handoffEnabled: boolean = false;
+  @StorageLink(SPLIT_RATIO_KEY) private listRatio: number = 0.32;
+  @StorageLink(PREVIEW_RATIO_KEY) private previewRatio: number = 0.25;
+  @State private activeGrip: number = 0;
+  @State private dropVisible: boolean = false;
+  private gripStart: number = 0;
+  private childRoute?: PageRouteParams;
+  private workspaceReady: boolean = false;
+  private workspaceRequest: number = 0;
+  private detailRequest: number = 0;
+  private previewRequest: number = 0;
+  private commentsRequest: number = 0;
+  private workspaceLibrary: NativeGallerySummary[] = [];
+  private readonly workspaceRailScroller: Scroller = new Scroller();
+  private readonly workspacePreviewScroller: Scroller = new Scroller();
   private readonly controller: webview.WebviewController = new webview.WebviewController('ehviewer-main-web');
   private readonly watchedProbeController: webview.WebviewController = new webview.WebviewController('ehviewer-watched-probe');
   private settingsStore?: preferences.Preferences = undefined;
   private didHandleAutomaticAppUpdate: boolean = false;
   @State private homeUpdateRelease: AppRelease | undefined = undefined;
-  @State private appPageVisible: boolean = true;
+  @State private updatePopupPageVisible: boolean = true;
   @State private updateBannerHeight: number = 0;
   @State private updateDetailsRelease: AppRelease | undefined = undefined;
   @State private updateDetailsVisible: boolean = false;
   @State private manualUpdateChecking: boolean = false;
   private readerWindow?: window.Window = undefined;
+  private safeAreaWindow?: window.Window;
+  private readonly onSafeAreaChange = (change: window.AvoidAreaOptions): void => {
+    if (this.safeAreaWindow && (change.type === window.AvoidAreaType.TYPE_SYSTEM ||
+      change.type === window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR)) {
+      this.readWindowInsets(this.safeAreaWindow);
+    }
+  };
   private routeNativeSummary?: NativeGallerySummary = undefined;
   private routeNativeMode: string = '';
   private routeReaderPageUrl: string = '';
@@ -555,6 +668,9 @@ struct Index {
   private readonly nativeCommentsScroller: Scroller = new Scroller();
   private readonly nativePreviewsScroller: Scroller = new Scroller();
   private readonly libraryScroller: Scroller = new Scroller();
+  private readonly downloadTaskScroller: Scroller = new Scroller();
+  private readonly fineShelfScroller: Scroller = new Scroller();
+  private readonly fineTaskScroller: Scroller = new Scroller();
   private readonly settingsScroller: Scroller = new Scroller();
   private readonly myScroller: Scroller = new Scroller();
   private homeScrollOffsetY: number = 0;
@@ -574,6 +690,7 @@ struct Index {
   private homeListLoadSerial: number = 0;
   private favoriteListLoadSerial: number = 0;
   private searchListLoadSerial: number = 0;
+  private imageSearchSerial: number = 0;
   private localFilterLoadSerial: number = 0;
   private topListGalleryListLoadSerial: number = 0;
   private topListEntryListLoadSerial: number = 0;
@@ -586,15 +703,66 @@ struct Index {
   private readonly readerPageDataSource: ReaderPageDataSource = new ReaderPageDataSource();
   private readonly readerLoadedPreviewPages: Set<number> = new Set();
   private readonly readerPreviewPageInFlight: Map<number, Promise<void>> = new Map();
-  private readerPageSourceGeneration: number = 0;
-  private readonly emptyTranslation: MangaPage = new MangaPage();
+  @State private readerPageSourceGeneration: number = 0;
+  @StorageLink('fine_revision') @Watch('readerFineUpdated') private fineRevision: number = 0;
+  @StorageLink('fine_progress') @Watch('refreshFineCreation') private fineProgress: number = 0;
+  @State private fineCreationId: string = '';
+  @State private fineCreationPhase: string = '';
+  @State private fineCreationPercent: number = 0;
+  private fineChecking: boolean = false;
+  private fineHost?: FineHost;
+  private fineAheadDirection: number = 1;
   @State private manga: MangaSession = new MangaSession();
-  @State private mangaSheetVisible: boolean = false;
-  @State private readerModelBusy: boolean = false;
-  @State private readerModelReady: boolean = false;
-  @State private readerModelMobileData: boolean = false;
+  @State private mangaPartner: MangaSession = new MangaSession();
+  private mangaJobs: MangaQueue = new MangaQueue();
+  @State private mangaWorkerBusy: boolean = false;
+  @State private mangaEnabled: boolean = false;
+  @StorageLink('manga_cache_removal') @Watch('onMangaCacheCleared')
+  private mangaRemoval: MangaRemoval = new MangaRemoval();
+  @State private mangaStripPages: MangaPage[] = [];
+  private mangaStripFirst: number = -1;
+  private mangaStripLast: number = -1;
+  private mangaStripAttempt: string = '';
+  // A manual request lasts only for this page, including a late-loading partner.
+  private mangaSingle: boolean = false;
+  @State private readerTranslationPageVisible: boolean = false;
+  @State private mangaModelId: string = '';
   @StorageLink(MANGA_DOWNLOAD_KEY) @Watch('onModelDownloadChange')
   private readerModelDownload: MangaDownloadState = new MangaDownloadState();
+  private mangaTimer: number = -1;
+  private mangaAheadTimer: number = -1;
+  private mangaRevision: number = 0;
+  private mangaAttempt: string = '';
+  @State private readerLayout: ReaderLayout = new ReaderLayout();
+  @State private readerRememberBook: boolean = false;
+  @State private readerAutoNextBook: boolean = false;
+  @State private readerShowSeekPreview: boolean = true;
+  @State private readerScrubPage: number = -1;
+  @State private readerSeekSignal: number = 0;
+  @State private readerPageSheet: boolean = false;
+  @State private readerMarks: ReaderNote[] = [];
+  @State private readerMarkedPage: number = -1;
+  @State private readerNoteInput: string = '';
+  private readerReloadPage: number = -1;
+  @State private readerNoteRevision: number = 0;
+  @State private readerIsFavorite: boolean = false;
+  @State private readerIsBookmark: boolean = false;
+  @State private readerPresets: ReaderPreset[] = [];
+  @State private readerPresetName: string = '';
+  @State private readerFirstSpreadPage: number = -1;
+  @State private readerLastSpreadPage: number = -1;
+  private readerWheelTime: number = 0;
+  private readerScrubTimer: number = -1;
+  private readerLayoutTimer: number = -1;
+  private pendingLayoutKey: string = '';
+  private pendingLayoutJson: string = '';
+  private readerBookLoading: boolean = false;
+  private readerActiveBook: string = '';
+  private readonly readerInput: ReaderInput = new ReaderInput((forward: boolean): void => {
+    if (!this.readerVolumePage || !this.readerCanTakeInput() || this.readerBookLoading) return;
+    if (forward !== this.readerReverseVolumePage) this.goReaderNext();
+    else this.goReaderPrevious();
+  });
   private readerCacheEpoch: number = 0;
   private readonly readerPreloader: ReaderPreloader = new ReaderPreloader(
     (index: number): Promise<ReaderResolvedPage> => this.loadReaderPageImage(index),
@@ -613,14 +781,17 @@ struct Index {
   @State private homePage: string = HOME_PAGE_DEFAULT;
   @State private siteMode: string = GallerySite.E;
   @State private warningAcknowledged: boolean = false;
-  @State private privateBrowsing: boolean = false;
+  @StorageLink('private_browsing') @Watch('refreshHandoff') private privateBrowsing: boolean = false;
   @StorageLink('app_lock_enabled') private appLockEnabled: boolean = false;
   @State private appLockVerified: boolean = false;
   @State private appLockAuthInProgress: boolean = false;
   @State private appLockStatus: string = '验证身份后进入应用';
   @StorageLink('background_preview_protection_enabled') private backgroundPreviewProtectionEnabled: boolean = true;
   @State private privacySettingsRevision: number = 0;
-  @StorageLink('app_lock_foreground_required') private appLockForegroundRequired: boolean = false;
+  @StorageLink(SHOWCASE_MODE_KEY) @Watch('showcaseModeChanged') private showcaseMode: boolean = false;
+  @StorageLink('showcase_reclassified') @Watch('refreshShowcaseGalleries') private showcaseReclassified: number[] = [];
+  @StorageLink('app_lock_foreground_required') @Watch('workspacePrivacyChanged')
+  private appLockForegroundRequired: boolean = false;
   @State private webSrc: string = EhUrl.home(GallerySite.E);
   @State private addressInput: string = EhUrl.home(GallerySite.E);
   @State private pageTitle: string = APP_DISPLAY_NAME;
@@ -646,35 +817,30 @@ struct Index {
   @State private topListGalleryFilteredCount: number = 0;
   @State private downloadItems: DownloadQueueItem[] = [];
   @State private downloadLabels: DownloadLabelItem[] = [];
-  @State private activeDownloadLabel: string = DOWNLOAD_LABEL_ALL;
-  @State private downloadLabelDraft: string = '';
+  @State private downloadBookTags: DownloadBookTags[] = [];
+  @State private downloadShelfSort: number = 0;
+  @State private showDownloadReadingStatus: boolean = true;
+  @State private reuseDownloadPages: boolean = true;
+  @State private checkingDownloadUpdate: string = '';
   @State private downloadDirectoryPath: string = '';
   @State private downloadDirectoryStatus: string = '正在准备公共下载目录';
   @State private downloadDirectoryPreparing: boolean = false;
   private downloadDirectoryOpening: boolean = false;
   @State private downloadConcurrency: number = DOWNLOAD_DEFAULT_CONCURRENCY;
   @State private downloadImportExportText: string = '';
+  @State private showcaseDownloadCsv: string = '';
   @State private downloadManagerStatus: string = '下载器空闲';
   @State private downloadStateLoading: boolean = false;
   @State private downloadViewMode: string = DOWNLOAD_VIEW_DOWNLOADED;
-  @State private downloadViewSelectedIndexes: number[] = [0];
+  @State @Watch('syncDownloadSelection') private downloadViewSelectedIndexes: number[] = [0];
+  @State private downloadFilterSignal: number = 0;
+  @State private downloadManageSignal: number = 0;
   @StorageLink(DOWNLOAD_ROUTE_EVENT_STORAGE_KEY) @Watch('handleDownloadRouteEventChanged')
   private downloadRouteEventId: number = 0;
   @StorageLink(DOWNLOAD_ROUTE_TARGET_STORAGE_KEY) private downloadRouteTarget: string = '';
-  @State private downloadViewSegmentOptions: SegmentButtonOptions = SegmentButtonOptions.capsule({
-    buttons: DOWNLOAD_VIEW_SEGMENT_BUTTONS,
-    multiply: false,
-    fontColor: $r('sys.color.font_primary'),
-    selectedFontColor: $r('sys.color.font_primary'),
-    fontSize: 14,
-    selectedFontSize: 14,
-    fontWeight: FontWeight.Regular,
-    selectedFontWeight: FontWeight.Medium,
-    backgroundColor: Color.Transparent,
-    selectedBackgroundColor: $r('sys.color.segment_button_checked_foreground_color'),
-    backgroundSystemMaterial: IMMERSIVE_DOWNLOAD_SEGMENT_MATERIAL,
-    textPadding: { left: 12, right: 12, top: 7, bottom: 7 }
-  });
+  @State private downloadViewSegmentOptions: SegmentButtonOptions = queueSegmentOptions(DOWNLOAD_VIEW_SEGMENT_BUTTONS);
+  @State private fineViewSegmentOptions: SegmentButtonOptions = queueSegmentOptions(FINE_VIEW_SEGMENT_BUTTONS);
+  @State private fineViewSelectedIndexes: number[] = [0];
   @StorageLink(DOWNLOAD_RUNTIME_ITEMS_KEY) private downloadRuntimeItemsJson: string = '[]';
   @StorageLink(DOWNLOAD_RUNTIME_ACTIVE_KEY) private downloadRuntimeActiveKey: string = '';
   @StorageLink(DOWNLOAD_RUNTIME_WORKER_RUNNING_KEY) private downloadRuntimeWorkerRunning: boolean = false;
@@ -764,7 +930,7 @@ struct Index {
   @State private nativePrevUrl: string = '';
   @State private nativeNextUrl: string = '';
   @State private nativeLastUrl: string = '';
-  @State private nativeViewMode: string = 'list';
+  @State @Watch('refreshHandoff') private nativeViewMode: string = 'list';
   @State private nativeDetail: NativeGalleryDetail = createEmptyNativeGalleryDetail();
   @State private nativeDetailRevision: number = 0;
   @State private downloadQueueRevision: number = 0;
@@ -799,7 +965,7 @@ struct Index {
   };
   @State private archiveLoading: boolean = false;
   @State private archiveStatus: string = '';
-  @State private nativeReaderPage: NativeGalleryImagePage = {
+  @State @Watch('refreshHandoff') private nativeReaderPage: NativeGalleryImagePage = {
     pageIndex: 0,
     pageLabel: '',
     pageUrl: '',
@@ -807,9 +973,25 @@ struct Index {
     originImageUrl: ''
   };
   @State private readerJumpInput: string = '';
+  private readerJumpFocused: boolean = false;
   @State private readerFitContain: boolean = true;
+  @State private readerAlternateScale: string = '0';
   @State private readerMenuVisible: boolean = false;
   @State private readerSettingsVisible: boolean = false;
+  @State private readerSettingsSelection: number[] = [0];
+  @State private readerSettingsTabs: SegmentButtonOptions = SegmentButtonOptions.capsule({
+    buttons: READER_SETTINGS_TABS,
+    multiply: false,
+    fontColor: $r('sys.color.font_secondary'),
+    selectedFontColor: $r('sys.color.font_primary'),
+    fontSize: 14,
+    selectedFontSize: 14,
+    selectedFontWeight: FontWeight.Medium,
+    backgroundColor: $r('sys.color.comp_background_tertiary'),
+    selectedBackgroundColor: $r('sys.color.segment_button_checked_foreground_color'),
+    backgroundSystemMaterial: IMMERSIVE_SEGMENT_MATERIAL,
+    textPadding: { left: 2, right: 2, top: 7, bottom: 7 }
+  });
   @State private readerTopInfoVisible: boolean = false;
   @State private readerNowText: string = '';
   @State private readerBatteryText: string = '--%';
@@ -822,6 +1004,7 @@ struct Index {
   @State private readerShowClock: boolean = true;
   @State private readerShowProgress: boolean = true;
   @State private readerShowBattery: boolean = true;
+  @State private readerHideTranslationButtons: boolean = false;
   @State private readerShowPageInterval: boolean = true;
   @State private readerVolumePage: boolean = false;
   @State private readerReverseVolumePage: boolean = false;
@@ -948,7 +1131,26 @@ struct Index {
   @State private watchedTagCurrentNames: string[] = [];
   @State private watchedTagSubmitting: boolean = false;
   @State private watchedTagStatus: string = '';
+  @State private offlineReaderActive: boolean = false;
+  private previousReaderSite: string = '';
+  @State private showLibraryBadges: boolean = true;
+  @State private showReadingBadges: boolean = true;
+  @State private privateDownloadNotice: boolean = true;
+  @State private resumeLocalBooks: boolean = true;
+  @State private utilityVisible: boolean = false;
+  @State private utilityPage: string = 'library';
+  @State private utilityBusy: boolean = false;
+  @State private canCancelImport: boolean = false;
+  private importCancelled: boolean = false;
+  private scanInProgress: Set<string> = new Set<string>();
+  @State private utilityMessage: string = '';
+  @State private commentDraft: string = '';
+  @State private editingCommentId: number = 0;
+  private commentGallery: number = 0;
+  private pendingBackup?: LibraryBackup;
   @State private imageSearchPath: string = '';
+  @State private defaultSimilarImages: boolean = true;
+  @State private defaultCoverSearch: boolean = true;
   @State private imageSearchSimilar: boolean = true;
   @State private imageSearchCovers: boolean = true;
   @State private imageSearchExpunged: boolean = false;
@@ -964,7 +1166,8 @@ struct Index {
   @State private pageViewportWidth: number = 1;
   @StorageLink(WATERFALL_LARGE_CARDS_KEY) private waterfallLargeCards: boolean = false;
   private readonly onWaterfallPinch: WaterfallPinchHandler = (event: GestureEvent, flow: Scroller): void => {
-    this.handleWaterfallPinch(event, flow);
+    this.handleWaterfallPinch(event, flow, this.shouldShowDownloadTitleSegment() ?
+      downloadBodyWidth(this.pageViewportWidth) : this.waterfallContentWidth());
   };
   @State private pageViewportHeight: number = 1;
   private signInSyncSerial: number = 0;
@@ -983,7 +1186,9 @@ struct Index {
   private handledDownloadRouteEventId: number = 0;
 
   aboutToAppear(): void {
+    this.childRoute = workspaceBridge.childRoute(this.getUIContext().getWindowName() || '');
     this.downloadPageDetached = false;
+    fineJobs.load(this.uiAbilityContext()?.filesDir || '');
     this.ensureDownloadRuntimeStorageDefaults();
     this.applyRouteParams(false);
     this.primeInitialRouteDisplay();
@@ -995,9 +1200,23 @@ struct Index {
   }
 
   onPageShow(): void {
-    this.appPageVisible = true;
-    if (this.nativeViewMode === 'reader') this.refreshMangaModel();
+    if (this.fineHost) fineJobs.attach(this.fineHost);
+    this.updatePopupPageVisible = true;
+    if (this.fineHost) this.restoreFineCreation();
+    if (this.nativeViewMode === 'reader') {
+      this.mangaAttempt = '';
+      this.mangaStripAttempt = '';
+      this.queueMangaTranslation();
+    }
+    this.refreshSessionSettings();
+    if (this.settingsStore && this.nativeViewMode !== 'reader') {
+      this.loadReaderSettings();
+    }
+    this.refreshReaderInput();
     this.refreshPrivacySettingsFromStore();
+    this.refreshHandoff();
+    this.loadLibrarySettings();
+    this.loadDownloadLibrarySettings();
     if (this.localDao) {
       void this.reloadLocalGalleryFilters();
     }
@@ -1008,15 +1227,33 @@ struct Index {
     void this.syncDownloadStateFromDatabase();
     this.updateDownloadStatePolling();
     void this.requireAppUnlockIfNeeded();
+    this.applyPendingDownloadRouteEvent();
+    this.consumeWorkspaceAction();
   }
 
   onPageHide(): void {
-    if (this.manga.status) this.manga.reset();
-    if (this.appLockEnabled) this.mangaSheetVisible = false;
-    this.appPageVisible = false;
+    if (this.fineHost) fineJobs.hide(this.fineHost);
+    if (this.nativeViewMode === 'reader' && this.mangaJobs) this.resetMangaPage(true);
+    if (this.appLockEnabled) {
+      this.readerTranslationPageVisible = false;
+    }
+    if (this.safeAreaWindow) this.stopWatchingWindowInsets();
+    this.flushReaderLayout();
+    this.updatePopupPageVisible = false;
+    this.refreshReaderInput();
+    this.dropVisible = false;
+    this.refreshHandoff();
   }
 
   aboutToDisappear(): void {
+    if (this.fineHost) fineJobs.detach(this.fineHost);
+    if (this.safeAreaWindow) this.stopWatchingWindowInsets();
+    if (this.childRoute && this.workspaceReady && this.hasActiveReaderPage()) {
+      this.persistCurrentReaderProgress();
+    }
+    this.workspaceReady = false;
+    this.workspaceRequest++;
+    this.refreshHandoff();
     this.downloadPageDetached = true;
     this.signInSyncSerial++;
     this.nativeAllPreviewLoadSerial++;
@@ -1030,8 +1267,13 @@ struct Index {
   }
 
   onBackPress(): boolean {
-    if (this.mangaSheetVisible) {
-      this.mangaSheetVisible = false;
+    if (this.fineCreationId) return true;
+    if (this.readerTranslationPageVisible) {
+      this.readerTranslationPageVisible = false;
+      return true;
+    }
+    if (this.childRoute) {
+      this.dismissReaderWindow();
       return true;
     }
     if (this.detailActionSheetVisible) {
@@ -1039,8 +1281,8 @@ struct Index {
       return true;
     }
     if (this.hasActiveReaderPage()) {
-      this.persistCurrentReaderProgress();
-      if (this.isRouteBackAvailableForCurrentSubPage()) {
+      if (!this.offlineReaderActive && this.isRouteBackAvailableForCurrentSubPage()) {
+        this.persistCurrentReaderProgress();
         return false;
       }
       this.returnFromNativeReader();
@@ -1097,17 +1339,30 @@ struct Index {
     }
   }
 
+  // Settings are edited in another Index instance. Refresh before a returning
+  // page can publish a reading position or handle a new search.
+  private refreshSessionSettings(): void {
+    if (!this.settingsStore) return;
+    this.privateBrowsing = this.readBoolean('private_browsing', this.privateBrowsing);
+    this.splitEnabled = this.readBoolean(WORKSPACE_ENABLED_KEY, true);
+    this.separateReader = this.readBoolean(WINDOW_READER_KEY, false);
+    this.handoffEnabled = this.readBoolean(HANDOFF_KEY, false);
+    this.listRatio = this.readNumber(SPLIT_RATIO_KEY, 0.32);
+    this.previewRatio = this.readNumber(PREVIEW_RATIO_KEY, 0.25);
+  }
+
   private async loadState(): Promise<void> {
     const hasPrimedRoute = this.hasInitialRouteParams();
     const primedRouteSiteMode = this.siteMode;
     const primedRouteNativeQuery = this.nativeQuery;
     await this.ensureStore();
+    this.refreshSessionSettings();
     this.refreshSearchFilterSettings();
     await this.ensureLocalDatabase();
     await this.configureTagTranslationCache();
     this.siteMode = hasPrimedRoute ? primedRouteSiteMode : this.readString('site_mode', GallerySite.E);
     this.warningAcknowledged = this.readBoolean('warning_acknowledged', false);
-    this.privateBrowsing = this.readBoolean('private_browsing', false);
+    this.loadLibrarySettings();
     this.waterfallLargeCards = this.readBoolean(WATERFALL_LARGE_CARDS_KEY, false);
     this.appLockEnabled = this.readBoolean(APP_LOCK_ENABLED_KEY, false);
     this.backgroundPreviewProtectionEnabled = this.readBoolean(BACKGROUND_PREVIEW_PROTECTION_KEY, true);
@@ -1135,7 +1390,9 @@ struct Index {
       1,
       DOWNLOAD_MAX_CONCURRENCY
     );
+    this.loadDownloadLibrarySettings();
     await this.loadDownloadState();
+    this.attachFineQueue();
     this.nativeQuery = hasPrimedRoute ? primedRouteNativeQuery : this.readString('native_query', '');
     this.loadReaderSettings();
     this.loadReaderProgressSettings();
@@ -1159,13 +1416,16 @@ struct Index {
     }
     this.refreshTagTranslationState();
     this.isReady = true;
-    this.applyPendingDownloadRouteEvent();
     if (this.appLockEnabled && !hasPrimedRoute) {
       this.setAppLockForegroundRequired(true);
     }
     void this.requireAppUnlockIfNeeded();
+    this.workspaceReady = !this.downloadPageDetached;
     void this.updateTagTranslations(false);
     this.scheduleCacheMaintenance();
+    if (this.applyPendingDownloadRouteEvent() || this.consumeWorkspaceAction()) {
+      return;
+    }
     if (this.routeNativeSummary) {
       void this.loadNativeRoute(this.routeNativeSummary, this.routeNativeMode, this.routeReaderPageUrl);
       return;
@@ -1211,7 +1471,12 @@ struct Index {
     this.searchFilterSheetVisible = false;
     this.hideSearchSuggestionOverlay();
     this.searchMode = this.normalizeSearchMode(readRouteString(params, 'searchMode'));
-    this.setNativeQuery(readRouteString(params, 'searchQuery'));
+    const query = readRouteString(params, 'searchQuery');
+    if (this.settingsStore) {
+      this.setNativeQuery(query);
+    } else {
+      this.nativeQuery = query;
+    }
     const categoryMask = Number(readRouteString(params, 'searchCategoryMask'));
     if (Number.isFinite(categoryMask)) {
       this.searchCategoryMask = this.normalizeCategoryMask(categoryMask);
@@ -1235,7 +1500,7 @@ struct Index {
 
   private applyRouteParams(showRouteLoading: boolean = true): void {
     try {
-      const rawParams = this.getUIContext().getRouter().getParams();
+      const rawParams = this.childRoute || this.getUIContext().getRouter().getParams();
       if (!rawParams) {
         return;
       }
@@ -1253,6 +1518,7 @@ struct Index {
       } else if (myPage.length > 0) {
         this.myPage = myPage;
         this.mySubPage = myPage;
+        if (myPage === MY_PAGE_FINE && !this.isReady) this.selectInitialFineView(readRouteString(params, 'fineTasks') === '1');
         this.activeSection = this.sectionForSubPage(myPage);
         if (this.sectionForSubPage(myPage) === NAV_LIBRARY) {
           this.libraryPanel = this.libraryPanelForPage(myPage);
@@ -1269,7 +1535,7 @@ struct Index {
         this.writeValue('site_mode', routeSite);
       }
       const webUrl = readRouteString(params, 'webUrl');
-      if (webUrl.length > 0) {
+      if (webUrl.length > 0 && (!this.showcaseMode || showcaseWebPageAllowed(webUrl))) {
         this.fullScreenWebUrl = webUrl;
         this.fullScreenWebTitle = readRouteString(params, 'webTitle');
         this.fullScreenWebMode = readRouteString(params, 'webMode');
@@ -1830,15 +2096,18 @@ struct Index {
     const snapshot = readPrivacySettings(
       store,
       this.appLockEnabled,
-      this.backgroundPreviewProtectionEnabled
+      this.backgroundPreviewProtectionEnabled,
+      this.showcaseMode
     );
     if (
       snapshot.appLockEnabled === this.appLockEnabled &&
+      snapshot.showcaseMode === this.showcaseMode &&
       snapshot.backgroundPreviewProtectionEnabled === this.backgroundPreviewProtectionEnabled
     ) {
       return;
     }
     this.appLockEnabled = snapshot.appLockEnabled;
+    this.showcaseMode = snapshot.showcaseMode;
     this.backgroundPreviewProtectionEnabled = snapshot.backgroundPreviewProtectionEnabled;
     try {
       AppStorage.setOrCreate<boolean>(APP_LOCK_ENABLED_KEY, this.appLockEnabled);
@@ -1846,16 +2115,6 @@ struct Index {
     } catch (error) {
     }
     this.privacySettingsRevision++;
-  }
-
-  private currentAppLockEnabled(): boolean {
-    this.privacySettingsRevision;
-    return this.appLockEnabled;
-  }
-
-  private currentBackgroundPreviewProtectionEnabled(): boolean {
-    this.privacySettingsRevision;
-    return this.backgroundPreviewProtectionEnabled;
   }
 
   private async runAppLockAuthentication(title: string): Promise<boolean> {
@@ -1872,7 +2131,8 @@ struct Index {
   }
 
   private async requireAppUnlockIfNeeded(): Promise<void> {
-    if (!this.isReady || !this.appLockEnabled || !this.appLockForegroundRequired || this.appLockAuthInProgress) {
+    if (!this.isReady || !this.appLockEnabled || !this.appLockForegroundRequired ||
+      this.appLockAuthInProgress || isAppLockAuthActive()) {
       return;
     }
     this.appLockStatus = '验证身份后进入应用';
@@ -1947,6 +2207,41 @@ struct Index {
     this.privacySettingsRevision++;
   }
 
+  private setShowcaseMode(enabled: boolean): void {
+    if (enabled === this.showcaseMode) return;
+    if (this.writeValue(SHOWCASE_MODE_KEY, enabled)) {
+      this.showcaseMode = enabled;
+      downloadRuntime.privateNotice = enabled || this.privateDownloadNotice;
+      if (downloadRuntime.backgroundRunning) this.queueDownloadRuntimeStateSync(true);
+    }
+    this.privacySettingsRevision++;
+  }
+
+  // Every routed page, including a reader window or a page behind Settings,
+  // has its own list snapshots. Rebuild them synchronously before it reappears.
+  private refreshShowcaseGalleries(): void {
+    this.refreshVisibleGalleryListsFromRaw();
+    if (this.showcaseMode && this.nativeDetail.gid > 0 && !this.isShowcaseGallery(this.nativeDetail)) {
+      this.dismissHiddenGallery();
+    }
+    if (this.fineCreationId) this.refreshFineCreation();
+  }
+
+  private showcaseModeChanged(): void {
+    this.refreshShowcaseGalleries();
+    if (!this.showcaseMode) return;
+    this.imageSearchSerial++;
+    this.imageSearchLoading = false;
+    this.imageSearchPath = '';
+    this.imageSearchError = '';
+    if (this.fullScreenWebUrl && !showcaseWebPageAllowed(this.addressInput)) {
+      this.signInSyncSerial++;
+      this.fullScreenWebUrl = '';
+      this.fullScreenWebMode = '';
+      this.fullScreenWebTitle = '';
+    }
+  }
+
   private parseHistoryItems(raw: string): HistoryItem[] {
     try {
       const parsed = JSON.parse(raw) as Array<Record<string, Object>>;
@@ -1964,6 +2259,20 @@ struct Index {
       return items.slice(0, LOCAL_LIST_LOAD_LIMIT);
     } catch (error) {
       return [];
+    }
+  }
+
+  private loadLibrarySettings(): void {
+    this.showLibraryBadges = this.readBoolean('show_library_badges', true);
+    this.showReadingBadges = this.readBoolean('show_reading_badges', true);
+    this.resumeLocalBooks = this.readBoolean('resume_local_books', true);
+    this.privateDownloadNotice = this.readBoolean('private_download_notice', true);
+    downloadRuntime.privateNotice = this.showcaseMode || this.privateDownloadNotice;
+    this.defaultSimilarImages = this.readBoolean('search_similar', true);
+    this.defaultCoverSearch = this.readBoolean('search_covers', true);
+    if (!this.utilityVisible && !this.imageSearchLoading && this.myPage !== MY_PAGE_IMAGE_SEARCH) {
+      this.imageSearchSimilar = this.defaultSimilarImages;
+      this.imageSearchCovers = this.defaultCoverSearch;
     }
   }
 
@@ -2208,6 +2517,9 @@ struct Index {
   }
 
   private effectiveDownloadManagerStatus(): string {
+    if (this.showcaseMode) {
+      return this.hasRunningDownloadTask() ? '下载队列运行中' : '下载器空闲';
+    }
     const active = this.activeDownloadItem();
     if (active && this.isDownloadItemRunning(active)) {
       return active.lastAction.length > 0 ?
@@ -2410,36 +2722,353 @@ struct Index {
     return options.indexOf(value) >= 0 ? value : fallback;
   }
 
+  private readerBookId(): string {
+    return (this.siteMode + '-' + this.nativeDetail.gid).replace(/[^0-9a-zA-Z_-]/g, '_');
+  }
+
+  private readReaderLayout(book: boolean): ReaderLayout {
+    this.flushReaderLayout();
+    const keys = book && this.readerRememberBook ? ['reader_layout_' + this.readerBookId(), 'reader_default_layout'] :
+      ['reader_default_layout'];
+    for (const key of keys) {
+      const raw = this.readString(key, '');
+      if (!raw) continue;
+      try {
+        const saved = JSON.parse(raw) as ReaderLayout;
+        if (validReaderLayout(saved)) return saved;
+      } catch (_) {}
+    }
+    // Never take a missing default from the previous book's live state.
+    const fallback = new ReaderLayout();
+    fallback.scaling = this.normalizeReaderSettingValue(this.readString(READER_KEY_PAGE_SCALING, '3'),
+      READER_SCALING_VALUES, '3');
+    fallback.direction = this.normalizeReaderSettingValue(this.readString(READER_KEY_READING_DIRECTION, '1'),
+      READER_DIRECTION_VALUES, '1');
+    fallback.start = this.normalizeReaderSettingValue(this.readString(READER_KEY_START_POSITION, '1'),
+      READER_START_POSITION_VALUES, '1');
+    fallback.rotation = this.normalizeReaderSettingValue(this.readString(READER_KEY_SCREEN_ROTATION, '0'),
+      READER_ROTATION_VALUES, '0');
+    return fallback;
+  }
+
+  private flushReaderLayout(): void {
+    if (!this.pendingLayoutKey) return;
+    clearTimeout(this.readerLayoutTimer);
+    this.writeValue(this.pendingLayoutKey, this.pendingLayoutJson);
+    this.pendingLayoutKey = '';
+    this.pendingLayoutJson = '';
+  }
+
+  private setReaderLayout(value: ReaderLayout, save: boolean = true, apply: boolean = true): void {
+    const previousDirection = this.readerDirection;
+    const previousRotation = this.readerScreenRotation;
+    const inReader = this.nativeViewMode === 'reader';
+    this.readerLayout = value;
+    this.readerDirection = value.direction;
+    this.readerPageScaling = value.scaling;
+    this.readerStartPosition = value.start;
+    this.readerScreenRotation = value.rotation;
+    this.readerFitContain = this.isReaderContainScaling(value.scaling);
+    if (!save || value.continuous || value.scaling !== '3') this.readerAlternateScale = '0';
+    if (save) {
+      const key = inReader && this.readerRememberBook ? 'reader_layout_' + this.readerBookId() : 'reader_default_layout';
+      if (this.pendingLayoutKey !== key) this.flushReaderLayout();
+      clearTimeout(this.readerLayoutTimer);
+      this.pendingLayoutKey = key;
+      this.pendingLayoutJson = JSON.stringify(value);
+      this.readerLayoutTimer = setTimeout(() => this.flushReaderLayout(), 100);
+    }
+    if (!apply) return;
+    if (inReader && previousDirection !== value.direction) this.rebuildReaderPageDataSource();
+    if (inReader && previousRotation !== value.rotation) void this.applyReaderWindowState();
+  }
+
+  private changeLayout(change: (next: ReaderLayout) => void): void {
+    const value = copyReaderLayout(this.readerLayout);
+    change(value);
+    this.setReaderLayout(value);
+  }
+
+  private changeReaderMode(mode: number): void {
+    this.animateReaderControls(() => this.changeLayout((value: ReaderLayout) => switchReaderMode(value, mode)));
+  }
+
+  private selectReaderMode(index: number): void {
+    if (this.readerModeSelected(index)) return;
+    this.animateReaderControls(() => this.setReaderLayout(readerPreset(index, this.readerLayout)));
+  }
+
+  private saveReaderPreset(): void {
+    const name = this.readerPresetName.trim();
+    if (!name) {
+      this.toast('请先输入预设名称');
+      return;
+    }
+    const presets = this.readerPresets.slice();
+    const existing = presets.findIndex((p: ReaderPreset) => p.name === name);
+    const preset: ReaderPreset = { name: name, layout: copyReaderLayout(this.readerLayout) };
+    if (existing < 0) {
+      presets.push(preset);
+    } else {
+      presets[existing] = preset;
+    }
+    if (this.writeValue('reader_presets', JSON.stringify(presets))) {
+      this.readerPresets = presets;
+      this.readerPresetName = '';
+      this.toast((existing < 0 ? '已保存「' : '已更新「') + name + '」');
+    } else {
+      this.toast('保存预设失败');
+    }
+  }
+
+  private deleteReaderPreset(name: string): void {
+    const presets = this.readerPresets.filter((p: ReaderPreset) => p.name !== name);
+    if (this.writeValue('reader_presets', JSON.stringify(presets))) {
+      this.animateReaderControls(() => { this.readerPresets = presets; });
+    } else {
+      this.toast('删除预设失败');
+    }
+  }
+
+  private loadReaderBookOptions(): void {
+    this.readerActiveBook = this.readerBookId();
+    this.setReaderLayout(this.readReaderLayout(true), false, false);
+    this.readerMarks = [];
+    this.readerMarkedPage = -1;
+    this.readerFirstSpreadPage = -1;
+    this.readerLastSpreadPage = -1;
+    this.readerScrubPage = -1;
+    try {
+      const notes = JSON.parse(this.readString('reader_marks_' + this.readerActiveBook, '[]')) as ReaderNote[];
+      if (Array.isArray(notes)) this.readerMarks = notes;
+    } catch (_) {}
+  }
+
+  private readerNoteFile(page: number): string {
+    return this.abilityFilesDir() + '/reader-note-' + this.readerBookId() + '-' + page + '.jpg';
+  }
+
+  private readerThumbForMark(page: number): string {
+    this.readerNoteRevision;
+    const path = this.readerNoteFile(page);
+    try {
+      if (fileIo.accessSync(path)) return this.fileUri(path);
+    } catch (_) {}
+    return this.readerPreloader.ready(page)?.displayUrl ?? '';
+  }
+
+  private editReaderPage(page: number): void {
+    this.stopReaderAutoTransfer();
+    this.readerMarkedPage = page;
+    const note = this.readerMarks.find((item: ReaderNote) => item.page === page);
+    this.readerNoteInput = note?.text ?? '';
+    this.readerIsFavorite = note?.favorite ?? false;
+    this.readerIsBookmark = note?.bookmark ?? false;
+    this.readerPageSheet = true;
+    this.refreshReaderInput();
+  }
+
+  private readerNoteEdited(): boolean {
+    const saved = this.readerMarks.find((item: ReaderNote) => item.page === this.readerMarkedPage);
+    return this.readerNoteInput.trim() !== (saved?.text ?? '');
+  }
+
+  private saveReaderNote(includeDraft: boolean = true): void {
+    const previous = this.readerMarks.find((item: ReaderNote) => item.page === this.readerMarkedPage);
+    const next = new ReaderNote();
+    next.page = this.readerMarkedPage;
+    next.text = includeDraft ? this.readerNoteInput.trim() : (previous?.text ?? '');
+    next.favorite = this.readerIsFavorite;
+    next.bookmark = this.readerIsBookmark;
+    const notes = this.readerMarks.filter((item: ReaderNote) => item.page !== next.page);
+    const keep = next.text.length > 0 || next.favorite || next.bookmark;
+    if (keep) notes.push(next);
+    notes.sort((a: ReaderNote, b: ReaderNote) => a.page - b.page);
+    if (!this.writeValue('reader_marks_' + this.readerBookId(), JSON.stringify(notes))) {
+      this.readerIsFavorite = previous?.favorite ?? false;
+      this.readerIsBookmark = previous?.bookmark ?? false;
+      this.toast('本页标记保存失败');
+      return;
+    }
+    this.readerMarks = notes;
+    const path = this.readerNoteFile(next.page);
+    if (keep) {
+      const source = this.readerPreloader.ready(next.page)?.displayUrl ?? '';
+      writeReaderThumb(source, path).then(() => {
+        this.readerNoteRevision++;
+      }).catch(() => {});
+    } else {
+      try {
+        if (fileIo.accessSync(path)) fileIo.unlinkSync(path);
+      } catch (_) {}
+    }
+    if (includeDraft) this.toast(next.text ? '备注已保存' : '备注已清除');
+  }
+
+  private async readerPageCommand(action: ReaderFileAction | 'reload'): Promise<void> {
+    if (!this.readerPageSheet) return;
+    const index = this.readerMarkedPage;
+    const page = this.readerPreloader.ready(index);
+    this.readerPageSheet = false;
+    if (action === 'reload') {
+      if (page && !this.offlineReaderActive) this.markReaderPageForRetryRefresh(page.page.pageUrl);
+      this.rebuildReaderPageDataSource(true);
+      this.readerReloadPage = index;
+      return;
+    }
+    const context = this.uiAbilityContext();
+    if (!context || !page) {
+      this.toast('请等待当前图片加载完成');
+      return;
+    }
+    try {
+      const completed = await readerFileAction(context, page.displayUrl, index, action);
+      if (completed && action !== 'share') this.toast(action === 'gallery' ? '已保存至图库' : '已保存至文件');
+    } catch (e) {
+      this.toast(this.readableErrorMessage(e, '无法导出本页'));
+    }
+  }
+
+  private refreshReaderInput(): void {
+    const active = this.readerCanTakeInput();
+    if (!this.readerInput.enable(active && this.readerVolumePage)) {
+      this.readerVolumePage = false;
+      this.writeValue(READER_KEY_VOLUME_PAGE, false);
+      this.toast('设备暂不支持音量键翻页');
+    }
+    if (this.readerAutoTransferring) {
+      if (!active) this.pauseReaderAutoTransfer();
+      else if (this.readerAutoTransferTimerId < 0) this.startReaderAutoTransfer();
+    }
+  }
+
+  private readerCanTakeInput(): boolean {
+    return this.nativeViewMode === 'reader' && this.updatePopupPageVisible && !this.fineCreationId && !this.shouldShowAppLockOverlay() &&
+      !this.readerPageSheet && !this.readerSettingsVisible && !this.readerTranslationPageVisible;
+  }
+
+  private readerPhysicalKey(event: KeyEvent): boolean {
+    if (!this.readerCanTakeInput() || this.readerBookLoading || this.readerJumpFocused ||
+      event.type !== KeyType.Down) return false;
+    switch (event.keyCode) {
+      case KeyCode.KEYCODE_DPAD_LEFT: this.goReaderLeftSide(); break;
+      case KeyCode.KEYCODE_DPAD_RIGHT: this.goReaderRightSide(); break;
+      case KeyCode.KEYCODE_PAGE_DOWN:
+      case KeyCode.KEYCODE_DPAD_DOWN:
+      case KeyCode.KEYCODE_BUTTON_R1:
+      case KeyCode.KEYCODE_BUTTON_R2:
+      case KeyCode.KEYCODE_SPACE: this.goReaderNext(); break;
+      case KeyCode.KEYCODE_PAGE_UP:
+      case KeyCode.KEYCODE_DPAD_UP:
+      case KeyCode.KEYCODE_BUTTON_L1:
+      case KeyCode.KEYCODE_BUTTON_L2: this.goReaderPrevious(); break;
+      case KeyCode.KEYCODE_BUTTON_A:
+      case KeyCode.KEYCODE_ENTER:
+        if (!this.readerReadingFullscreen) return false;
+        this.toggleReaderOverlayMenu();
+        break;
+      case KeyCode.KEYCODE_MOVE_HOME: this.seekReaderPage(0); break;
+      case KeyCode.KEYCODE_MOVE_END: this.seekReaderPage(this.readerTotalPageCount() - 1); break;
+      default: return false;
+    }
+    return true;
+  }
+
+  private readerMouseWheel(event: AxisEvent): void {
+    if (!this.readerCanTakeInput() || this.readerBookLoading || this.readerLayout.continuous ||
+      event.action !== AxisAction.UPDATE || Date.now() - this.readerWheelTime < 220) return;
+    const delta = event.getVerticalAxisValue() || event.getHorizontalAxisValue();
+    if (Math.abs(delta) < 0.05) return;
+    this.readerWheelTime = Date.now();
+    if (delta > 0) this.goReaderNext();
+    else this.goReaderPrevious();
+  }
+
+  private readerMouseButton(event: MouseEvent): void {
+    if (!this.readerCanTakeInput() || this.readerBookLoading || event.action !== MouseAction.Release) return;
+    switch (event.button) {
+      case MouseButton.Back: this.goReaderPrevious(); break;
+      case MouseButton.Forward: this.goReaderNext(); break;
+      case MouseButton.Middle:
+        if (!this.readerReadingFullscreen) return;
+        this.toggleReaderOverlayMenu();
+        break;
+      case MouseButton.Right: this.editReaderPage(this.nativeReaderPage.pageIndex); break;
+      default: return;
+    }
+    event.stopPropagation();
+  }
+
+  private seekReaderPage(index: number): void {
+    this.activateReaderPageIndex(index);
+    this.readerSeekSignal++;
+  }
+
+  private async nextReaderBook(): Promise<void> {
+    if (this.readerBookLoading || !this.offlineReaderActive || !this.readerAutoNextBook || !this.readerCanTakeInput()) return;
+    const completed = this.downloadItemsSource(true).filter((item: DownloadQueueItem) => item.status === DOWNLOAD_STATUS_DONE);
+    const id = nextReaderBookKey(this.siteMode + '-' + this.nativeDetail.gid, downloadRuntime.readingOrder,
+      completed.map((item: DownloadQueueItem) => item.site + '-' + item.gid));
+    const next = completed.find((item: DownloadQueueItem) => item.site + '-' + item.gid === id);
+    if (!next) {
+      this.stopReaderAutoTransfer();
+      this.toast('已经读到列表末尾');
+      return;
+    }
+    this.readerBookLoading = true;
+    const auto = this.readerAutoTransferring;
+    try {
+      this.stopReaderAutoTransfer();
+      this.persistCurrentReaderProgress();
+      await this.loadOfflineReader(next, 1);
+      if (this.readerActiveBook === this.readerBookId() && this.nativeDetail.gid === next.gid &&
+        this.siteMode === next.site && !this.nativeError) {
+        this.toast('下一本 · ' + next.title);
+        if (auto) this.startReaderAutoTransfer();
+      }
+    } catch (error) {
+      this.toast(this.readableErrorMessage(error, '下一本打开失败'));
+    } finally {
+      this.readerBookLoading = false;
+    }
+  }
+
+  private updateReaderSeek(page: number, mode: SliderChangeMode): void {
+    this.stopReaderAutoTransfer();
+    this.readerScrubPage = Math.round(page);
+    clearTimeout(this.readerScrubTimer);
+    if (mode === SliderChangeMode.End || mode === SliderChangeMode.Click) {
+      this.seekReaderPage(this.readerScrubPage);
+      this.readerScrubPage = -1;
+      return;
+    }
+    if (!this.readerShowSeekPreview || this.offlineReaderActive) return;
+    this.readerScrubTimer = setTimeout(() => {
+      void this.prepareReaderScrubImage(this.readerScrubPage).catch(() => {});
+    }, 120);
+  }
+
+  private async prepareReaderScrubImage(page: number): Promise<void> {
+    if (page < 0 || this.nativeViewMode !== 'reader' || this.offlineReaderActive) return;
+    let preview = this.readerPreviewForAbsolutePosition(page);
+    if (!preview) {
+      await this.cacheReaderPreviewPage(Math.floor(page / Math.max(1, this.readerPreviewPageSizeEstimate())));
+      preview = this.readerPreviewForAbsolutePosition(page);
+    }
+    if (preview && this.readerScrubPage === page && !this.offlineReaderActive) this.prefetchGalleryPreviewImages([preview]);
+  }
+
   private isReaderContainScaling(value: string): boolean {
     return value === '1' || value === '2' || value === '3';
   }
 
   private loadReaderSettings(): void {
-    this.readerScreenRotation = this.normalizeReaderSettingValue(
-      this.readString(READER_KEY_SCREEN_ROTATION, '0'),
-      READER_ROTATION_VALUES,
-      '0'
-    );
-    this.readerDirection = this.normalizeReaderSettingValue(
-      this.readString(READER_KEY_READING_DIRECTION, '1'),
-      READER_DIRECTION_VALUES,
-      '1'
-    );
-    this.readerPageScaling = this.normalizeReaderSettingValue(
-      this.readString(READER_KEY_PAGE_SCALING, '3'),
-      READER_SCALING_VALUES,
-      '3'
-    );
-    this.readerStartPosition = this.normalizeReaderSettingValue(
-      this.readString(READER_KEY_START_POSITION, '1'),
-      READER_START_POSITION_VALUES,
-      '1'
-    );
     this.readerAutoTransferSeconds = clampNumber(Math.floor(this.readNumber(READER_KEY_START_TRANSFER_TIME, 2)), 1, 120);
     this.readerKeepScreenOn = this.readBoolean(READER_KEY_KEEP_SCREEN_ON, false);
     this.readerShowClock = this.readBoolean(READER_KEY_SHOW_CLOCK, true);
     this.readerShowProgress = this.readBoolean(READER_KEY_SHOW_PROGRESS, true);
     this.readerShowBattery = this.readBoolean(READER_KEY_SHOW_BATTERY, true);
+    this.readerHideTranslationButtons = this.readBoolean(READER_KEY_HIDE_TRANSLATION_BUTTONS, false);
     this.readerShowPageInterval = this.readBoolean(READER_KEY_SHOW_PAGE_INTERVAL, true);
     this.readerVolumePage = this.readBoolean(READER_KEY_VOLUME_PAGE, false);
     this.readerReverseVolumePage = this.readBoolean(READER_KEY_REVERSE_VOLUME_PAGE, false);
@@ -2452,7 +3081,23 @@ struct Index {
       READER_MAX_PRELOAD_IMAGE
     );
     this.readerUseOriginImage = this.readBoolean(READER_KEY_DOWNLOAD_ORIGIN_IMAGE, false);
-    this.readerFitContain = this.isReaderContainScaling(this.readerPageScaling);
+    this.readerShowSeekPreview = this.readBoolean('reader_seek_preview', true);
+    this.readerRememberBook = this.readBoolean('reader_layout_by_book', false);
+    this.readerAutoNextBook = this.readBoolean('reader_auto_next_book', false);
+    this.setReaderLayout(this.readReaderLayout(false), false);
+    const presets = new Map<string, ReaderPreset>();
+    try {
+      const saved = JSON.parse(this.readString('reader_presets', '[]')) as ReaderPreset[];
+      if (Array.isArray(saved)) {
+        for (const preset of saved) {
+          if (preset && typeof preset.name === 'string' && preset.name.trim() && validReaderLayout(preset.layout)) {
+            const name = preset.name.trim();
+            presets.set(name, { name: name, layout: preset.layout });
+          }
+        }
+      }
+    } catch (_) {}
+    this.readerPresets = Array.from(presets.values());
   }
 
   private loadCachePolicySettings(): void {
@@ -2516,34 +3161,29 @@ struct Index {
   }
 
   private setReaderScreenRotation(value: string): void {
-    this.readerScreenRotation = this.normalizeReaderSettingValue(value, READER_ROTATION_VALUES, '0');
-    this.writeValue(READER_KEY_SCREEN_ROTATION, this.readerScreenRotation);
-    if (this.nativeViewMode === 'reader') {
-      void this.applyReaderWindowState();
-    }
+    this.changeLayout((layout: ReaderLayout) => {
+      layout.rotation = this.normalizeReaderSettingValue(value, READER_ROTATION_VALUES, '0');
+    });
   }
 
   private setReaderDirection(value: string): void {
-    this.readerDirection = this.normalizeReaderSettingValue(value, READER_DIRECTION_VALUES, '1');
-    this.writeValue(READER_KEY_READING_DIRECTION, this.readerDirection);
-    if (this.nativeViewMode === 'reader') {
-      this.rebuildReaderPageDataSource();
-    }
+    this.changeLayout((layout: ReaderLayout) => {
+      if (layout.continuous && value !== '2') switchReaderMode(layout, 0);
+      layout.direction = this.normalizeReaderSettingValue(value, READER_DIRECTION_VALUES, '1');
+      if (value === '2') layout.dual = false;
+    });
   }
 
   private setReaderPageScaling(value: string): void {
-    const normalized = this.normalizeReaderSettingValue(value, READER_SCALING_VALUES, '3');
-    this.readerPageScaling = normalized;
-    this.readerFitContain = this.isReaderContainScaling(normalized);
-    this.writeValue(READER_KEY_PAGE_SCALING, normalized);
-    if (this.nativeViewMode === 'reader') {
-      this.rebuildReaderPageDataSource();
-    }
+    this.changeLayout((layout: ReaderLayout) => {
+      layout.scaling = this.normalizeReaderSettingValue(value, READER_SCALING_VALUES, '3');
+    });
   }
 
   private setReaderStartPosition(value: string): void {
-    this.readerStartPosition = this.normalizeReaderSettingValue(value, READER_START_POSITION_VALUES, '1');
-    this.writeValue(READER_KEY_START_POSITION, this.readerStartPosition);
+    this.changeLayout((layout: ReaderLayout) => {
+      layout.start = this.normalizeReaderSettingValue(value, READER_START_POSITION_VALUES, '1');
+    });
   }
 
   private cycleReaderScreenRotation(): void {
@@ -2589,62 +3229,6 @@ struct Index {
     this.writeValue(READER_KEY_SCREEN_LIGHTNESS, this.readerScreenLightness);
   }
 
-  private readerDirectionLabel(): string {
-    switch (this.readerDirection) {
-      case '0':
-        return '从左到右';
-      case '2':
-        return '从上到下';
-      default:
-        return '从右到左';
-    }
-  }
-
-  private readerPageScalingLabel(): string {
-    switch (this.readerPageScaling) {
-      case '0':
-        return '原始尺寸';
-      case '1':
-        return '适应宽度';
-      case '2':
-        return '适应高度';
-      case '4':
-        return '固定尺寸';
-      default:
-        return '适应屏幕';
-    }
-  }
-
-  private readerScreenRotationLabel(): string {
-    switch (this.readerScreenRotation) {
-      case '1':
-        return '竖屏';
-      case '2':
-        return '横屏';
-      case '3':
-        return '跟随传感器';
-      default:
-        return '默认';
-    }
-  }
-
-  private readerStartPositionLabel(): string {
-    switch (this.readerStartPosition) {
-      case '0':
-        return '左上';
-      case '1':
-        return '右上';
-      case '2':
-        return '左下';
-      case '3':
-        return '右下';
-      case '4':
-        return '居中';
-      default:
-        return '右上';
-    }
-  }
-
   private readerSelectIndex(value: string, values: string[]): number {
     const index = values.indexOf(value);
     return index >= 0 ? index : 0;
@@ -2658,15 +3242,16 @@ struct Index {
   }
 
   private readerScreenRotationOptions(): SelectOption[] {
-    return [{ value: '默认' }, { value: '竖屏' }, { value: '横屏' }, { value: '传感器' }];
+    return [{ value: '默认' }, { value: '竖屏' }, { value: '横屏' }, { value: '跟随传感器' }];
   }
 
   private readerDirectionOptions(): SelectOption[] {
-    return [{ value: '左到右' }, { value: '右到左' }, { value: '从上到下' }];
+    if (this.readerLayout.dual) return [{ value: '从左到右' }, { value: '从右到左' }];
+    return [{ value: '从左到右' }, { value: '从右到左' }, { value: '从上到下（单页）' }];
   }
 
   private readerPageScalingOptions(): SelectOption[] {
-    return [{ value: '原始尺寸' }, { value: '适应宽度' }, { value: '适应高度' }, { value: '适应屏幕' }, { value: '固定尺寸' }];
+    return [{ value: '铺满屏幕' }, { value: '适应宽度' }, { value: '适应高度' }, { value: '适应屏幕' }, { value: '固定比例' }];
   }
 
   private readerStartPositionOptions(): SelectOption[] {
@@ -2700,15 +3285,7 @@ struct Index {
   }
 
   private readerAutoTransferLabel(): string {
-    return this.readerAutoTransferring ? `自动 ${this.readerAutoTransferSeconds}s` : '自动';
-  }
-
-  private readerBottomHintText(): string {
-    const count = Math.max(1, this.nativePreviewPageCount, this.nativeAllPreviewPageCount);
-    const batch = Math.floor(this.nativeReaderPage.pageIndex / this.readerPreviewPageSizeEstimate());
-    const previewText = `预览 ${Math.min(batch + 1, count)}/${count}`;
-    const scalingText = this.readerPageScalingLabel();
-    return this.readerShowPageInterval ? `${previewText} · ${scalingText}` : scalingText;
+    return this.readerAutoTransferring ? `暂停 · ${this.readerAutoTransferSeconds} 秒` : '自动翻页';
   }
 
   private currentReaderVisualState(): ReaderAdjacentState {
@@ -2805,10 +3382,11 @@ struct Index {
       return;
     }
     if (forcePageReload) {
-      this.mangaSheetVisible = false;
-      this.manga.reset();
+      this.resetMangaPage();
+      this.readerReloadPage = -1;
       this.readerPageSourceGeneration++;
       this.readerPreloader.clear();
+      clearFinePages();
     }
     const total = this.readerTotalPageCount();
     const resize = this.readerPageDataSource.totalCount() !== total;
@@ -2886,8 +3464,13 @@ struct Index {
   }
 
   private async resolveReaderPageUrlByIndex(pageIndex: number, windowOnly: boolean = false): Promise<string> {
+    if (this.offlineReaderActive) {
+      return this.localReaderPageUrl(this.nativeDetail.gid, pageIndex);
+    }
     const epoch = this.readerCacheEpoch;
-    if (this.nativeViewMode === 'reader' && this.nativeReaderPage.pageIndex === pageIndex && this.nativeReaderPage.pageUrl.length > 0) {
+    if (this.nativeViewMode === 'reader' && this.nativeReaderPage.pageIndex === pageIndex &&
+      this.nativeReaderPage.pageUrl.length > 0 &&
+      !(this.readerUseOriginImage && this.nativeReaderPage.pageUrl.startsWith('local://'))) {
       return this.nativeReaderPage.pageUrl;
     }
     const knownPreview = this.readerPreviewForAbsolutePosition(pageIndex);
@@ -2895,7 +3478,7 @@ struct Index {
       return knownPreview.pageUrl;
     }
     const localPageUrl = this.localReaderPageUrl(this.nativeDetail.gid, pageIndex);
-    const localPage = this.createLocalReaderPageIfAvailable(localPageUrl);
+    const localPage = this.createLocalReaderPageIfAvailable(localPageUrl, this.readerUseOriginImage);
     if (localPage) {
       this.readerPageCache.set(localPage.pageUrl, localPage);
       return localPage.pageUrl;
@@ -2937,23 +3520,37 @@ struct Index {
 
   private async loadReaderPageImage(index: number): Promise<ReaderResolvedPage> {
     const generation = this.readerPageSourceGeneration;
-    const pageUrl = await this.resolveReaderPageUrlByIndex(index, true);
-    if (generation !== this.readerPageSourceGeneration || !this.readerPreloader.contains(index)) {
-      throw new Error('阅读页已失效');
+    const active = (): boolean => generation === this.readerPageSourceGeneration && this.readerPreloader.contains(index);
+    let page: NativeGalleryImagePage;
+    try {
+      const url = await this.resolveReaderPageUrlByIndex(index, true);
+      if (!active()) throw new Error('阅读页已失效');
+      if (!url) throw new Error('未找到阅读页链接');
+      page = await this.ensureReaderPagePrepared(url);
+    } catch (error) {
+      if (active() && this.readerUseOriginImage && !this.offlineReaderActive) {
+        const local = this.createLocalReaderPageIfAvailable(this.localReaderPageUrl(this.nativeDetail.gid, index));
+        if (local) return { page: local, displayUrl: local.imageUrl };
+      }
+      throw new Error(this.readableErrorMessage(error, '阅读页加载失败'));
     }
-    if (pageUrl.length === 0) {
-      throw new Error('未找到阅读页链接');
-    }
-    const page = await this.ensureReaderPagePrepared(pageUrl);
-    if (generation !== this.readerPageSourceGeneration || !this.readerPreloader.contains(index) || page.pageIndex !== index) {
+    if (!active() || page.pageIndex !== index) {
       throw new Error('阅读页已失效');
     }
     try {
       const displayUrl = await this.ensureReaderImageCached(page);
       return { page, displayUrl };
     } catch (error) {
-      if (generation === this.readerPageSourceGeneration && this.readerPageCache.get(pageUrl) === page) {
-        this.markReaderPageForRetryRefresh(pageUrl);
+      if (active() && !this.offlineReaderActive && this.readerUseOriginImage && page.originImageUrl) {
+        // A failed original request must not populate its cache key with a smaller image.
+        const fallback: NativeGalleryImagePage = {
+          pageIndex: page.pageIndex, pageLabel: page.pageLabel, pageUrl: page.pageUrl,
+          imageUrl: page.imageUrl, originImageUrl: '', skipHathKey: page.skipHathKey
+        };
+        return { page: fallback, displayUrl: await this.ensureReaderImageCached(fallback) };
+      }
+      if (active() && this.readerPageCache.get(page.pageUrl) === page) {
+        this.markReaderPageForRetryRefresh(page.pageUrl);
       }
       throw new Error(this.readableErrorMessage(error, '阅读器图片下载失败'));
     }
@@ -2975,11 +3572,28 @@ struct Index {
       return;
     }
     this.readerPageRetrySkipKeys.delete(ready.page.pageUrl);
+    if (this.readerReloadPage === page.pageIndex) {
+      this.readerReloadPage = -1;
+      this.toast(`第 ${page.pageIndex + 1} 页已重新加载`);
+    }
     if (page.pageIndex === this.nativeReaderPage.pageIndex) {
+      // A retry or source change can replace the image in the same slot.
+      // Its previous overlay and any outstanding clear dialog no longer apply.
+      if (this.readerDisplayImageUrl && this.readerDisplayImageUrl !== imageUrl) this.resetMangaPage();
       this.nativeReaderPage = ready.page;
       this.readerDisplayImageUrl = imageUrl;
       this.readerCurrentError = '';
       this.readerCacheStatus = `第 ${page.pageIndex + 1} 页已缓存`;
+    }
+    if (page.pageIndex === this.nativeReaderPage.pageIndex || page.pageIndex === this.readerAutoPartnerPage() ||
+      (this.readerLayout.continuous && page.pageIndex >= this.mangaStripFirst && page.pageIndex <= this.mangaStripLast)) {
+      this.queueMangaTranslation();
+    }
+    // A late image gets a full reading interval. Neighbour preloads must not
+    // keep extending the timer for a page that was already visible.
+    if (this.readerAutoTransferTimerId >= 0 && (page.pageIndex === this.nativeReaderPage.pageIndex ||
+      page.pageIndex === this.readerAutoPartnerPage())) {
+      this.startReaderAutoTransfer();
     }
   }
 
@@ -2989,9 +3603,8 @@ struct Index {
     }
     const failed = this.readerPreloader.invalidate(page.pageIndex, imageUrl);
     if (failed) {
-      if (page.pageIndex === this.nativeReaderPage.pageIndex) {
-        this.mangaSheetVisible = false;
-        this.manga.reset();
+      if (page.pageIndex === this.nativeReaderPage.pageIndex || page.pageIndex === this.readerAutoPartnerPage()) {
+        this.resetMangaPage();
       }
       this.markReaderPageForRetryRefresh(failed.page.pageUrl);
     }
@@ -3015,8 +3628,8 @@ struct Index {
     }
     // Commit the selection synchronously, even at a preview-batch boundary.
     // The only asynchronous work is acquiring the image for its own slot.
-    this.mangaSheetVisible = false;
-    this.manga.reset();
+    this.fineAheadDirection = pageIndex < this.nativeReaderPage.pageIndex ? -1 : 1;
+    this.resetMangaPage(false, true);
     const ready = this.readerPreloader.ready(pageIndex);
     const preview = this.readerPreviewForAbsolutePosition(pageIndex);
     const pageUrl = preview ? preview.pageUrl : '';
@@ -3028,11 +3641,13 @@ struct Index {
       originImageUrl: ''
     };
     this.nativeReaderPage = ready ? ready.page : (this.readerPageCache.get(pageUrl) || placeholder);
-    this.readerJumpInput = this.nativeReaderPage.pageLabel;
+    this.readerJumpInput = '';
     this.readerDisplayImageUrl = ready ? ready.displayUrl : '';
+    if (ready || this.readerLayout.continuous) this.queueMangaTranslation();
     this.readerCurrentError = '';
     this.readerSwiperIndex = this.readerSwiperIndexForPageIndex(pageIndex, total);
     this.scheduleReaderPreloadWindow();
+    if (this.readerAutoTransferTimerId >= 0) this.startReaderAutoTransfer();
     this.showReaderTopInfo();
   }
 
@@ -3176,11 +3791,45 @@ struct Index {
       if (!hostContext) {
         return undefined;
       }
-      this.readerWindow = await window.getLastWindow(hostContext);
+      this.readerWindow = workspaceBridge.getWindow(!!this.childRoute) || await window.getLastWindow(hostContext);
       return this.readerWindow;
     } catch (error) {
       return undefined;
     }
+  }
+
+  private readWindowInsets(hostWindow: window.Window): void {
+    try {
+      const uiContext = this.getUIContext();
+      const systemArea = hostWindow.getWindowAvoidArea(window.AvoidAreaType.TYPE_SYSTEM);
+      this.systemSafeTop = Math.max(0, Math.round(uiContext.px2vp(systemArea.topRect.height)));
+      let safeBottom = Math.max(0, Math.round(uiContext.px2vp(systemArea.bottomRect.height)));
+      try {
+        const navigationArea = hostWindow.getWindowAvoidArea(window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR);
+        safeBottom = Math.max(safeBottom, Math.round(uiContext.px2vp(navigationArea.bottomRect.height)));
+      } catch (error) {
+      }
+      this.systemSafeBottom = safeBottom;
+    } catch (error) {
+      this.systemSafeBottom = BOTTOM_NAV_SAFE_FALLBACK;
+    }
+  }
+
+  private stopWatchingWindowInsets(): void {
+    const host = this.safeAreaWindow;
+    this.safeAreaWindow = undefined;
+    try {
+      host?.off('avoidAreaChange', this.onSafeAreaChange);
+    } catch (_) {}
+  }
+
+  private watchWindowInsets(hostWindow: window.Window): void {
+    if (!this.updatePopupPageVisible || this.downloadPageDetached || this.safeAreaWindow === hostWindow) return;
+    if (this.safeAreaWindow) this.stopWatchingWindowInsets();
+    try {
+      hostWindow.on('avoidAreaChange', this.onSafeAreaChange);
+      this.safeAreaWindow = hostWindow;
+    } catch (_) {}
   }
 
   private async applyReaderWindowState(forceReaderActive?: boolean): Promise<void> {
@@ -3209,25 +3858,15 @@ struct Index {
     } catch (error) {
     }
 
-    try {
-      const uiContext = this.getUIContext();
-      const systemArea = hostWindow.getWindowAvoidArea(window.AvoidAreaType.TYPE_SYSTEM);
-      this.systemSafeTop = Math.max(0, Math.round(uiContext.px2vp(systemArea.topRect.height)));
-      let safeBottom = Math.max(0, Math.round(uiContext.px2vp(systemArea.bottomRect.height)));
-      try {
-        const navigationArea = hostWindow.getWindowAvoidArea(window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR);
-        safeBottom = Math.max(safeBottom, Math.round(uiContext.px2vp(navigationArea.bottomRect.height)));
-      } catch (error) {
-      }
-      this.systemSafeBottom = safeBottom;
-    } catch (error) {
-      this.systemSafeBottom = BOTTOM_NAV_SAFE_FALLBACK;
-    }
-
+    // Leaving fullscreen can restore the status bar after the page has
+    // reappeared. Observe the final inset as well as the synchronous value.
+    this.watchWindowInsets(hostWindow);
     try {
       await hostWindow.setWindowSystemBarEnable(fullscreenReader ? hiddenBars : visibleBars);
     } catch (error) {
     }
+
+    if (this.updatePopupPageVisible && !this.downloadPageDetached) this.readWindowInsets(hostWindow);
 
     try {
       if (readerActive) {
@@ -3306,25 +3945,52 @@ struct Index {
     this.readerTopInfoVisible = false;
   }
 
-  private stopReaderAutoTransfer(): void {
+  private pauseReaderAutoTransfer(): void {
     if (this.readerAutoTransferTimerId >= 0) {
       clearInterval(this.readerAutoTransferTimerId);
       this.readerAutoTransferTimerId = -1;
     }
+  }
+
+  private stopReaderAutoTransfer(): void {
+    this.pauseReaderAutoTransfer();
     this.readerAutoTransferring = false;
   }
 
+  private readerAutoPartnerPage(): number {
+    const current = this.nativeReaderPage.pageIndex;
+    const first = this.readerFirstSpreadPage;
+    const last = this.readerLastSpreadPage;
+    if (!this.readerLayout.dual || first < 0 || last !== first + 1) return -1;
+    if (current === first) return last;
+    return current === last ? first : -1;
+  }
+
+  private readerAutoPageReady(): boolean {
+    const current = this.nativeReaderPage.pageIndex;
+    if (this.readerCurrentError || !this.readerDisplayImageUrl || !this.readerPreloader.ready(current)) return false;
+    const other = this.readerAutoPartnerPage();
+    return other < 0 || !!this.readerPreloader.ready(other);
+  }
+
   private startReaderAutoTransfer(): void {
-    this.stopReaderAutoTransfer();
+    this.pauseReaderAutoTransfer();
     const intervalSeconds = clampNumber(this.readerAutoTransferSeconds, 1, 120);
     this.readerAutoTransferSeconds = intervalSeconds;
     this.readerAutoTransferring = true;
+    // The switch stays on while settings are open. Dismissing them starts a
+    // fresh interval instead of flipping the page behind the sheet.
+    if (!this.readerCanTakeInput()) return;
     const handle = setInterval(() => {
-      if (this.nativeViewMode !== 'reader' || this.nativeLoading || this.readerModelBusy ||
-        this.manga.status || this.mangaSheetVisible) {
+      if (!this.readerAutoTransferring || this.readerAutoTransferTimerId !== Number(handle)) return;
+      if (!this.readerCanTakeInput()) {
+        this.pauseReaderAutoTransfer();
         return;
       }
-      if (!this.canShiftNativeReaderForward()) {
+      if (this.manga?.status || this.mangaPartner?.status || this.nativeLoading ||
+        this.readerBookLoading || this.readerPageSwitching || this.readerDragActive ||
+        !this.readerAutoPageReady()) return;
+      if (!this.canShiftNativeReaderForward() && !(this.readerAutoNextBook && this.offlineReaderActive)) {
         this.stopReaderAutoTransfer();
         return;
       }
@@ -3342,9 +4008,11 @@ struct Index {
   }
 
   private onReaderEntered(): void {
-    this.readerModelMobileData = false;
+    this.mangaEnabled = false;
     this.refreshMangaModel();
     this.readerSettingsVisible = false;
+    this.readerSettingsSelection = [0];
+    this.refreshReaderInput();
     this.readerMenuVisible = !this.readerReadingFullscreen;
     this.hideReaderTopInfo();
     this.stopReaderAutoTransfer();
@@ -3354,6 +4022,17 @@ struct Index {
   }
 
   private stopReaderRuntimeState(): void {
+    this.readerJumpFocused = false;
+    this.readerTranslationPageVisible = false;
+    this.flushReaderLayout();
+    if (this.readerActiveBook && this.readerRememberBook) {
+      this.setReaderLayout(this.readReaderLayout(false), false, false);
+    }
+    this.readerInput.enable(false);
+    this.readerPageSheet = false;
+    this.readerActiveBook = '';
+    this.readerScrubPage = -1;
+    clearTimeout(this.readerScrubTimer);
     this.readerLoadSerial++;
     this.readerMenuVisible = false;
     this.readerSettingsVisible = false;
@@ -3367,11 +4046,13 @@ struct Index {
   }
 
   private cancelReaderPrefetchWindow(): void {
-    this.mangaSheetVisible = false;
-    this.manga.reset();
+    this.mangaEnabled = false;
+    this.resetMangaPage();
     this.readerPageSourceGeneration++;
     this.readerCacheEpoch++;
     this.readerPreloader.clear();
+    this.fineAheadDirection = 1;
+    clearFinePages();
     this.readerLoadedPreviewPages.clear();
     this.readerPreviewPageInFlight.clear();
     this.readerPageInFlight.clear();
@@ -3518,7 +4199,13 @@ struct Index {
     const reserved = this.reservedGalleryDownloadDirs(item.gid, item.site);
     const identity = this.galleryDirectoryIdentity(item);
     const stored = item.downloadDir.trim();
+    const quality = item.imageQuality || '';
     let existing = isGalleryDirectory(stored) ? stored : '';
+    const mismatch = existing.length > 0 && allowRunning && !acceptsGalleryQuality(existing, quality);
+    if (mismatch) {
+      reserved.push(existing);
+      existing = '';
+    }
     if (existing.length === 0) {
       const parents: string[] = [];
       if (stored.lastIndexOf('/') > 0) {
@@ -3531,7 +4218,7 @@ struct Index {
       // The marker is written before rename, so a restart between rename and
       // database persistence can recover the gallery's actual directory.
       for (const parent of parents) {
-        existing = findGalleryDirectory(parent, identity, reserved);
+        existing = findGalleryDirectory(parent, identity, reserved, quality);
         if (existing.length > 0) {
           break;
         }
@@ -3539,7 +4226,7 @@ struct Index {
     }
     for (const dir of existing.length > 0 ? [] : this.legacyGalleryDownloadDirs(item.gid, item.site, item.title)) {
       try {
-        if (reserved.indexOf(dir) >= 0 || !isGalleryDirectory(dir)) {
+        if (reserved.indexOf(dir) >= 0 || !isGalleryDirectory(dir) || !acceptsGalleryQuality(dir, quality)) {
           continue;
         }
         const names = fileIo.listFileSync(dir);
@@ -3552,6 +4239,12 @@ struct Index {
       }
     }
     if (existing.length === 0 || reserved.indexOf(existing) >= 0) {
+      if (mismatch) {
+        const detached = this.cloneDownloadItem(item);
+        detached.downloadDir = '';
+        detached.downloaded = 0;
+        return detached;
+      }
       return item;
     }
     const actualDir = migrateGalleryDirectory(existing, identity, reserved);
@@ -3682,7 +4375,7 @@ struct Index {
     return this.downloadCookieHeader(url, this.siteMode);
   }
 
-  private readerDownloadedImageUri(pageIndex: number): string {
+  private readerDownloadedImageUri(pageIndex: number, originalOnly: boolean = false): string {
     if (this.nativeDetail.gid <= 0) {
       return '';
     }
@@ -3694,6 +4387,7 @@ struct Index {
       title: this.nativeDetail.title
     };
     const task = this.findDownloadItem(this.nativeDetail.gid, this.siteMode);
+    if (this.showcaseMode && task && (task.token !== identity.token || !this.isShowcaseGallery(task))) return '';
     if (task) {
       const taskDir = this.galleryDownloadDir(task);
       if (taskDir.length > 0) {
@@ -3721,6 +4415,7 @@ struct Index {
       if (verified.length > 0) {
         return this.fileUri(verified);
       }
+      if (originalOnly) continue;
       for (const name of names) {
         const path = `${dir}/${name}`;
         try {
@@ -3738,7 +4433,8 @@ struct Index {
   }
 
   private readerExistingCachedImageUri(page: NativeGalleryImagePage): string {
-    const localDownloadUri = this.readerDownloadedImageUri(page.pageIndex);
+    const localDownloadUri = this.readerDownloadedImageUri(page.pageIndex,
+      this.readerUseOriginImage && !this.offlineReaderActive && page.originImageUrl.length > 0);
     if (localDownloadUri.length > 0) {
       return localDownloadUri;
     }
@@ -3970,6 +4666,7 @@ struct Index {
   private prefetchGalleryImages(items: NativeGallerySummary[], referer: string): void {
     const limit = Math.min(items.length, 40);
     for (let index = 0; index < limit; index++) {
+      if (this.showcaseMode && !this.isShowcaseGallery(items[index])) continue;
       const url = items[index].thumb;
       if (url.length > 0) {
         void this.ensureGalleryImageCached(url, referer).catch(() => {
@@ -4010,12 +4707,12 @@ struct Index {
     return page;
   }
 
-  private createLocalReaderPageIfAvailable(pageUrl: string): NativeGalleryImagePage | undefined {
+  private createLocalReaderPageIfAvailable(pageUrl: string, originalOnly: boolean = false): NativeGalleryImagePage | undefined {
     const pageIndex = this.parseReaderPagePosition(pageUrl);
     if (pageIndex < 0) {
       return undefined;
     }
-    const localUri = this.readerDownloadedImageUri(pageIndex);
+    const localUri = this.readerDownloadedImageUri(pageIndex, originalOnly);
     if (localUri.length === 0) {
       return undefined;
     }
@@ -4029,18 +4726,27 @@ struct Index {
   }
 
   private async ensureReaderPagePrepared(pageUrl: string): Promise<NativeGalleryImagePage> {
+    if (this.offlineReaderActive) {
+      const local = this.createLocalReaderPageIfAvailable(pageUrl);
+      if (!local) {
+        throw new Error(this.nativeDetail.token === 'offline' ? '本地图片缺失，请重新导入原书' :
+          '本地图片缺失，请在下载页选择检查与修复');
+      }
+      return local;
+    }
     const skipHathKey = this.readerPageRetrySkipKeys.get(pageUrl) || '';
     if (skipHathKey.length === 0) {
       const cached = this.readerPageCache.get(pageUrl);
-      if (cached) {
+      if (cached && !(this.readerUseOriginImage && cached.imageUrl.startsWith('file://'))) {
         return cached;
       }
-      const localPage = this.createLocalReaderPageIfAvailable(pageUrl);
+      const localPage = this.createLocalReaderPageIfAvailable(pageUrl, this.readerUseOriginImage);
       if (localPage) {
         this.readerPageCache.set(pageUrl, localPage);
         return localPage;
       }
     }
+    if (pageUrl.startsWith('local://')) throw new Error('本地图片不可用');
     const pending = this.readerPageInFlight.get(pageUrl);
     if (pending) {
       return await pending;
@@ -4232,147 +4938,782 @@ struct Index {
       `第 ${index + 1} 页已缓存` : `正在加载第 ${index + 1} 页`;
   }
 
-  private readerCacheSummaryText(): string {
-    const mode = this.readerUseOriginImage ? '原图' : '压缩图';
-    return `${mode}缓存 · 前后 ${READER_PRELOAD_SIDE_COUNT} 页 · ${this.readerCacheStatus}`;
+  private onModelDownloadChange(): void {
+    if (!this.readerModelDownload.active && !this.downloadPageDetached) this.syncMangaModel();
+  }
+
+  private syncMangaModel(): void {
+    const next = selectedMangaModel(this.abilityFilesDir());
+    if (next === this.mangaModelId) return;
+    this.mangaEnabled = false;
+    this.resetMangaPage(true);
+    this.mangaModelId = next;
+  }
+
+  private refreshMangaModel(): void {
+    this.syncMangaModel();
+    const context = this.uiAbilityContext();
+    if (context) void mangaDownload.restore(context);
+  }
+
+  private resetMangaPage(keepResult: boolean = false, turn: boolean = false): void {
+    this.mangaRevision++;
+    this.mangaJobs.reset(turn);
+    clearTimeout(this.mangaAheadTimer);
+    this.mangaAheadTimer = -1;
+    clearTimeout(this.mangaTimer);
+    this.mangaTimer = -1;
+    this.mangaAttempt = '';
+    this.mangaSingle = false;
+    this.manga.reset(keepResult);
+    this.mangaPartner.reset(keepResult);
+    this.mangaStripAttempt = '';
+    if (!keepResult && this.mangaStripPages.length) this.mangaStripPages = [];
   }
 
   private mangaButtonLabel(): string {
-    if (this.readerModelBusy) return '处理中';
-    if (this.manga.status) return '取消翻译';
-    if (!this.manga.page.uri) return this.readerModelReady ? '翻译本页' : '系统翻译';
-    return this.manga.visible ? '查看原文' : '显示译文';
+    if (this.manga.status || this.mangaPartner.status) return '停止翻译';
+    if (this.fineEnabled()) return '切换至离线翻译';
+    if (this.manga.visible || this.mangaPartner.visible) return '清除翻译结果';
+    return '翻译本页';
   }
 
-  private async toggleMangaTranslation(system: boolean = false): Promise<void> {
-    if (this.readerModelBusy) return;
-    if (this.manga.status) {
-      this.manga.reset();
+  private onMangaCacheCleared(): void {
+    if (this.nativeViewMode !== 'reader' || this.downloadPageDetached) return;
+    const key = this.mangaRemoval.key;
+    if (!key || this.manga.page.key === key || this.mangaPartner.page.key === key) {
+      this.mangaEnabled = false;
+    }
+    // Cancel pending reads and writes, but leave the other half of a spread
+    // visible when only one image was cleared.
+    this.resetMangaPage(!!key);
+    if (!key) return;
+    if (this.manga.page.key === key) this.manga.reset();
+    if (this.mangaPartner.page.key === key) this.mangaPartner.reset();
+    this.mangaStripPages = this.mangaStripPages.filter((page: MangaPage) => page.key !== key);
+    this.queueMangaTranslation();
+  }
+
+  private async clearMangaPage(page: MangaPage, revision: number): Promise<void> {
+    if (this.mangaRevision !== revision || !this.readerCanTakeInput() || this.downloadPageDetached ||
+      (page.index !== this.nativeReaderPage.pageIndex && page.index !== this.readerAutoPartnerPage()) ||
+      page.generation !== this.readerPageSourceGeneration ||
+      page.uri !== this.readerPreloader.ready(page.index)?.displayUrl) return;
+    if (page.key && !await removeMangaCache(this.abilityFilesDir(), page.key)) {
+      this.toast('未能清除翻译结果，请重试');
       return;
     }
+    if (page.key) {
+      this.mangaRemoval = new MangaRemoval(page.key);
+    } else {
+      // A failed image hash leaves a session-only result without a disk key.
+      this.resetMangaPage(true);
+      if (this.manga.page.matches(page.index, page.generation, page.uri)) this.manga.reset();
+      if (this.mangaPartner.page.matches(page.index, page.generation, page.uri)) this.mangaPartner.reset();
+    }
+    this.toast('已清除本页翻译结果');
+  }
+
+  private promptClearManga(): void {
+    const revision = this.mangaRevision;
+    const page = this.manga.visible ? this.manga.page : this.mangaPartner.page;
+    const partner = this.mangaPartner.page;
+    const both = this.manga.visible && this.mangaPartner.visible && (!page.key || page.key !== partner.key);
+    this.stopReaderAutoTransfer();
+    const buttons: AlertDialogButtonOptions[] = [
+      { value: '取消', fontColor: '#A85474', action: (): void => {} },
+      { value: both ? '清除第 ' + (page.index + 1) + ' 页' : '清除', fontColor: '#A85474',
+        action: (): void => { void this.clearMangaPage(page, revision); } }
+    ];
+    if (both) {
+      buttons.push({ value: '清除第 ' + (partner.index + 1) + ' 页', fontColor: '#A85474',
+        action: (): void => { void this.clearMangaPage(partner, revision); } });
+    } else if (page.partial) {
+      buttons.push({ value: '补译缺失部分', fontColor: '#A85474', action: (): void => {
+        if (revision === this.mangaRevision && this.readerCanTakeInput()) void this.toggleMangaTranslation(false, true);
+      } });
+    }
+    this.getUIContext().showAlertDialog({
+      title: !both && page.partial ? '本页有未完成的翻译' : '清除翻译结果？',
+      message: both ? '选择要清除译文的页面。另一页的译文和原图会保留。' :
+        (page.partial ? '补译会保留已有译文。清除后将显示原图。' : '清除后将显示原图，再次翻译需要重新识别。'),
+      systemMaterial: IMMERSIVE_DIALOG_MATERIAL,
+      buttons: buttons
+    });
+  }
+
+  private promptMangaModel(): void {
+    this.stopReaderAutoTransfer();
+    this.getUIContext().showAlertDialog({
+      title: '尚未安装翻译模型',
+      message: '请前往「我的 → 翻译服务」下载或导入一个模型，即可在本机翻译漫画。',
+      systemMaterial: IMMERSIVE_DIALOG_MATERIAL,
+      buttons: [
+        { value: '取消', fontColor: '#A85474', action: (): void => {} },
+        { value: '去下载', fontColor: '#A85474', action: (): void => {
+          if (this.nativeViewMode !== 'reader' || !this.updatePopupPageVisible || this.downloadPageDetached) return;
+          this.refreshMangaModel();
+          this.readerTranslationPageVisible = true;
+          this.refreshReaderInput();
+        } }
+      ]
+    });
+  }
+
+  // Rapid swipes and the two independent image callbacks of a spread
+  // coalesce here. OCR and the native translation engine each have one slot.
+  private queueMangaTranslation(): void {
+    if (!this.updatePopupPageVisible || this.nativeViewMode !== 'reader') return;
+    clearTimeout(this.mangaTimer);
+    this.mangaTimer = setTimeout(() => {
+      this.mangaTimer = -1;
+      if (!this.updatePopupPageVisible || this.nativeViewMode !== 'reader' || this.downloadPageDetached) return;
+      if (this.fineEnabled()) {
+        this.prepareFineNeighbours();
+        return;
+      }
+      // Readers that have never translated a page need no extra image I/O.
+      if (!this.mangaEnabled && !this.mangaSingle && !this.mangaJobs.busy()) {
+        try {
+          const root = mangaCacheRoot(this.abilityFilesDir());
+          if (!root || !fileIo.accessSync(root)) return;
+        } catch (_) { return; }
+      }
+      void this.restoreMangaStrip();
+      void this.translateVisiblePages();
+    }, this.fineEnabled() ? 120 : this.mangaEnabled || this.mangaSingle ? 240 : 60);
+  }
+
+  // Join only file requests that the reader already owns. A late preload
+  // can still become the visible page, but never resurrect a distant book.
+  private prepareFineNeighbours(): void {
+    const job = this.currentFine();
+    const current = this.nativeReaderPage.pageIndex;
+    if (!job?.enabled || current < 0 || this.shouldShowAppLockOverlay()) return;
+    const partner = this.readerAutoPartnerPage();
+    let first = partner < 0 ? current : Math.min(partner, current);
+    let last = Math.max(current, partner);
+    if (this.readerLayout.continuous && this.mangaStripFirst >= 0 &&
+      current >= this.mangaStripFirst && current <= this.mangaStripLast) {
+      first = this.mangaStripFirst;
+      last = this.mangaStripLast;
+    }
+    // Physical indices already account for the right-to-left Swiper order.
+    const pages = this.fineAheadDirection < 0 ? [first - 1, first - 2, last + 1] :
+      [last + 1, last + 2, first - 1];
+    const generation = this.readerPageSourceGeneration;
+    const dir = this.abilityFilesDir();
+    const language = this.nativeDetail.language || job.record.language || '';
+    const tone = [this.readerLayout.brightness, this.readerLayout.contrast, this.readerLayout.exposure];
+    for (const index of pages) {
+      const regions = job.sheets[index]?.regions;
+      if (!regions?.length) continue;
+      const existing = this.readerPreloader.existing(index);
+      if (!existing) continue;
+      existing.then((image: ReaderResolvedPage) => {
+        const uri = image.displayUrl;
+        if (!uri.startsWith('file://')) return;
+        const visible = (): boolean => this.updatePopupPageVisible && !this.downloadPageDetached &&
+          this.nativeViewMode === 'reader' && generation === this.readerPageSourceGeneration &&
+          Math.abs(current - this.nativeReaderPage.pageIndex) <= 2 && job.enabled &&
+          this.currentFine()?.id === job.id && this.readerPreloader.ready(index)?.displayUrl === uri &&
+          this.readerLayout.brightness === tone[0] && this.readerLayout.contrast === tone[1] &&
+          this.readerLayout.exposure === tone[2] && !this.shouldShowAppLockOverlay();
+        if (visible()) prefetchFinePage(job.id + '/' + generation + '/' + index, uri, dir, regions, language, tone, visible);
+      }).catch(() => {});
+    }
+  }
+
+  // Strip rows beyond the first are visible too, but should never trigger
+  // fresh OCR from a manual request for the current page.
+  private async restoreMangaStrip(): Promise<void> {
+    const generation = this.readerPageSourceGeneration;
+    const first = this.mangaStripFirst;
+    const last = Math.min(this.mangaStripLast, this.readerPageDataSource.totalCount() - 1);
+    if (!this.readerLayout.continuous || first < 0 || first > last) {
+      this.mangaStripAttempt = '';
+      if (this.mangaStripPages.length) this.mangaStripPages = [];
+      return;
+    }
+    const rows: MangaPage[] = [];
+    for (let index = first; index <= last; index++) {
+      if (index === this.nativeReaderPage.pageIndex) continue;
+      const uri = this.readerPreloader.ready(index)?.displayUrl;
+      if (uri?.startsWith('file://')) rows.push(new MangaPage(index, generation, uri));
+    }
+    const attempt = JSON.stringify(rows);
+    if (attempt === this.mangaStripAttempt) return;
+    this.mangaStripAttempt = attempt;
+    const revision = this.mangaRevision;
+    const pages: MangaPage[] = [];
+    for (const row of rows) {
+      const page = this.mangaStripPages.find((item: MangaPage) => item.matches(row.index, generation, row.uri)) ??
+        await MangaPage.cached(this.abilityFilesDir(), row.index, generation, row.uri);
+      if (revision !== this.mangaRevision || attempt !== this.mangaStripAttempt || !this.updatePopupPageVisible ||
+        !this.readerLayout.continuous || this.readerPreloader.ready(row.index)?.displayUrl !== row.uri) return;
+      if (page.regions.length) pages.push(page);
+    }
+    this.mangaStripPages = pages;
+  }
+
+  private attachFineQueue(): void {
+    const context = this.uiAbilityContext();
+    if (!context || this.downloadPageDetached) return;
+    if (!this.fineHost) {
+      this.fineHost = {
+        path: (record: LocalGalleryRecord, index: number): string => {
+          const item = this.findDownloadItem(record.gid, record.site);
+          if (!item || item.token !== record.token) return '';
+          if (item.status !== DOWNLOAD_STATUS_DONE) return '';
+          return this.existingDownloadPath(item, index);
+        },
+        ids: (record: LocalGalleryRecord): string[] => {
+          const item = this.findDownloadItem(record.gid, record.site);
+          return item && item.token === record.token ? existingGalleryIndex(item)?.ids || [] : [];
+        }
+      };
+    }
+    fineJobs.load(context.filesDir);
+    if (this.updatePopupPageVisible) {
+      this.restoreFineCreation();
+      fineJobs.attach(this.fineHost);
+    }
+  }
+
+  private trackFineCreation(id: string): void {
+    if (!id || this.fineCreationId === id) return;
+    this.fineCreationId = id;
+    this.refreshReaderInput();
+    this.refreshFineCreation();
+  }
+
+  private restoreFineCreation(): void {
+    if (this.fineCreationId) {
+      this.refreshFineCreation();
+      return;
+    }
+    const job = fineJobs.list().find((row: FineJob) => fineCreating(row) &&
+      (!this.showcaseMode || this.isShowcaseGallery(row.record)));
+    if (job) this.trackFineCreation(job.id);
+  }
+
+  private refreshFineCreation(): void {
+    if (!this.updatePopupPageVisible || this.downloadPageDetached || this.shouldShowAppLockOverlay()) return;
+    if (!this.fineCreationId) {
+      if (this.myPage === MY_PAGE_FINE && this.nativeViewMode === 'list') this.restoreFineCreation();
+      return;
+    }
+    const job = fineJobs.list().find((row: FineJob) => row.id === this.fineCreationId &&
+      (!this.showcaseMode || this.isShowcaseGallery(row.record)));
+    if (job && fineCreating(job)) {
+      this.fineCreationPhase = job.phase;
+      this.fineCreationPercent = job.percent || 0;
+      return;
+    }
+    this.fineCreationId = '';
+    this.refreshReaderInput();
+    if (!job || job.state === 'paused' || job.state === 'stopping' || job.state === 'cancelled') return;
+    let title = '精翻任务已创建';
+    let message = 'Grok 已接收全部翻译请求。现在可以退出或最小化应用。';
+    if (job.state === 'failed' || job.error) {
+      title = '精翻任务创建未完成';
+      message = job.error + '\n可在「我的 → 精翻」查看详情或重试。';
+    } else {
+      if (job.state === 'done') {
+        title = '精翻已完成';
+        message = '精翻已完成。';
+      } else if (fineLettering(job)) {
+        title = '准备本地嵌字';
+        message = job.reused === job.record.pages ? '已复用全部译文，未提交新请求。' : '已收齐译文。';
+      } else if (job.fileBatch && job.batchId) {
+        message = 'Grok 已创建文件批次，正在导入翻译请求。现在可以退出或最小化应用。';
+      } else if (job.waitingWave && job.submitted + job.reused < job.record.pages) {
+        title = '已提交部分页面';
+        message = '当前批次已提交，可以暂时退出。请在批次到期前重新打开应用，收取结果后将继续上传其余页面。上传期间请保持应用在前台。';
+      } else if (job.pending.some((batch: FineBatch) => !batch.session)) {
+        title = '正在核对提交状态';
+        message = '正在核对 Grok 是否已接收全部翻译请求，请保持应用在前台。';
+      }
+      if (job.state !== 'done') {
+        if (job.pending.length > 0 && job.pending.every((batch: FineBatch) => !!batch.session)) {
+          message += '\n' + FINE_QUEUE_NOTICE;
+        }
+        message += fineLettering(job) ? '\n本机会逐页嵌字' : '\n收齐译文后会在本机逐页嵌字';
+        message += '，中断后重新打开应用即可接着处理。';
+      }
+      message += '可在「我的 → 精翻」查看进度和结果。';
+    }
+    this.getUIContext().showAlertDialog({
+      title, subtitle: FINE_SERVICE_NAME, systemMaterial: IMMERSIVE_DIALOG_MATERIAL, message,
+      buttons: [
+        { value: '知道了', fontColor: '#A85474', action: (): void => {} },
+        { value: '前往精翻', fontColor: '#A85474', action: (): void => {
+          if (this.myPage !== MY_PAGE_FINE || this.nativeViewMode !== 'list') this.openFineQueue();
+        } }
+      ]
+    });
+  }
+
+  private openFineQueue(tasks: boolean = false): void {
+    this.openMyPage(MY_PAGE_FINE, '精翻', tasks);
+  }
+
+  private selectInitialFineView(tasks: boolean = false): void {
+    this.fineViewSelectedIndexes = [tasks ? 1 : 0];
+  }
+
+  private currentFine(): FineJob | undefined {
+    if (this.fineRevision < 0 || !this.nativeDetail.gid) return undefined;
+    const job = fineJobs.latest(this.siteMode, this.nativeDetail.gid, this.nativeDetail.token);
+    // An inserted page can shift every subsequent region. Wait for the remap.
+    return job?.record.pages === this.nativeDetail.pages ? job : undefined;
+  }
+
+  private fineAvailable(): boolean {
+    return !!this.currentFine();
+  }
+
+  private fineEnabled(): boolean {
+    return this.currentFine()?.enabled === true;
+  }
+
+  private fineRegions(index: number): MangaRegion[] {
+    const job = this.currentFine();
+    return job?.enabled ? job.sheets[index]?.regions || [] : [];
+  }
+
+  private setFineEnabled(enabled: boolean): void {
+    const job = this.currentFine();
+    if (!job || enabled === job.enabled) return;
+    try { fineJobs.setEnabled(job, enabled); } catch (_) { this.toast('无法保存精翻显示设置'); }
+  }
+
+  private fineBusy(): boolean {
+    if (this.fineRevision < 0) return false;
+    const next = this.nativeDetail.newerVersion;
+    return fineJobs.busy(this.siteMode, this.nativeDetail.gid) || (!!next && fineJobs.busy(this.siteMode, next.gid));
+  }
+
+  private fineBase(): FineJob | undefined {
+    if (this.fineRevision < 0) return undefined;
+    const current = fineJobs.latest(this.siteMode, this.nativeDetail.gid, this.nativeDetail.token);
+    if (current) return current;
+    const parent = /\/g\/(\d+)\/([0-9a-f]+)\/?(?:[?#].*)?$/i.exec(this.nativeDetail.parentUrl);
+    return parent ? fineJobs.latest(this.siteMode, Number(parent[1]), parent[2]) : undefined;
+  }
+
+  private fineUpdateAvailable(): boolean {
+    const base = this.fineBase();
+    if (!base) return false;
+    const detail = this.nativeDetail;
+    if (base.record.gid !== detail.gid || base.record.pages !== detail.pages) return true;
+    const next = detail.newerVersion;
+    return !!next && !fineJobs.latest(this.siteMode, next.gid, next.token);
+  }
+
+  private fineAlert(title: string, message: string, settings: boolean = false): void {
+    if (settings) {
+      this.getUIContext().showAlertDialog({
+        title, subtitle: FINE_SERVICE_NAME, message, systemMaterial: IMMERSIVE_DIALOG_MATERIAL,
+        buttons: [
+          { value: '取消', fontColor: '#A85474', action: (): void => {} },
+          { value: '翻译服务', fontColor: '#A85474', action: (): void => {
+            if (this.nativeViewMode === 'reader') {
+              this.refreshMangaModel();
+              this.readerTranslationPageVisible = true;
+              this.refreshReaderInput();
+            } else {
+              this.openMyPage(MY_PAGE_TRANSLATION, '翻译服务');
+            }
+          } }
+        ]
+      });
+    } else {
+      this.getUIContext().showAlertDialog({
+        title, subtitle: FINE_SERVICE_NAME, message, systemMaterial: IMMERSIVE_DIALOG_MATERIAL,
+        confirm: { value: '知道了', fontColor: '#A85474', action: (): void => {} }
+      });
+    }
+  }
+
+  private startFine(update: boolean = false): void {
+    if (this.fineChecking || this.fineCreationId || this.fineBusy()) return;
+    void this.confirmFine(update);
+  }
+
+  @Builder
+  private FinePrompt(dialog: FineDialog): void {
+    FineConfirmPanel(dialog);
+  }
+
+  private showFinePrompt(options: FineConfirmOptions): void {
+    const dialog = new FineDialog(options);
+    dialog.open(this.getUIContext(), () => { this.FinePrompt(dialog); });
+  }
+
+  private confirmFineLanguage(message: string): Promise<boolean> {
+    return new Promise<boolean>((resolve) => {
+      this.showFinePrompt({
+        hint: message, accept: '继续精翻',
+        onCancel: (): void => resolve(false),
+        onAccept: (): void => resolve(true)
+      });
+    });
+  }
+
+  private downloadFineLabel(item: DownloadQueueItem): string {
+    const job = fineJobs.latest(item.site, item.gid, item.token);
+    if (job?.record.pages === Math.max(item.pages, item.total)) return '查看精翻';
+    return fineJobs.busy(item.site, item.gid) ? '查看精翻任务' : '精翻';
+  }
+
+  private downloadFineCurrent(item: DownloadQueueItem): boolean {
+    if (!this.shouldShowDownloadNavigationMenu() || this.effectiveDownloadViewMode() !== DOWNLOAD_VIEW_DOWNLOADED) return false;
+    const live = this.findDownloadItem(item.gid, item.site);
+    return !!live && live.status === DOWNLOAD_STATUS_DONE && live.token === item.token &&
+      live.createdAt === item.createdAt && live.downloadDir === item.downloadDir && live.imageQuality === item.imageQuality &&
+      Math.max(live.pages, live.total) === Math.max(item.pages, item.total);
+  }
+
+  private async openDownloadFine(item: DownloadQueueItem, order: string[]): Promise<void> {
+    if (this.fineChecking || this.fineCreationId || !this.updatePopupPageVisible || this.downloadPageDetached ||
+      this.shouldShowAppLockOverlay() || !this.downloadFineCurrent(item)) return;
+    const job = fineJobs.latest(item.site, item.gid, item.token);
+    if (job && job.record.pages === Math.max(item.pages, item.total)) {
+      if (!job.enabled) {
+        try { fineJobs.setEnabled(job, true); } catch (_) {
+          this.toast('无法保存精翻显示设置');
+          return;
+        }
+      }
+      downloadRuntime.readingOrder = order;
+      await this.openStoredGalleryInReader(job.record, true);
+      return;
+    }
+    if (fineJobs.busy(item.site, item.gid)) {
+      this.pushMyPageRoute(MY_PAGE_FINE, '精翻', true);
+      return;
+    }
+    // Freeze the selected download across language, key and cost prompts.
+    // Do not replace the current detail or change the global site selection.
+    await this.confirmFine(!!job, this.cloneDownloadItem(item));
+  }
+
+  private async confirmFine(update: boolean, download?: DownloadQueueItem): Promise<void> {
+    const site = download?.site ?? this.siteMode;
+    const original = download ? this.createNativeDetailFromRecord(download) : this.nativeDetail;
+    if (download) original.pages = Math.max(download.pages, download.total);
+    const base = update ? (download ? fineJobs.latest(site, original.gid, original.token) : this.fineBase()) : undefined;
+    const current = (): boolean => this.updatePopupPageVisible && !this.downloadPageDetached &&
+      !this.shouldShowAppLockOverlay() && (download ? this.downloadFineCurrent(download) &&
+        fineJobs.latest(site, original.gid, original.token)?.id === base?.id :
+        this.siteMode === site && this.nativeDetail.gid === original.gid && this.nativeDetail.token === original.token &&
+        (this.nativeViewMode === 'reader' || this.nativeViewMode === 'detail'));
+    this.fineChecking = true;
+    try {
+      let target = original;
+      if (update) {
+        try {
+          for (let step = 0; step < 8 && target.newerVersion; step++) {
+            const next = target.newerVersion;
+            const request: NativeGallerySummary = {
+              gid: next.gid, token: next.token, title: '', titleJpn: '', thumb: '', categoryLabel: '',
+              posted: '', uploader: '', rating: 0, pages: 0, simpleTags: [], simpleLanguage: '',
+              detailUrl: EhUrl.galleryDetail(site, next.gid, next.token)
+            };
+            target = await NativeEhClient.fetchGalleryDetail(site, request);
+            if (!current()) return;
+            if (this.showcaseMode && !this.isShowcaseGallery(target)) {
+              this.toast(SHOWCASE_HIDDEN_MESSAGE);
+              return;
+            }
+            if (target.gid !== next.gid || target.token !== next.token) throw new Error();
+          }
+          if (target.newerVersion || !base) throw new Error();
+        } catch (_) {
+          this.fineAlert('无法确认画廊更新', '请检查站点网络和登录状态，重新打开画廊后再试。');
+          return;
+        }
+        const latest = fineJobs.latest(site, target.gid, target.token);
+        if (latest && latest.record.pages === target.pages) {
+          this.fineAlert('已有新版精翻', '请在「我的 → 精翻 → 已精翻」中查看新版。');
+          return;
+        }
+      }
+      const record = fineRecord(target, site);
+      const background = fineBackground(target);
+      if (!record.gid || !record.pages) {
+        this.fineAlert('无法提交精翻', '请等待画廊信息加载完成后重试。');
+        return;
+      }
+      if (fineJobs.busy(site, record.gid)) {
+        this.openFineQueue(true);
+        return;
+      }
+      if (!current()) return;
+      const warning = fineLanguageWarning(record.language);
+      if (warning) {
+        const proceed = await this.confirmFineLanguage(warning);
+        if (!proceed || !current() || fineJobs.busy(site, record.gid)) return;
+      }
+      if (!this.fineDownloadReady(record)) {
+        this.requestFineDownload(record);
+        return;
+      }
+      const service = await readFineService();
+      const key = service.key;
+      if (!current()) return;
+      if (!key) {
+        this.fineAlert('尚未添加 API Key', '请先在「我的 → 翻译服务」添加 Grok API Key。', true);
+        return;
+      }
+      this.toast('正在检查 Grok API 连接和模型权限');
+      const models = await fineModels(key);
+      if (!current()) return;
+      const selected = service.model ? models.find((item: FineModel) => item.id === service.model) :
+        (models.find((item: FineModel) => item.id === 'grok-4.7') ?? models[0]);
+      if (!selected) {
+        this.fineAlert('精翻模型不可用', '请在「翻译服务」中重新检查 API Key 并选择可用的精翻模型。', true);
+        return;
+      }
+      const model = selected.id;
+      const fingerprint = await fineKeyId(key);
+      if (!current()) return;
+      if (!this.fineHost) throw new Error('下载服务尚未就绪，请稍后重试');
+      let plan: FineUploadPlan;
+      try {
+        plan = await fineUploadPlan(record, this.fineHost, base, selected.context);
+      } catch (error) {
+        if (current()) this.fineAlert('无法准备画廊', (error as Error).message);
+        return;
+      }
+      if (!current()) return;
+      const count = plan.count;
+      const files = count > 0 && plan.files;
+      const again = !download && this.fineAvailable() && !update;
+      this.showFinePrompt({
+        accept: update ? '更新精翻' : (again ? '重新精翻' : '确认提交'),
+        files, reuse: count === 0,
+        hint: count === 0 ? '预计全部复用已有译文，无需上传图片或付费。' : '',
+        onAccept: (): void => {
+          if (!current()) return;
+          try {
+            if (!this.fineDownloadReady(record)) {
+              this.fineAlert('下载状态已变化', '请先在「下载」中确认画廊完整，再创建精翻任务。');
+              return;
+            }
+            this.trackFineCreation(fineJobs.create(record, background, fingerprint, original.gid, base, model,
+              count === 0, files, selected.context));
+          } catch (error) {
+            this.fineAlert('无法提交精翻', (error as Error).message);
+          }
+        }
+      });
+    } catch (error) {
+      if (current()) this.fineAlert('精翻检查失败', (error as Error).message || '无法连接 Grok API，请检查网络。', true);
+    } finally {
+      this.fineChecking = false;
+    }
+  }
+
+  private fineActionLabel(): string {
+    if (this.fineBusy()) return '精翻中';
+    return this.fineAvailable() || this.fineUpdateAvailable() ? '重新精翻' : '精翻';
+  }
+
+  private fineActionSubtitle(): string {
+    if (this.fineBusy()) return '查看任务';
+    if (this.fineUpdateAvailable()) return '有更新';
+    return this.fineAvailable() ? '已完成' : '简体中文';
+  }
+
+  private requestFineTranslation(): void {
+    if (this.fineBusy()) {
+      this.openFineQueue(true);
+      return;
+    }
+    this.startFine(this.fineUpdateAvailable());
+  }
+
+  private toggleReaderFine(): void {
+    if (!this.fineAvailable()) {
+      this.requestFineTranslation();
+      return;
+    }
+    this.setFineEnabled(!this.fineEnabled());
+  }
+
+  private readerFineUpdated(): void {
+    // A job may finish while a reader is open, including in another window.
+    // Keep any existing offline results for switching back, but stop new OCR.
+    if (this.nativeViewMode !== 'reader' || this.downloadPageDetached || !this.fineEnabled()) return;
+    if (this.mangaEnabled || this.mangaSingle || this.mangaJobs.busy()) {
+      this.mangaEnabled = false;
+      this.resetMangaPage(true);
+    }
+    this.queueMangaTranslation();
+  }
+
+  private readerOfflineSelected(): boolean {
+    return !this.fineEnabled() && (this.manga.visible || this.mangaPartner.visible);
+  }
+
+  private readerOfflinePages(): MangaPage[] {
+    if (this.fineEnabled()) return [];
+    return (this.manga.visible ? [this.manga.page] : new Array<MangaPage>())
+      .concat(this.mangaPartner.visible ? [this.mangaPartner.page] : [], this.mangaStripPages);
+  }
+
+  // Evicting a preload on a turn does not invalidate its pending translation.
+  // Replacing the image or leaving this reader does.
+  private validMangaSource(page: MangaPage): boolean {
+    if (!this.updatePopupPageVisible || this.downloadPageDetached || this.nativeViewMode !== 'reader' ||
+      page.generation !== this.readerPageSourceGeneration) return false;
+    const loaded = this.readerPreloader.ready(page.index);
+    return !loaded || loaded.displayUrl === page.uri;
+  }
+
+  private async translateMangaAhead(first: number, revision: number, model: string, dir: string): Promise<void> {
+    for (let index = first; index < first + 2; index++) {
+      if (!this.mangaEnabled || revision !== this.mangaRevision ||
+        index >= this.readerPageDataSource.totalCount()) return;
+      const preload = this.readerPreloader.existing(index);
+      if (!preload) return;
+      let uri: string;
+      try {
+        uri = (await preload).displayUrl;
+      } catch (_) {
+        return;
+      }
+      if (!uri.startsWith('file://') || !this.mangaEnabled || revision !== this.mangaRevision ||
+        uri !== this.readerPreloader.ready(index)?.displayUrl) return;
+      const page = new MangaPage(index, this.readerPageSourceGeneration, uri);
+      if (!this.validMangaSource(page)) return;
+      await this.mangaJobs.request(page, model, dir, false, () => this.validMangaSource(page));
+    }
+  }
+
+  private async translateVisiblePages(): Promise<void> {
     const index = this.nativeReaderPage.pageIndex;
     const generation = this.readerPageSourceGeneration;
     const uri = this.readerDisplayImageUrl;
-    const stillCurrent = (): boolean => !this.downloadPageDetached && this.appPageVisible && this.nativeViewMode === 'reader' &&
+    const other = this.readerAutoPartnerPage();
+    const second = other >= 0 ? this.readerPreloader.ready(other)?.displayUrl ?? '' : '';
+    const revision = this.mangaRevision;
+    const requested = this.mangaEnabled || this.mangaSingle;
+    const current = (): boolean => revision === this.mangaRevision &&
+      this.updatePopupPageVisible && !this.downloadPageDetached && this.nativeViewMode === 'reader' &&
       index === this.nativeReaderPage.pageIndex && generation === this.readerPageSourceGeneration &&
       uri === this.readerDisplayImageUrl && uri === this.readerPreloader.ready(index)?.displayUrl;
-    if (!uri.startsWith('file://') || !stillCurrent()) {
-      this.toast('请等待本页图片加载完成');
+    if (!uri.startsWith('file://') || !current()) return;
+    const filesDir = this.abilityFilesDir();
+    const model = requested ? mangaModelPath(filesDir, this.mangaModelId) : '';
+    const key = JSON.stringify([index, generation, uri, other, second, model]);
+    if (this.mangaAttempt === key) return;
+    this.mangaAttempt = key;
+    this.mangaJobs.onBusy = (busy: boolean): void => {
+      if (!this.downloadPageDetached) this.mangaWorkerBusy = busy;
+    };
+    this.mangaJobs.onSaved = (page: MangaPage): void => {
+      if (this.readerLayout.continuous && page.index !== this.nativeReaderPage.pageIndex &&
+        page.index >= this.mangaStripFirst && page.index <= this.mangaStripLast) {
+        this.mangaStripAttempt = '';
+        this.mangaStripPages = this.mangaStripPages.filter((old: MangaPage) => old.index !== page.index);
+        void this.restoreMangaStrip();
+      }
+    };
+    if (this.mangaPartner.visible && !this.mangaPartner.page.matches(other, generation, second)) {
+      this.mangaPartner.reset();
+    }
+    const sameSpread = (): boolean => current() && other === this.readerAutoPartnerPage() &&
+      second === this.readerPreloader.ready(other)?.displayUrl;
+    // Register both halves before yielding. Cache hits are independent, but
+    // new dialogue is translated in page order even on a reversed spread.
+    const submit = (slot: MangaSession, page: MangaPage, visible: () => boolean,
+      after?: Promise<string>): Promise<string> => {
+      if (slot.page.matches(page.index, generation, page.uri) && !(requested && slot.page.partial)) {
+        return Promise.resolve('');
+      }
+      return slot.translate(this.mangaJobs, page, model, filesDir, this.mangaSingle,
+        () => this.validMangaSource(page), visible, after);
+    };
+    const spread = second.startsWith('file://') && sameSpread();
+    const primary = new MangaPage(index, generation, uri);
+    const partner = new MangaPage(other, generation, second);
+    const earlier = spread && other < index ? submit(this.mangaPartner, partner, sameSpread) : undefined;
+    const main = submit(this.manga, primary, current, earlier);
+    const paired = spread && other > index ? submit(this.mangaPartner, partner, sameSpread, main) : earlier;
+    let message = await main;
+    const partnerMessage = await paired;
+    if (!current() || this.mangaAttempt !== key || (spread && !sameSpread())) return;
+    if (spread && !this.manga.page.uri) message = this.mangaPartner.page.uri ? '' : message || partnerMessage || '';
+    if (message && current()) this.toast(message);
+    // Only use local preloads after the reader has settled. No extra network fetches.
+    const next = Math.max(index, other) + 1;
+    if (model && this.mangaEnabled && next < this.readerPageDataSource.totalCount() &&
+      this.readerPreloader.existing(next)) {
+      clearTimeout(this.mangaAheadTimer);
+      this.mangaAheadTimer = setTimeout(() => {
+        this.mangaAheadTimer = -1;
+        void this.translateMangaAhead(next, revision, model, filesDir);
+      }, 550);
+    }
+  }
+
+  private async toggleMangaTranslation(automatic: boolean, retry: boolean = false): Promise<void> {
+    const busy = !!this.manga.status || !!this.mangaPartner.status;
+    if (this.mangaEnabled || (!automatic && busy)) {
+      this.mangaEnabled = false;
+      this.resetMangaPage(true);
+      this.queueMangaTranslation();
       return;
     }
-    if (!system && this.manga.page.matches(index, generation, uri)) {
-      this.manga.visible = !this.manga.visible;
+    if (this.mangaJobs.stopping()) {
+      this.toast('正在停止翻译，请稍后重试');
+      return;
+    }
+    if (!automatic && !retry && (this.manga.visible || this.mangaPartner.visible)) {
+      if (this.fineEnabled()) {
+        // A hidden offline result should be revealed before offering to erase it.
+        this.setFineEnabled(false);
+        return;
+      }
+      this.promptClearManga();
+      return;
+    }
+    this.syncMangaModel();
+    if (!this.mangaModelId) {
+      this.promptMangaModel();
       return;
     }
     if (!canIUse('SystemCapability.AI.OCR.TextRecognition')) {
       this.toast('此设备暂不支持鸿蒙文字识别');
       return;
     }
-    this.stopReaderAutoTransfer();
-    const dir = this.abilityFilesDir();
-    this.readerModelReady = hasMangaModel(dir);
-    const model = !system && this.readerModelReady ? mangaModelPath(dir) : undefined;
-    const message = await this.manga.translate(index, generation, uri, model, stillCurrent);
-    if (!stillCurrent()) return;
-    if (message) {
-      this.toast(message);
-    } else if (!model && this.manga.source.matches(index, generation, uri)) {
-      this.mangaSheetVisible = true;
-    }
-  }
-
-  private applyMangaText(source: MangaPage, text: string): string {
-    if (!this.mangaSheetVisible || this.nativeViewMode !== 'reader' || !this.appPageVisible ||
-      !source.matches(this.nativeReaderPage.pageIndex, this.readerPageSourceGeneration, this.readerDisplayImageUrl) ||
-      source.uri !== this.readerPreloader.ready(source.index)?.displayUrl) {
-      return '页面已切换，请重新识别';
-    }
-    try {
-      this.manga.applyText(source, text);
-      this.mangaSheetVisible = false;
-      return '';
-    } catch (error) {
-      return (error as Error).message;
-    }
-  }
-
-  private refreshMangaModel(): void {
-    const context = this.uiAbilityContext();
-    this.readerModelReady = hasMangaModel(this.abilityFilesDir());
-    if (context) void mangaDownload.restore(context);
-  }
-
-  private onModelDownloadChange(): void {
-    if (this.readerModelDownload.active || this.downloadPageDetached || this.nativeViewMode !== 'reader') return;
-    const installed = hasMangaModel(this.abilityFilesDir());
-    if (installed && !this.readerModelReady && this.appPageVisible) this.toast('混元模型已就绪，可使用「翻译本页」');
-    this.readerModelReady = installed;
-  }
-
-  private startMangaDownload(): void {
-    const context = this.uiAbilityContext();
-    if (!context || this.readerModelBusy || this.readerModelDownload.active || this.readerModelReady) return;
-    const wifiOnly = !this.readerModelMobileData;
-    this.readerModelMobileData = false;
-    void mangaDownload.start(context, wifiOnly);
-  }
-
-  private async showMangaLicense(): Promise<void> {
-    const context = this.uiAbilityContext();
-    if (!context) return;
-    try {
-      const notice = await context.resourceManager.getRawFileContent('Tencent-HY-Notice.txt');
-      const agreement = await context.resourceManager.getRawFileContent('Tencent-HY-LICENSE.txt');
-      if (!this.appPageVisible || this.downloadPageDetached || this.nativeViewMode !== 'reader') return;
-      const decoder = util.TextDecoder.create('utf-8');
-      this.getUIContext().showAlertDialog({
-        title: '混元模型许可与使用限制',
-        systemMaterial: IMMERSIVE_DIALOG_MATERIAL,
-        message: decoder.decodeToString(notice) + '\n' + decoder.decodeToString(agreement),
-        primaryButton: { value: '关闭', action: (): void => {} }
-      });
-    } catch (_) {
-      this.toast('无法读取模型许可');
-    }
-  }
-
-  private showMangaModelDialog(remove: boolean): void {
-    const options: AlertDialogParamWithOptions = {
-      title: remove ? '移除离线模型？' : '启用整页离线翻译',
-      systemMaterial: IMMERSIVE_DIALOG_MATERIAL,
-      message: remove ? '将删除应用内的模型副本，释放约 1.13 GB。原文件和漫画会保留。' :
-        '使用鸿蒙文字识别和腾讯混元翻译模型，仅在本机处理本页，不修改原图。请从本地文件选择官方模型（约 1.13 GB）。\n\n' + MANGA_MODEL_NAME,
-      buttons: [
-        { value: '取消', action: (): void => {} },
-        {
-          value: remove ? '移除' : '导入模型',
-          action: (): void => { void this.changeMangaModel(remove); }
-        }
-      ]
-    };
-    this.getUIContext().showAlertDialog(options);
-  }
-
-  private async changeMangaModel(remove: boolean): Promise<void> {
-    const context = this.uiAbilityContext();
-    if (!context || this.readerModelBusy || this.manga.status) return;
-    this.readerModelBusy = true;
-    try {
-      if (remove) {
-        await removeMangaModel(context.filesDir);
-        this.manga.reset();
-      } else if (!await importMangaModel(context)) return;
-    } catch (error) {
-      if (!this.downloadPageDetached && this.appPageVisible) this.toast((error as Error).message);
+    const index = this.nativeReaderPage.pageIndex;
+    const uri = this.readerDisplayImageUrl;
+    const ready = uri.startsWith('file://') && uri === this.readerPreloader.ready(index)?.displayUrl;
+    if (!automatic && !ready) {
+      this.toast('请等待本页图片加载完成');
       return;
-    } finally {
-      if (!this.downloadPageDetached) {
-        this.readerModelReady = hasMangaModel(context.filesDir);
-        this.readerModelBusy = false;
-      }
     }
-    if (this.downloadPageDetached || !this.appPageVisible) return;
-    this.toast(remove ? '已移除模型，恢复系统翻译' : '离线模型已就绪');
+    if (this.fineEnabled()) this.setFineEnabled(false);
+    this.stopReaderAutoTransfer();
+    this.mangaEnabled = automatic;
+    this.mangaSingle = !automatic;
+    if (!ready) return;
+    if (busy) {
+      // Enabling automatic mode while this page is being translated keeps the running job.
+      this.queueMangaTranslation();
+      return;
+    }
+    const generation = this.readerPageSourceGeneration;
+    const other = this.readerAutoPartnerPage();
+    this.manga.visible = this.manga.page.matches(index, generation, uri);
+    this.mangaPartner.visible = other >= 0 &&
+      this.mangaPartner.page.matches(other, generation, this.readerPreloader.ready(other)?.displayUrl ?? '');
+    this.mangaAttempt = '';
+    await this.translateVisiblePages();
   }
 
   private adjustReaderPreloadImageCount(delta: number): void {
@@ -4438,13 +5779,13 @@ struct Index {
       if (!fileIo.accessSync(path)) {
         return;
       }
-      const stat = fileIo.statSync(path);
+      const stat = fileIo.lstatSync(path);
       if (stat.isDirectory()) {
         const names = fileIo.listFileSync(path);
         for (const name of names) {
           this.collectCacheFilesFromPath(`${path}/${name}`, category, result);
         }
-      } else {
+      } else if (stat.isFile()) {
         result.push({
           path,
           size: Math.max(0, stat.size),
@@ -4513,7 +5854,7 @@ struct Index {
       if (!fileIo.accessSync(path)) {
         return;
       }
-      const stat = fileIo.statSync(path);
+      const stat = fileIo.lstatSync(path);
       if (!stat.isDirectory()) {
         return;
       }
@@ -4610,6 +5951,11 @@ struct Index {
 
   private clearManagedCacheCategory(category: string, label: string): void {
     const files = this.collectManagedCacheFiles(category);
+    // Keep saved work out of the automatic age and size policy. Only the
+    // explicit translation and all-cache actions remove it.
+    const translations = !category || category === CACHE_CATEGORY_TRANSLATION;
+    const root = translations ? mangaCacheRoot(this.abilityFilesDir()) : '';
+    if (root) this.collectCacheFilesFromPath(root, CACHE_CATEGORY_TRANSLATION, files);
     const result = this.emptyCacheCleanupResult(this.cacheFilesSize(files));
     for (const file of files) {
       if (this.removeCacheFile(file)) {
@@ -4617,9 +5963,15 @@ struct Index {
         result.removedBytes += file.size;
       }
     }
+    if (translations) {
+      if (root) this.removeEmptyCacheDirectories(root);
+      this.mangaRemoval = new MangaRemoval();
+    }
     this.removeEmptyManagedCacheDirectories(category);
     this.refreshCacheMemoryAfterCleanup(category);
     this.cacheMaintenanceStatus = `${label}已清理 ${this.formatCacheSize(result.removedBytes)}`;
+    const failed = files.length - result.removedFiles;
+    if (failed > 0) this.cacheMaintenanceStatus += `，${failed} 个文件清理失败`;
     this.readerCacheStatus = this.cacheMaintenanceStatus;
     this.toast(this.cacheMaintenanceStatus);
   }
@@ -5053,11 +6405,10 @@ struct Index {
 
   private showCloudFavoriteLoginPrompt(): void {
     this.showLoginPrompt(LOGIN_GATE_CLOUD_FAVORITE_MESSAGE);
-    this.toast('登录后才能使用云端收藏夹');
   }
 
   private showWatchedLoginPrompt(): void {
-    this.showLoginPrompt('登录后才能使用关注页。请先使用网页登录或导入 Cookie。', true);
+    this.showLoginPrompt('登录后才能使用关注页。', true);
   }
 
   private canUseWatchedPage(showPrompt: boolean = true): boolean {
@@ -5398,7 +6749,8 @@ struct Index {
     }
     if (closeOnSuccess && signedIn && !exReady && !this.signInExProbeStarted && !this.isCloudflareChallengeState(url)) {
       this.signInExProbeStarted = true;
-      this.navigateFullScreenWeb(EhUrl.galleryFront(GallerySite.EX), '同步 EX Cookie');
+      this.navigateFullScreenWeb(this.showcaseMode ? EhUrl.uConfig(GallerySite.EX) : EhUrl.galleryFront(GallerySite.EX),
+        '同步 EX Cookie');
       return;
     }
     if (closeOnSuccess && signedIn && !exReady && this.signInExProbeStarted) {
@@ -5474,8 +6826,12 @@ struct Index {
   }
 
   private openFullScreenWeb(url: string, title: string, mode: string): void {
-    void this.applyReaderWindowState(false);
     const nextUrl = this.normalizeUrl(url);
+    if (this.showcaseMode && !showcaseWebPageAllowed(nextUrl)) {
+      this.toast('展示模式下无法打开未筛选的网页');
+      return;
+    }
+    void this.applyReaderWindowState(false);
     const params: PageRouteParams = createWebRouteParams(
       this.currentRouteActiveSection(),
       this.currentRouteMyPage(),
@@ -5657,42 +7013,34 @@ struct Index {
     return [
       {
         title: '首页',
-        description: 'Android 主入口页面。',
         url: EhUrl.home(this.siteMode)
       },
       {
         title: '热门',
-        description: '热门画廊入口。',
         url: EhUrl.popular(this.siteMode)
       },
       {
-        title: '收藏',
-        description: '站点收藏列表。',
+        title: '站点收藏',
         url: EhUrl.favorites(this.siteMode)
       },
       {
         title: '关注',
-        description: '关注标签和订阅列表。',
         url: EhUrl.watched(this.siteMode)
       },
       {
         title: '我的标签',
-        description: '账号标签管理页面。',
         url: EhUrl.myTags(this.siteMode)
       },
       {
-        title: 'UConfig',
-        description: '账号站点配置页面。',
+        title: '站点设置（UConfig）',
         url: EhUrl.uConfig(this.siteMode)
       },
       {
-        title: '登录',
-        description: 'Android 使用的论坛登录流程。',
+        title: '论坛登录',
         url: EhUrl.signIn()
       },
       {
         title: '资讯',
-        description: 'EH 站点资讯。',
         url: EhUrl.news()
       }
     ];
@@ -5705,7 +7053,6 @@ struct Index {
     this.resetMyRemoteState();
     if (nextSite === GallerySite.EX && !this.canUseNativeSite(nextSite)) {
       this.showLoginPrompt();
-      this.toast('EXHentai 需要登录或导入 Cookie');
     } else if (nextSite === GallerySite.E) {
       this.loginGateVisible = false;
     }
@@ -5769,7 +7116,7 @@ struct Index {
     const filtered = this.bookmarks.filter((item: BookmarkItem) => item.url !== nextUrl);
     const nextBookmark: BookmarkItem = { title: nextTitle, url: nextUrl };
     this.animateManagedListChange((): void => {
-      this.bookmarks = [nextBookmark, ...filtered].slice(0, 24);
+      this.bookmarks = [nextBookmark, ...filtered].slice(0, 10000);
     });
     this.saveBookmarks();
     this.toast('书签已保存');
@@ -5874,7 +7221,8 @@ struct Index {
   }
 
   private showLoginPrompt(message: string = LOGIN_GATE_DEFAULT_MESSAGE, keepSiteOnDismiss: boolean = false): void {
-    this.loginGateMessage = message;
+    this.loginGateMessage = message.length === 0 && this.siteMode === GallerySite.EX ?
+      '访问里站需要登录或导入有效 EX Cookie。' : message;
     this.loginGateKeepSiteOnDismiss = keepSiteOnDismiss;
     this.loginGateVisible = true;
   }
@@ -6093,6 +7441,7 @@ struct Index {
   }
 
   private closeSearchResultsPage(): void {
+    this.invalidateSearchRequests();
     this.clearTagSearchReturnDetail();
     this.searchResultsActive = false;
     this.searchFiltersExpanded = true;
@@ -6101,6 +7450,8 @@ struct Index {
   }
 
   private resetNativeState(): void {
+    this.invalidateSearchRequests();
+    this.detailRequest++;
     this.homeListLoadSerial++;
     this.favoriteListLoadSerial++;
     this.stopReaderRuntimeState();
@@ -6493,8 +7844,7 @@ struct Index {
 
   private openWatchedTagSheet(): void {
     if (!this.hasCurrentSiteCredential()) {
-      this.showLoginPrompt('登录后才能管理关注标签。请先使用网页登录或导入 Cookie。', true);
-      this.toast('登录后才能管理关注标签');
+      this.showLoginPrompt('登录后才能管理关注标签。', true);
       return;
     }
     this.clearWatchedTagDrafts();
@@ -6798,10 +8148,18 @@ struct Index {
     return merged;
   }
 
+  private visibleTopListEntries(entries: NativeTopListEntry[]): NativeTopListEntry[] {
+    if (!this.showcaseMode) return entries;
+    // Non-gallery rankings (e.g. uploaders) carry neither a gallery ID nor a cover.
+    return entries.filter((entry: NativeTopListEntry): boolean =>
+      (entry.gid <= 0 && !entry.thumb && !/\/(?:g|s)\//i.test(entry.url)) ||
+      this.isShowcaseGallery(entry));
+  }
+
   private applyTopListEntryPage(result: NativeTopListEntryPageResult): void {
     this.topListEntrySupported = true;
     this.topListEntryRawResults = result.items;
-    this.topListEntryResults = result.items;
+    this.topListEntryResults = this.visibleTopListEntries(result.items);
     this.topListEntryListUrl = result.requestUrl;
     this.topListEntryFirstUrl = result.firstUrl;
     this.topListEntryPrevUrl = result.prevUrl;
@@ -6813,7 +8171,7 @@ struct Index {
   private appendTopListEntryPage(result: NativeTopListEntryPageResult): void {
     this.topListEntrySupported = true;
     this.topListEntryRawResults = this.appendTopListEntryItems(this.topListEntryRawResults, result.items);
-    this.topListEntryResults = this.topListEntryRawResults;
+    this.topListEntryResults = this.visibleTopListEntries(this.topListEntryRawResults);
     this.topListEntryListUrl = result.requestUrl;
     this.topListEntryNextUrl = result.nextUrl;
     this.topListEntryLastUrl = result.lastUrl;
@@ -6901,7 +8259,7 @@ struct Index {
     }
   }
 
-  private async loadMoreTopListGalleryList(): Promise<void> {
+  private async loadMoreTopListGalleryList(keepDetail: boolean = false): Promise<void> {
     if (!this.topListGallerySupported || this.topListGalleryUnsupported) {
       return;
     }
@@ -6917,7 +8275,9 @@ struct Index {
     this.topListGalleryLoading = true;
     this.topListGalleryLoadingMessage = '正在加载下一页...';
     this.topListGalleryError = '';
-    this.nativeViewMode = 'list';
+    if (!keepDetail) {
+      this.nativeViewMode = 'list';
+    }
     try {
       await this.loadGalleryListBatch(nextUrl, (result: NativeGalleryListResult, _pageIndex: number): void => {
         this.appendTopListGalleryList(result);
@@ -7037,7 +8397,7 @@ struct Index {
     let queuedCount = 0;
     for (const group of detail.groups) {
       for (const period of group.periods) {
-        for (const entry of period.entries) {
+        for (const entry of this.visibleTopListEntries(period.entries)) {
           if (entry.thumb.length === 0 || seenUrls.indexOf(entry.thumb) >= 0) {
             continue;
           }
@@ -7227,7 +8587,7 @@ struct Index {
         title: entry.title,
         titleJpn: '',
         thumb: entry.thumb,
-        categoryLabel: '',
+        categoryLabel: entry.categoryLabel || '',
         posted: '',
         uploader: '',
         rating: -1,
@@ -7253,40 +8613,443 @@ struct Index {
     void this.searchNative();
   }
 
+  private openUtility(page: string): void {
+    if (this.utilityBusy) { this.toast('请等待当前操作完成'); return; }
+    this.utilityMessage = '';
+    if (page === 'image') {
+      // A dismissed sheet can reopen while its previous upload is pending.
+      this.imageSearchSerial++;
+      this.imageSearchLoading = false;
+      this.imageSearchSimilar = this.defaultSimilarImages;
+      this.imageSearchCovers = this.defaultCoverSearch;
+      this.imageSearchError = '';
+    }
+    this.utilityPage = page;
+    this.utilityVisible = true;
+  }
+
+  private changeUtility(page: string): void {
+    this.getUIContext().animateTo({ duration: 240, curve: Curve.EaseOut }, (): void => {
+      this.utilityMessage = '';
+      this.utilityPage = page;
+    });
+  }
+
+  private utilityTitle(): string {
+    if (this.utilityPage === 'image') { return '以图搜图'; }
+    if (this.utilityPage === 'comment') { return this.editingCommentId > 0 ? '编辑评论' : '发表评论'; }
+    if (this.utilityPage === 'restore') { return '确认合并'; }
+    if (this.utilityPage === 'nearby') { return 'Wi-Fi 直连迁移'; }
+    return '资料库工具';
+  }
+
+  private composeComment(comment?: NativeGalleryComment): void {
+    if (this.utilityBusy || !this.ensureNativeSiteReady()) { return; }
+    const id = comment?.id || 0;
+    if (this.commentGallery !== this.nativeDetail.gid || id !== this.editingCommentId) {
+      this.commentDraft = comment?.body || '';
+    }
+    this.commentGallery = this.nativeDetail.gid;
+    this.editingCommentId = id;
+    this.openUtility('comment');
+  }
+
+  private async sendComment(): Promise<void> {
+    if (this.utilityBusy || !this.commentDraft.trim() || this.commentGallery !== this.nativeDetail.gid) { return; }
+    const targetGid = this.nativeDetail.gid;
+    const site = this.siteMode;
+    this.utilityBusy = true;
+    this.utilityMessage = '';
+    try {
+      await NativeEhClient.submitGalleryComment(this.siteMode, this.nativeDetail,
+        this.commentDraft.trim(), this.editingCommentId);
+      this.commentDraft = '';
+      this.commentGallery = 0;
+      this.utilityVisible = false;
+      this.toast(this.editingCommentId ? '评论已更新' : '评论已发布');
+      if (site === this.siteMode && targetGid === this.nativeDetail.gid) {
+        await this.loadNativeAllComments();
+      }
+    } catch (error) {
+      this.utilityMessage = this.readableErrorMessage(error, '提交失败，请检查登录状态');
+    } finally { this.utilityBusy = false; }
+  }
+
+  private acceptImportedImage(uri: string): void {
+    if (this.utilityBusy || this.imageSearchLoading) { return; }
+    this.openUtility('image');
+    void this.prepareSearchImage(uri);
+  }
+
+  private imageSearchCurrent(serial: number, fromSheet: boolean, site: string): boolean {
+    return serial === this.imageSearchSerial && !this.downloadPageDetached && this.siteMode === site &&
+      (!fromSheet || (this.utilityVisible && this.utilityPage === 'image'));
+  }
+
+  private async prepareSearchImage(uri: string): Promise<void> {
+    const serial = ++this.imageSearchSerial;
+    const fromSheet = this.utilityVisible;
+    const site = this.siteMode;
+    this.imageSearchLoading = true;
+    this.imageSearchError = '';
+    this.imageSearchPath = '';
+    const target = this.abilityFilesDir() + '/image-search-' + Date.now() + '-' + serial + '.jpg';
+    try {
+      await searchJpeg(uri, target);
+      if (!this.imageSearchCurrent(serial, fromSheet, site)) {
+        this.removePathRecursive(target);
+        return;
+      }
+      this.imageSearchPath = target;
+      this.scheduleCacheMaintenance();
+    } catch (error) {
+      if (this.imageSearchCurrent(serial, fromSheet, site)) {
+        this.imageSearchError = '无法读取图片，请选择其他图片';
+      }
+    } finally {
+      if (serial === this.imageSearchSerial) { this.imageSearchLoading = false; }
+    }
+  }
+
+  private async useGalleryCover(): Promise<void> {
+    if (this.utilityBusy || this.imageSearchLoading) { return; }
+    this.openUtility('image');
+    const serial = this.imageSearchSerial;
+    const site = this.siteMode;
+    this.imageSearchCovers = true;
+    this.imageSearchSimilar = true;
+    this.imageSearchPath = '';
+    this.imageSearchLoading = true;
+    this.imageSearchError = '';
+    try {
+      const cover = this.nativeDetail.cover;
+      const cached = this.galleryImageDisplayUrl(cover);
+      const file = cached.startsWith('file://') ? cached : await this.downloadGalleryImageToCache(cover, this.nativeDetail.detailUrl);
+      if (this.imageSearchCurrent(serial, true, site)) {
+        await this.prepareSearchImage(file);
+      }
+    } catch (error) {
+      if (this.imageSearchCurrent(serial, true, site)) {
+        this.imageSearchError = '无法加载封面，请检查网络';
+      }
+    } finally {
+      if (serial === this.imageSearchSerial) { this.imageSearchLoading = false; }
+    }
+  }
+
+  private importLocalBookUri(uri: string): void {
+    if (this.utilityBusy) { return; }
+    this.openUtility('library');
+    void this.runLibraryTask('archive', uri);
+  }
+
+  private checkImportActive(): void {
+    if (this.importCancelled || this.downloadPageDetached) { throw new Error('已取消导入，原文件已保留'); }
+  }
+
+  private async addLocalBook(context: common.UIAbilityContext, uri: string, folder: boolean): Promise<void> {
+    if (!await this.preparePublicDownloadDirectory(context)) { throw new Error('请先授权公共下载目录'); }
+    this.checkImportActive();
+    const title = new fileUri.FileUri(uri).name.replace(/\.(zip|cbz)$/i, '') || '本地画廊';
+    let gid = Date.now();
+    while (this.findDownloadItem(gid, GallerySite.E)) { gid++; }
+    const record: LocalGalleryRecord = { gid, title, token: 'offline', titleJpn: '', cover: '',
+      detailUrl: 'local://book/' + gid, site: GallerySite.E, uploader: '', categoryLabel: '本地', posted: this.nowLabel(),
+      pages: 0, language: '', rating: 0 };
+    const item = this.toDownloadItem(record, DOWNLOAD_STATUS_DONE, this.nowLabel(), '本地导入');
+    const directory = this.galleryDownloadDir(item);
+    if (!directory) { throw new Error('无法创建画廊目录'); }
+    const temp = await fileIo.mkdtemp(context.cacheDir + '/import-XXXXXX');
+    const parent = this.downloadRoot();
+    let staging = '';
+    try {
+      staging = await fileIo.mkdtemp(parent + '/.import-XXXXXX');
+      const pages = await importPages(uri, folder, temp, staging,
+        (message: string): void => {
+          this.checkImportActive();
+          this.utilityMessage = message;
+        });
+      this.checkImportActive();
+      item.pages = pages.length;
+      item.total = pages.length;
+      item.downloaded = pages.length;
+      item.downloadDir = directory;
+      item.cover = this.fileUri(directory + '/' + pages[0].split('/').pop());
+      item.imageQuality = 'compressed';
+      if (!writeGalleryDirectoryIdentity(staging, this.galleryDirectoryIdentity(item))) {
+        throw new Error('无法写入画廊索引');
+      }
+      await writeBytes(staging + '/.e-harmony-book.json', new util.TextEncoder().encodeInto(JSON.stringify(item)).buffer as ArrayBuffer);
+      this.checkImportActive();
+      this.canCancelImport = false;
+      if (fileIo.accessSync(directory)) { throw new Error('目标目录已存在，请重试'); }
+      await fileIo.rename(staging, directory);
+      staging = '';
+      this.replaceDownloadItem(item);
+      this.utilityMessage = this.showcaseMode ? '导入成功，关闭展示模式后可阅读本地画廊' :
+        `已导入《${title}》· ${pages.length} 页，可在已下载中阅读`;
+    } finally {
+      if (staging) { await discardTemporaryDirectory(staging); }
+      await discardTemporaryDirectory(temp);
+    }
+  }
+
+  private async exportLocalBook(item: DownloadQueueItem): Promise<void> {
+    const context = this.uiAbilityContext();
+    if (!context || this.utilityBusy) { return; }
+    this.openUtility('library');
+    this.utilityBusy = true;
+    this.utilityMessage = '正在打包图片…';
+    try {
+      const paths: string[] = [];
+      for (let i = 0; i < Math.max(item.pages, item.total); i++) {
+        paths.push(this.existingDownloadPath(item, i));
+        if (i % 25 === 0) {
+          await new Promise<void>((resolve: () => void): void => { setTimeout(resolve, 1); });
+        }
+      }
+      const saved = await exportPages(context, galleryDirectorySegment(item.title, item.gid), paths);
+      this.utilityMessage = saved ? '已导出 CBZ' : '';
+    } catch (error) {
+      this.utilityMessage = this.readableErrorMessage(error, '导出失败，请检查可用空间');
+    } finally { this.utilityBusy = false; }
+  }
+
+  private async scanLibrary(): Promise<void> {
+    if (!await this.preparePublicDownloadDirectory()) { throw new Error('下载目录不可用'); }
+    const root = this.downloadRoot();
+    const found: DownloadQueueItem[] = [];
+    const keys = new Set<string>();
+    let skipped = 0;
+    for (const name of await fileIo.listFile(root)) {
+      if (name.startsWith('.')) { continue; }
+      const dir = root + '/' + name;
+      try {
+        if (!(await fileIo.lstat(dir)).isDirectory()) { continue; }
+        const manifest = dir + '/.e-harmony-book.json';
+        const marker = dir + '/.e-harmony-gallery.json';
+        const csv = dir + '/.ehviewer';
+        let value: LocalGalleryRecord | undefined = undefined;
+        let quality = 'compressed';
+        let label = DOWNLOAD_DEFAULT_LABEL;
+        if (fileIo.accessSync(manifest) && (await fileIo.lstat(manifest)).isFile() && fileIo.statSync(manifest).size < 1048576) {
+          const row = JSON.parse(await fileIo.readText(manifest)) as Record<string, Object>;
+          value = safeRecord(row, true);
+          if (row['imageQuality'] === 'original') { quality = 'original'; }
+          if (typeof row['label'] === 'string') { label = String(row['label']); }
+        } else if (fileIo.accessSync(csv) && (await fileIo.lstat(csv)).isFile() && fileIo.statSync(csv).size < 1048576) {
+          const cells = (await fileIo.readText(csv)).split(/\r?\n/)[1].split(',');
+          const site = fileIo.accessSync(marker) && (await fileIo.lstat(marker)).isFile() &&
+            fileIo.statSync(marker).size < 4096 ? (JSON.parse(await fileIo.readText(marker)) as GalleryDirectoryIdentity).site : this.siteMode;
+          const legacy: LocalGalleryRecord = { gid: Number(cells[0]), token: cells[1], title: cells[2], titleJpn: cells[3],
+            cover: cells[4], detailUrl: 'legacy', site, uploader: cells[7], categoryLabel: cells[5], posted: cells[6],
+            pages: Number(cells[19]), language: cells[10], rating: Number(cells[8]) };
+          value = safeRecord(JSON.parse(JSON.stringify(legacy)) as Record<string, Object>);
+        } else { continue; }
+        if (!value || value.pages <= 0) { skipped++; continue; }
+        const key = this.downloadKey(value.gid, value.site);
+        if (keys.has(key) || this.findDownloadItem(value.gid, value.site)) { continue; }
+        const item = this.toDownloadItem(value, DOWNLOAD_STATUS_PAUSED, this.nowLabel(), '从目录恢复', label);
+        item.downloadDir = dir;
+        item.imageQuality = quality;
+        const pages = new Set<number>();
+        for (const file of await fileIo.listFile(dir)) {
+          const match = /^(\d+)\.(jpg|jpeg|png|webp|bmp|gif)$/.exec(file);
+          if (!match || Number(match[1]) < 1 || Number(match[1]) > value.pages) { continue; }
+          const stat = await fileIo.lstat(dir + '/' + file);
+          if (!stat.isFile() || stat.size === 0) { continue; }
+          const page = Number(match[1]);
+          if (this.existingDownloadPath(item, page - 1) !== dir + '/' + file) { continue; }
+          pages.add(page);
+          if (page === 1 && item.token === 'offline') { item.cover = this.fileUri(dir + '/' + file); }
+        }
+        if (!pages.size || (item.token === 'offline' && pages.size !== value.pages)) { skipped++; continue; }
+        item.downloaded = pages.size;
+        item.status = pages.size === value.pages ? DOWNLOAD_STATUS_DONE : DOWNLOAD_STATUS_PAUSED;
+        keys.add(key);
+        found.push(item);
+        this.utilityMessage = `已识别 ${found.length} 本`;
+      } catch (error) { skipped++; }
+    }
+    const fresh = found.filter((item: DownloadQueueItem): boolean => !this.findDownloadItem(item.gid, item.site));
+    for (const item of fresh) {
+      this.ensureDownloadLabelExists(item.label);
+      this.clearDownloadKeyRemoved(this.downloadKey(item.gid, item.site));
+    }
+    if (fresh.length) { this.saveDownloadItems(fresh.concat(this.downloadItemsSource())); }
+    this.utilityMessage = `恢复 ${fresh.length} 本，跳过 ${skipped} 个异常目录`;
+  }
+
+  private libraryBackupText(): string {
+    const backup = new LibraryBackup();
+    backup.bookmarks = this.bookmarks;
+    backup.searches = this.quickSearches;
+    backup.presets = this.readerPresets;
+    backup.tags = this.downloadBookTags;
+    backup.history = this.historyItems.filter((row: HistoryItem): boolean => row.token !== 'offline');
+    backup.favorites = this.localFavorites.filter((row: LocalGalleryRecord): boolean => row.token !== 'offline');
+    backup.progress = readerProgressSnapshot(this.readerProgressByGallery);
+    for (const item of this.downloadItemsSource()) {
+      if (item.token === 'offline' || item.status === DOWNLOAD_STATUS_DELETED) { continue; }
+      const row = safeRecord(JSON.parse(JSON.stringify(item)) as Record<string, Object>);
+      if (row) {
+        backup.downloads.push(row);
+        backup.groups[bookKey(item)] = item.label;
+      }
+    }
+    if (this.settingsStore) {
+      const keys = Object.keys(this.settingsStore.getAllSync());
+      for (const key of keys) {
+        if (/^reader_layout_ex?-\d+$/.test(key)) {
+          try { backup.layouts[key.slice(14)] = JSON.parse(this.readString(key, '{}')) as ReaderLayout; } catch (_) {}
+        }
+        if (/^reader_marks_ex?-\d+$/.test(key)) {
+          try { backup.notes[key.slice(13)] = JSON.parse(this.readString(key, '[]')) as ReaderNote[]; } catch (_) {}
+        }
+      }
+    }
+    return JSON.stringify(backup);
+  }
+
+  private previewLibraryJson(json: string): void {
+    try {
+      this.pendingBackup = parseLibraryBackup(json);
+      this.changeUtility('restore');
+    } catch (error) {
+      this.utilityMessage = '备份格式无法识别，请选择本应用导出的 JSON';
+    }
+  }
+
+  private async mergeLibrary(): Promise<void> {
+    const backup = this.pendingBackup;
+    if (!backup || !this.localDao) { throw new Error('资料库尚未就绪'); }
+    const urls = new Set<string>(this.bookmarks.map((item: BookmarkItem): string => item.url));
+    const searches = new Set<string>(this.quickSearches.map((item: QuickSearchItem): string => item.id));
+    const favorites = new Set<string>(this.localFavorites.map((item: LocalGalleryRecord): string => this.historyKey(item)));
+    const visits = new Set<string>(this.historyItems.map((item: HistoryItem): string => this.historyKey(item)));
+    for (const item of backup.bookmarks) { urls.add(item.url); }
+    for (const item of backup.searches) { searches.add(item.id); }
+    for (const item of backup.favorites) { favorites.add(this.historyKey(item)); }
+    for (const item of backup.history) { visits.add(this.historyKey(item)); }
+    if (Math.max(urls.size, searches.size, favorites.size, visits.size) > LOCAL_LIST_LOAD_LIMIT) {
+      throw new Error('合并后单类记录超过 10000 条，操作已停止');
+    }
+    await this.localDao.mergeLibraryRecords(backup.favorites, backup.history, backup.bookmarks, backup.searches);
+    await this.loadLocalSideData();
+    for (const key of Object.keys(backup.progress)) {
+      if (!this.readerProgressByGallery.has(key)) { this.readerProgressByGallery.set(key, backup.progress[key]); }
+    }
+    this.saveReaderProgressSettings();
+    for (const key of Object.keys(backup.notes)) {
+      const pref = 'reader_marks_' + key;
+      const notes = JSON.parse(this.readString(pref, '[]')) as ReaderNote[];
+      for (const incoming of backup.notes[key]) {
+        if (!notes.some((old: ReaderNote): boolean => old.page === incoming.page)) { notes.push(incoming); }
+      }
+      this.writeValue(pref, JSON.stringify(notes));
+    }
+    const tags = readBookTags(this.readString('download_book_tags', '[]'));
+    const tagged = new Set<string>(tags.map((row: DownloadBookTags): string => row.key));
+    for (const item of backup.tags) {
+      if (!tagged.has(item.key)) { tagged.add(item.key); tags.push(item); }
+    }
+    if (this.writeValue('download_book_tags', JSON.stringify(tags))) { this.downloadBookTags = tags; }
+    const presets = this.readerPresets.slice();
+    for (const preset of backup.presets) {
+      if (!presets.some((row: ReaderPreset): boolean => row.name === preset.name)) { presets.push(preset); }
+    }
+    if (this.writeValue('reader_presets', JSON.stringify(presets))) { this.readerPresets = presets; }
+    for (const key of Object.keys(backup.layouts)) {
+      const pref = 'reader_layout_' + key;
+      if (!this.readString(pref, '')) { this.writeValue(pref, JSON.stringify(backup.layouts[key])); }
+    }
+    const tasks: DownloadQueueItem[] = [];
+    const known = new Set<string>();
+    for (const row of backup.downloads) {
+      const key = this.downloadKey(row.gid, row.site);
+      if (known.has(key) || this.findDownloadItem(row.gid, row.site)) { continue; }
+      known.add(key);
+      this.clearDownloadKeyRemoved(key);
+      const label = backup.groups[key] || DOWNLOAD_DEFAULT_LABEL;
+      this.ensureDownloadLabelExists(label);
+      tasks.push(this.toDownloadItem(row, DOWNLOAD_STATUS_PAUSED, this.nowLabel(), '导入待下载', label));
+    }
+    if (tasks.length) { this.saveDownloadItems(tasks.concat(this.downloadItemsSource())); }
+    this.pendingBackup = undefined;
+    this.changeUtility('library');
+    this.utilityMessage = '资料库已合并，已有记录已保留';
+  }
+
+  private async runLibraryTask(action: string, incoming: string = ''): Promise<void> {
+    const context = this.uiAbilityContext();
+    if (this.utilityBusy || !context) { return; }
+    this.utilityBusy = true;
+    this.importCancelled = false;
+    this.canCancelImport = action === 'archive' || action === 'folder';
+    this.utilityMessage = '正在准备…';
+    try {
+      if (action === 'scan') {
+        await this.scanLibrary();
+      } else if (action === 'merge') {
+        await this.mergeLibrary();
+      } else if (action === 'backup') {
+        const temp = await fileIo.mkdtemp(context.cacheDir + '/backup-XXXXXX');
+        try {
+          const path = temp + '/library.json';
+          const bytes = new util.TextEncoder().encodeInto(this.libraryBackupText());
+          if (bytes.byteLength > 8388608) { throw new Error('备份超过 8 MB，未导出'); }
+          await writeBytes(path, bytes.buffer as ArrayBuffer);
+          this.utilityMessage = await saveDocument(context, 'E-Harmony-' + Date.now() + '.json', path) ? '备份已保存' : '';
+        } finally { await discardTemporaryDirectory(temp); }
+      } else {
+        const uri = incoming || await chooseDocument(context, action === 'folder');
+        if (!uri) { this.utilityMessage = ''; return; }
+        if (action === 'archive' || action === 'folder') {
+          await this.addLocalBook(context, uri, action === 'folder');
+        } else {
+          this.pendingBackup = await readLibrarySelection(context, uri, action === 'android', this.siteMode);
+          this.changeUtility('restore');
+        }
+      }
+    } catch (error) {
+      this.utilityMessage = this.readableErrorMessage(error, '操作未完成，请检查文件与访问权限');
+    } finally {
+      this.canCancelImport = false;
+      this.utilityBusy = false;
+    }
+  }
+
   private async pickImageForSearch(): Promise<void> {
+    const serial = this.imageSearchSerial;
+    const fromSheet = this.utilityVisible;
+    const site = this.siteMode;
     try {
       const options = new photoAccessHelper.PhotoSelectOptions();
       options.MIMEType = photoAccessHelper.PhotoViewMIMETypes.IMAGE_TYPE;
       options.maxSelectNumber = 1;
       const photoPicker = new photoAccessHelper.PhotoViewPicker();
       const result = await photoPicker.select(options);
-      if (result.photoUris.length > 0) {
-        this.imageSearchPath = this.copyPickedImageForSearch(result.photoUris[0]);
-        this.imageSearchError = '';
+      if (result.photoUris.length > 0 && this.imageSearchCurrent(serial, fromSheet, site)) {
+        await this.prepareSearchImage(result.photoUris[0]);
       }
     } catch (error) {
+      if (!this.imageSearchCurrent(serial, fromSheet, site)) { return; }
       const detail = `${error}`.replace('Error: ', '');
       this.imageSearchError = detail.length > 0 ? detail : '图片选择失败';
     }
   }
 
-  private copyPickedImageForSearch(uri: string): string {
-    const hostContext = this.getUIContext().getHostContext();
-    if (!hostContext) {
-      return uri;
-    }
-    try {
-      const abilityContext = hostContext as common.UIAbilityContext;
-      const target = `${abilityContext.filesDir}/image-search-${Date.now()}.jpg`;
-      fileIo.copyFileSync(uri, target);
-      this.scheduleCacheMaintenance();
-      return target;
-    } catch (error) {
-      return uri;
-    }
+  // Text, paging and image searches write to the same result list.
+  private invalidateSearchRequests(): void {
+    this.searchListLoadSerial++;
+    this.imageSearchSerial++;
+    this.searchLoading = false;
+    this.searchLoadingMessage = '正在加载图库...';
+    this.imageSearchLoading = false;
   }
 
   private async runImageSearch(): Promise<void> {
+    if (this.imageSearchLoading) { return; }
     const filePath = this.imageSearchPath.trim();
     if (filePath.length === 0) {
       this.imageSearchError = '请先选择图片';
@@ -7296,18 +9059,32 @@ struct Index {
       this.imageSearchError = this.nativeError;
       return;
     }
+    this.invalidateSearchRequests();
+    const serial = this.imageSearchSerial;
+    const listSerial = this.searchListLoadSerial;
+    const fromSheet = this.utilityVisible;
+    const site = this.siteMode;
+    const current = (): boolean => listSerial === this.searchListLoadSerial &&
+      this.imageSearchCurrent(serial, fromSheet, site);
     this.imageSearchLoading = true;
     this.imageSearchError = '';
     try {
       await this.reloadLocalGalleryFilters();
+      if (!current()) { return; }
       const result = await NativeEhClient.searchByImage(
-        this.siteMode,
+        site,
         filePath,
         this.imageSearchSimilar,
         this.imageSearchCovers,
         this.imageSearchExpunged
       );
+      if (!current()) { return; }
+      this.detailRequest++;
+      this.nativeLoading = false;
+      this.nativeAllPreviewLoadSerial++;
+      this.nativeAllPreviewLoading = false;
       this.applySearchGalleryList(result);
+      this.utilityVisible = false;
       this.searchError = '';
       this.clearTagSearchReturnDetail();
       this.tagSearchTransitionQuery = '';
@@ -7317,10 +9094,11 @@ struct Index {
       this.searchResultsActive = true;
       this.prefetchGalleryImages(result.items, result.requestUrl);
     } catch (error) {
+      if (!current()) { return; }
       const detail = `${error}`.replace('Error: ', '');
       this.imageSearchError = detail.length > 0 ? detail : '图片搜索失败';
     } finally {
-      this.imageSearchLoading = false;
+      if (serial === this.imageSearchSerial) { this.imageSearchLoading = false; }
     }
   }
 
@@ -7367,7 +9145,9 @@ struct Index {
 
   private setNativeQuery(value: string): void {
     this.nativeQuery = value;
-    this.writeValue('native_query', value);
+    if (!this.privateBrowsing) {
+      this.writeValue('native_query', value);
+    }
     if (value.trim().length > 0) {
       this.searchHistoryExpanded = false;
     }
@@ -7461,7 +9241,7 @@ struct Index {
   }
 
   private addSearchHistoryQuery(query: string): void {
-    if (query.trim().length === 0) {
+    if (this.privateBrowsing || query.trim().length === 0) {
       return;
     }
     const nextValues = this.searchHistoryQueries.filter((item: string) => item !== query);
@@ -7732,7 +9512,7 @@ struct Index {
   }
 
   private canApplySearchFilters(): boolean {
-    return this.searchCategoryMask !== 0;
+    return this.showcaseMode || this.searchCategoryMask !== 0;
   }
 
   private searchModeSelectOptions(): SelectOption[] {
@@ -7787,6 +9567,7 @@ struct Index {
   }
 
   private toggleSearchCategoryFromSheet(bit: number): void {
+    if (this.showcaseMode) return;
     let nextMask = this.searchCategoryMask;
     if ((nextMask & bit) !== 0) {
       nextMask = nextMask & (~bit);
@@ -7897,7 +9678,9 @@ struct Index {
     if (this.nativeQuery.trim().length > 0) {
       details.push(this.nativeQuery.trim());
     }
-    if (this.searchCategoryMask !== CATEGORY_ALL) {
+    if (this.showcaseMode) {
+      details.push('Non-H');
+    } else if (this.searchCategoryMask !== CATEGORY_ALL) {
       details.push('自定义分类');
     }
     if (this.searchAdvancedEnabled) {
@@ -7944,22 +9727,22 @@ struct Index {
 
   private siteAccessDescription(): string {
     if (this.siteMode === GallerySite.E) {
-      return 'E-Hentai 可以直接浏览，登录后还能访问收藏、关注和账户页。';
+      return '登录后可使用云端收藏、关注和账户页。';
     }
     if (this.hasExCookie) {
-      return '当前已检测到 EX 相关 Cookie，原生和网页都可以按里站模式运行。';
+      return '';
     }
     if (this.hasSignInCookie) {
       return '已经检测到登录 Cookie，但 EX 的 igneous 可能还没同步。若里站仍不可用，请在可通过 EX 的节点打开一次 EX 首页，或导入安卓版导出的完整 Cookie。';
     }
-    return 'EXHentai 需要登录或导入 Cookie。未登录时原生侧会阻止里站请求，避免直接落到错误页。';
+    return '未登录时暂停访问里站。';
   }
 
   private ensureNativeSiteReady(): boolean {
     if (this.canUseNativeSite(this.siteMode)) {
       return true;
     }
-    this.nativeError = 'EXHentai 原生模式需要登录或导入 Cookie。请先登录或在设置中导入 Cookie。';
+    this.nativeError = '访问里站需要登录或在设置中导入有效 Cookie。';
     this.nativeViewMode = 'list';
     return false;
   }
@@ -8189,7 +9972,7 @@ struct Index {
     const targetUrl = this.currentHomeTargetUrl();
     this.syncHomeSectionMeta(targetUrl);
     const currentBaseUrl = this.stripPageParam(this.homeListUrl);
-    const targetBaseUrl = this.stripPageParam(targetUrl);
+    const targetBaseUrl = this.stripPageParam(showcaseListUrl(targetUrl, this.showcaseMode));
     if (this.homeLoading) {
       return;
     }
@@ -8420,6 +10203,7 @@ struct Index {
   }
 
   private async fetchGalleryListWithTimeout(url: string, site: string = this.siteMode): Promise<NativeGalleryListResult> {
+    url = showcaseListUrl(url, this.showcaseMode);
     hilog.info(DIAG_DOMAIN, DIAG_TAG, 'Fetch gallery list start. Site=%{public}s Url=%{public}s', site, url);
     const result = await Promise.race<NativeGalleryListResult | undefined>([
       NativeEhClient.fetchGalleryList(site, url),
@@ -8618,7 +10402,9 @@ struct Index {
       this.searchError = this.nativeError;
       return;
     }
-    const loadSerial = ++this.searchListLoadSerial;
+    this.invalidateSearchRequests();
+    const loadSerial = this.searchListLoadSerial;
+    const site = this.siteMode;
     this.searchLoading = true;
     this.searchLoadingMessage = '正在加载图库...';
     this.searchError = '';
@@ -8631,9 +10417,9 @@ struct Index {
           this.appendSearchGalleryList(result);
         }
         this.prefetchGalleryImages(result.items, result.requestUrl);
-      }, (): boolean => loadSerial === this.searchListLoadSerial);
+      }, (): boolean => loadSerial === this.searchListLoadSerial && this.siteMode === site && !this.downloadPageDetached);
     } catch (error) {
-      if (loadSerial !== this.searchListLoadSerial) {
+      if (loadSerial !== this.searchListLoadSerial || this.siteMode !== site || this.downloadPageDetached) {
         return;
       }
       this.clearSearchGalleryList(url);
@@ -8649,7 +10435,7 @@ struct Index {
     }
   }
 
-  private async loadMoreHomeGalleryList(): Promise<void> {
+  private async loadMoreHomeGalleryList(keepDetail: boolean = false): Promise<void> {
     if (!this.ensureNativeSiteReady()) {
       this.homeError = this.nativeError;
       return;
@@ -8666,7 +10452,9 @@ struct Index {
     this.homeLoading = true;
     this.homeLoadingMessage = '正在加载下一页...';
     this.homeError = '';
-    this.nativeViewMode = 'list';
+    if (!keepDetail) {
+      this.nativeViewMode = 'list';
+    }
     try {
       await this.loadGalleryListBatch(nextUrl, (result: NativeGalleryListResult, _pageIndex: number): void => {
         this.applyFavoriteCategoryMetaFromListResult(result);
@@ -8687,7 +10475,7 @@ struct Index {
     }
   }
 
-  private async loadMoreFavoriteGalleryList(): Promise<void> {
+  private async loadMoreFavoriteGalleryList(keepDetail: boolean = false): Promise<void> {
     if (!this.ensureNativeSiteReady()) {
       this.favoriteError = this.nativeError;
       return;
@@ -8704,7 +10492,9 @@ struct Index {
     this.favoriteLoading = true;
     this.favoriteLoadingMessage = '正在加载下一页...';
     this.favoriteError = '';
-    this.nativeViewMode = 'list';
+    if (!keepDetail) {
+      this.nativeViewMode = 'list';
+    }
     try {
       await this.loadGalleryListBatch(nextUrl, (result: NativeGalleryListResult, _pageIndex: number): void => {
         this.applyFavoriteCategoryMetaFromListResult(result);
@@ -8728,12 +10518,12 @@ struct Index {
     }
   }
 
-  private async loadMoreSearchGalleryList(): Promise<void> {
+  private async loadMoreSearchGalleryList(keepDetail: boolean = false): Promise<void> {
     if (!this.ensureNativeSiteReady()) {
       this.searchError = this.nativeError;
       return;
     }
-    if (this.searchLoading) {
+    if (this.searchLoading || this.imageSearchLoading) {
       return;
     }
     const nextUrl = this.searchNextUrl;
@@ -8744,15 +10534,18 @@ struct Index {
     this.searchLoading = true;
     this.searchLoadingMessage = '正在加载下一页...';
     this.searchError = '';
-    this.nativeViewMode = 'list';
+    if (!keepDetail) {
+      this.nativeViewMode = 'list';
+    }
     const loadSerial = ++this.searchListLoadSerial;
+    const site = this.siteMode;
     try {
       await this.loadGalleryListBatch(nextUrl, (result: NativeGalleryListResult, _pageIndex: number): void => {
         this.appendSearchGalleryList(result);
         this.prefetchGalleryImages(result.items, result.requestUrl);
-      }, (): boolean => loadSerial === this.searchListLoadSerial);
+      }, (): boolean => loadSerial === this.searchListLoadSerial && this.siteMode === site && !this.downloadPageDetached);
     } catch (error) {
-      if (loadSerial !== this.searchListLoadSerial) {
+      if (loadSerial !== this.searchListLoadSerial || this.siteMode !== site || this.downloadPageDetached) {
         return;
       }
       const detail = `${error}`.replace('Error: ', '');
@@ -8784,7 +10577,7 @@ struct Index {
     this.nativeViewMode = 'list';
     try {
       await this.reloadLocalGalleryFilters();
-      const result = await NativeEhClient.fetchGalleryList(this.siteMode, url);
+      const result = await NativeEhClient.fetchGalleryList(this.siteMode, showcaseListUrl(url, this.showcaseMode));
       this.nativeRawResults = result.items;
       this.nativeResults = this.applyLocalGalleryFilters(this.nativeRawResults);
       this.nativeFilteredCount = this.filterHiddenCount(this.nativeRawResults, this.nativeResults);
@@ -9054,6 +10847,7 @@ struct Index {
   }
 
   private toggleSearchCategory(bit: number): void {
+    if (this.showcaseMode) return;
     if (this.categorySelected(bit)) {
       this.searchCategoryMask = this.searchCategoryMask & (~bit);
     } else {
@@ -9596,7 +11390,12 @@ struct Index {
     }
   }
 
+  private isShowcaseGallery(item: NativeGallerySummary | NativeGalleryDetail | NativeTopListEntry | LocalGalleryRecord): boolean {
+    return isNonHCategory(item.categoryLabel || '') && !this.showcaseReclassified.includes(item.gid);
+  }
+
   private shouldHideGalleryByLocalFilters(item: NativeGallerySummary): boolean {
+    if (this.showcaseMode && !this.isShowcaseGallery(item)) return true;
     if (this.galleryMatchesExcludedLanguage(item)) {
       return true;
     }
@@ -9609,7 +11408,7 @@ struct Index {
   }
 
   private applyLocalGalleryFilters(items: NativeGallerySummary[]): NativeGallerySummary[] {
-    if (this.activeGalleryFilters().length === 0 && this.excludedLanguageTags.length === 0) {
+    if (!this.showcaseMode && this.activeGalleryFilters().length === 0 && this.excludedLanguageTags.length === 0) {
       return items.slice();
     }
     return items.filter((item: NativeGallerySummary) => !this.shouldHideGalleryByLocalFilters(item));
@@ -9620,6 +11419,7 @@ struct Index {
   }
 
   private refreshVisibleGalleryListsFromRaw(): void {
+    this.topListEntryResults = this.visibleTopListEntries(this.topListEntryRawResults);
     this.homeResults = this.applyLocalGalleryFilters(this.homeRawResults);
     this.homeFilteredCount = this.filterHiddenCount(this.homeRawResults, this.homeResults);
     this.favoriteResults = this.applyLocalGalleryFilters(this.favoriteRawResults);
@@ -9636,7 +11436,7 @@ struct Index {
     if (hiddenCount <= 0) {
       return '';
     }
-    return `本地过滤已隐藏 ${hiddenCount} 个画廊`;
+    return this.showcaseMode ? '展示模式下仅显示 Non-H 画廊' : `本地过滤已隐藏 ${hiddenCount} 个画廊`;
   }
 
   private blacklistNameSet(): Set<string> {
@@ -9715,7 +11515,7 @@ struct Index {
   }
 
   private persistCurrentReaderProgress(): void {
-    if (this.nativeDetail.gid <= 0 || this.nativeReaderPage.pageIndex < 0) {
+    if (this.privateBrowsing || this.nativeDetail.gid <= 0 || this.nativeReaderPage.pageIndex < 0) {
       return;
     }
     const key = this.currentGalleryProgressKey();
@@ -9759,11 +11559,14 @@ struct Index {
   }
 
   private recordHistory(record: LocalGalleryRecord): void {
+    if (this.privateBrowsing) { return; }
     const nextItem = this.toHistoryItem(record, this.nowLabel());
     const nextKey = this.historyKey(record);
     const filtered = this.historyItems.filter((item: HistoryItem) => this.historyKey(item) !== nextKey);
     this.historyItems = [nextItem, ...filtered].slice(0, LOCAL_LIST_LOAD_LIMIT);
-    this.saveHistoryItems();
+    if (this.localDao) {
+      void this.localDao.upsertHistoryItem(nextItem).catch((): void => { this.toast('历史记录保存失败'); });
+    } else { this.saveHistoryItems(); }
   }
 
   private createRouteParamsForSummary(item: NativeGallerySummary, nativeRoute: string, readerPageUrl: string = ''): PageRouteParams {
@@ -9778,7 +11581,7 @@ struct Index {
     );
   }
 
-  private nativeRouteSnapshotKey(siteMode: string, item: NativeGallerySummary): string {
+  private nativeRouteSnapshotKey(siteMode: string, item: NativeGallerySummary | NativeGalleryDetail): string {
     return `${siteMode}:${item.gid}:${item.token}`;
   }
 
@@ -9843,7 +11646,7 @@ struct Index {
 
   private restoreNativeRouteSnapshot(item: NativeGallerySummary): boolean {
     const snapshot = sharedNativeRouteSnapshots.get(this.nativeRouteSnapshotKey(this.siteMode, item));
-    if (!snapshot) {
+    if (!snapshot || (this.showcaseMode && !this.isShowcaseGallery(snapshot.detail))) {
       return false;
     }
     const galleryChanged = this.shouldReplaceNativeDetailPreview(item);
@@ -9861,6 +11664,7 @@ struct Index {
     this.nativeAllPreviewStatus = snapshot.allPreviewStatus;
     this.nativeAllPreviewLoading = false;
     this.nativeAllPreviewComplete = snapshot.allPreviewComplete;
+    this.nativePreviewLoading = false;
     this.nativeCommentsLoading = false;
     this.nativeLoading = false;
     this.nativeLoadingMessage = '正在加载图库...';
@@ -9881,6 +11685,15 @@ struct Index {
   }
 
   private pushNativeRoute(item: NativeGallerySummary, nativeRoute: string, readerPageUrl: string = ''): void {
+    if (this.showcaseMode && !this.isShowcaseGallery(item)) {
+      this.toast(SHOWCASE_HIDDEN_MESSAGE);
+      return;
+    }
+    if (nativeRoute === ROUTE_NATIVE_READER && this.separateReader && !this.childRoute) {
+      this.saveNativeRouteSnapshot(item);
+      void this.openReaderWindow(item, readerPageUrl);
+      return;
+    }
     if (this.shouldUseLocalNativeRoute(nativeRoute)) {
       this.clearPushedNativeRouteState();
       void this.loadNativeRoute(item, nativeRoute, readerPageUrl);
@@ -9951,6 +11764,7 @@ struct Index {
   }
 
   private showNativeDetailPreview(item: NativeGallerySummary, animate: boolean = true): void {
+    if (this.showcaseMode && !this.isShowcaseGallery(item)) return;
     this.hideSearchSuggestionOverlay();
     const action = (): void => {
       let shouldResetDetailScroll = false;
@@ -10048,26 +11862,49 @@ struct Index {
       this.nativeDetail.visible,
       this.nativeDetail.fileSize,
       this.nativeDetail.favoriteCount,
-      this.nativeDetail.torrentCount
+      this.nativeDetail.torrentCount,
+      this.nativeDetail.torrentUrl
     ].join(':');
   }
 
   @Builder
-  private NativeDetailMetadataLine(label: string, value: string): void {
-    Row({ space: 8 }) {
+  private NativeDetailMetadataLine(label: string, value: string, link: boolean = false): void {
+    // Keep the value together below its label when the action grid leaves a narrow column.
+    Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center, alignContent: FlexAlign.Center }) {
       Text(label)
-        .width(48)
+        .width(56)
         .fontSize(12)
         .fontColor('#9A7D8A')
         .maxLines(1);
-      Text(value.length > 0 ? value : '-')
-        .layoutWeight(1)
-        .fontSize(13)
-        .fontColor('#4E3A45')
-        .maxLines(1);
+      if (link) {
+        Row({ space: 4 }) {
+          Text(value).fontSize(13).maxFontScale(1.3).fontColor('#A85474');
+          SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(11).fontColor(['#A85474']);
+        }
+        .constraintSize({ minWidth: 64, maxWidth: '100%' });
+      } else {
+        Text(value.length > 0 ? value : '-')
+          .constraintSize({ minWidth: 64, maxWidth: '100%' })
+          .fontSize(13)
+          .fontColor('#4E3A45');
+      }
     }
-    .width('100%')
-    .alignItems(VerticalAlign.Center);
+    .width('100%');
+  }
+
+  @Builder
+  private NativeDetailTorrentRow(): void {
+    if (this.nativeDetail.torrentUrl.length > 0) {
+      Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.NORMAL }) {
+        this.NativeDetailMetadataLine('Torrent', `${this.nativeDetail.torrentCount} 个`, true);
+      }
+      .width('100%').height(44).padding(0).margin({ top: -7 })
+      .backgroundColor(Color.Transparent).shadow({ radius: 0 })
+      .accessibilityText(`查看 Torrent 列表，${this.nativeDetail.torrentCount} 个`)
+      .onClick(() => { void this.openTorrentPanel(); });
+    } else {
+      this.NativeDetailMetadataLine('Torrent', `${this.nativeDetail.torrentCount}`);
+    }
   }
 
   @Builder
@@ -10078,9 +11915,9 @@ struct Index {
         this.NativeDetailMetadataLine('可见性', this.nativeDetail.visible);
         this.NativeDetailMetadataLine('大小', this.nativeDetail.fileSize);
         this.NativeDetailMetadataLine('收藏数', `${this.nativeDetail.favoriteCount}`);
-        this.NativeDetailMetadataLine('Torrent', this.nativeDetail.torrentCount > 0 ? `${this.nativeDetail.torrentCount}` : '0');
+        this.NativeDetailTorrentRow();
       }
-      .layoutWeight(1)
+      .width('100%')
       .alignItems(HorizontalAlign.Start);
     }, (key: string) => key);
   }
@@ -10113,18 +11950,92 @@ struct Index {
   }
 
   private async openNativeDetail(item: NativeGallerySummary): Promise<void> {
+    if (this.showcaseMode && item.categoryLabel && !this.isShowcaseGallery(item)) {
+      this.toast(SHOWCASE_HIDDEN_MESSAGE);
+      return;
+    }
+    if (item.token === 'offline') {
+      await this.openStoredGalleryInReader(this.createRecordFromSummary(item));
+      return;
+    }
     if (!this.ensureNativeSiteReady()) {
       return;
     }
     this.saveCurrentGalleryListScrollOffset();
     this.hideSearchSuggestionOverlay();
+    if (this.nativeViewMode === 'list' && this.activeSection === NAV_LIBRARY) {
+      this.workspaceLibrary = this.workspaceLibraryItems();
+    }
+    // Wait for the resolved gallery before saving a visit. Direct links and
+    // parent galleries have no category, and cached summaries can be stale.
+    if (this.showcaseMode) {
+      const remember = !this.privateBrowsing;
+      this.clearPushedNativeRouteState();
+      await this.loadNativeRoute(item, ROUTE_NATIVE_DETAIL, '');
+      if (remember && !this.nativeError && this.nativeViewMode === 'detail' && this.isShowcaseGallery(this.nativeDetail) &&
+        this.nativeDetail.detailUrl === item.detailUrl) {
+        const record = this.createRecordFromDetail();
+        if (record) this.recordHistory(record);
+      }
+      return;
+    }
     this.recordHistory(this.createRecordFromSummary(item));
     this.pushNativeRoute(item, ROUTE_NATIVE_DETAIL);
   }
 
+  private rejectGalleryDetail(item: NativeGallerySummary | NativeGalleryDetail): void {
+    sharedNativeRouteSnapshots.delete(this.nativeRouteSnapshotKey(this.siteMode, item));
+    this.dismissHiddenGallery();
+    // A conflicting detail invalidates cached Non-H cards across all pages
+    // in this session. Leave the user's saved records and worker queues intact.
+    if (this.isShowcaseGallery(item)) this.showcaseReclassified = [...this.showcaseReclassified, item.gid];
+    this.toast(SHOWCASE_HIDDEN_MESSAGE);
+  }
+
+  private dismissHiddenGallery(): void {
+    this.detailRequest++;
+    this.workspaceRequest++;
+    this.nativeAllPreviewLoadSerial++;
+    this.nativeLoading = false;
+    this.stopReaderRuntimeState();
+    this.clearReaderTransitionSnapshot();
+    this.clearTagSearchReturnDetail();
+    this.clearPushedNativeRouteState();
+    if (this.utilityPage === 'comment') this.utilityVisible = false;
+    if (this.offlineReaderActive) {
+      this.siteMode = this.previousReaderSite || this.siteMode;
+      this.previousReaderSite = '';
+      this.offlineReaderActive = false;
+    }
+    this.nativeViewMode = 'list';
+    this.nativeDetail = createEmptyNativeGalleryDetail();
+    this.nativeDetailRevision++;
+    this.resetNativeDetailAccountPanels();
+    this.nativePreviewItems = [];
+    this.nativeAllPreviewItems = [];
+    this.nativeAllPreviewLoading = false;
+    this.readerDisplayImageUrl = '';
+    this.refreshHandoff();
+    if (this.childRoute) this.dismissReaderWindow();
+  }
+
   private async loadNativeRoute(item: NativeGallerySummary, nativeRoute: string, readerPageUrl: string): Promise<void> {
+    if (this.showcaseMode && item.categoryLabel && !this.isShowcaseGallery(item)) {
+      this.dismissHiddenGallery();
+      this.toast(SHOWCASE_HIDDEN_MESSAGE);
+      return;
+    }
+    ++this.detailRequest;
     this.nativeError = '';
     this.stopReaderRuntimeState();
+    const book = /^local:\/\/book\/(ex?)\/(\d+)\/(\d+)$/.exec(readerPageUrl);
+    if (nativeRoute === ROUTE_NATIVE_READER && (item.token === 'offline' || (book && Number(book[2]) === item.gid))) {
+      const record = this.createRecordFromSummary(item);
+      record.site = book ? book[1] : GallerySite.E;
+      await this.loadOfflineReader(record, book ? Number(book[3]) : 1);
+      return;
+    }
+    this.offlineReaderActive = false;
     const restored = this.restoreNativeRouteSnapshot(item);
     if (!restored) {
       this.showNativeDetailPreview(item);
@@ -10163,8 +12074,18 @@ struct Index {
     } else if (this.activeSection === NAV_SEARCH) {
       this.searchError = '';
     }
+    const request = ++this.detailRequest;
+    const site = this.siteMode;
     try {
-      this.nativeDetail = await NativeEhClient.fetchGalleryDetail(this.siteMode, item);
+      const detail = await NativeEhClient.fetchGalleryDetail(site, item);
+      if (request !== this.detailRequest || this.downloadPageDetached || this.siteMode !== site) {
+        return false;
+      }
+      if (this.showcaseMode && !this.isShowcaseGallery(detail)) {
+        this.rejectGalleryDetail(item);
+        return false;
+      }
+      this.nativeDetail = detail;
       this.nativeDetailRevision++;
       this.resetNativeDetailAccountPanels();
       this.nativeAllPreviewLoadSerial++;
@@ -10178,9 +12099,15 @@ struct Index {
       try {
         await this.loadNativePreviewPage(0);
       } catch (error) {
+        if (request !== this.detailRequest) {
+          return false;
+        }
         this.nativePreviewItems = [];
         this.nativePreviewPageIndex = 0;
         this.nativePreviewPageCount = Math.max(1, this.nativeDetail.previewPageCount);
+      }
+      if (request !== this.detailRequest || this.downloadPageDetached || this.siteMode !== site) {
+        return false;
       }
       this.stopReaderRuntimeState();
       if (revealDetail) {
@@ -10189,6 +12116,9 @@ struct Index {
       this.saveNativeRouteSnapshot(item);
       return true;
     } catch (error) {
+      if (request !== this.detailRequest) {
+        return false;
+      }
       this.nativeError = '原生详情加载失败。';
       if (this.activeSection === NAV_HOME) {
         this.homeError = this.nativeError;
@@ -10197,13 +12127,18 @@ struct Index {
       }
       return false;
     } finally {
-      this.nativeLoading = false;
-      this.nativeLoadingMessage = '正在加载图库...';
+      if (request === this.detailRequest) {
+        this.nativeLoading = false;
+        this.nativeLoadingMessage = '正在加载图库...';
+      }
     }
   }
 
   private resetNativeDetailAccountPanels(): void {
     this.detailPanelGeneration++;
+    this.previewRequest++;
+    this.commentsRequest++;
+    this.nativePreviewLoading = false;
     this.favoritePanelVisible = false;
     this.detailActionSheetVisible = false;
     this.detailActionLoading = false;
@@ -10223,15 +12158,22 @@ struct Index {
     this.favoritePanelSlotDraft = this.favoriteQuickSlot();
   }
 
-  private async loadNativePreviewPage(pageIndex: number): Promise<void> {
+  private detailRequestCurrent(request: number, site: string, url: string): boolean {
+    return request === this.detailRequest && !this.downloadPageDetached &&
+      site === this.siteMode && url === this.nativeDetail.detailUrl;
+  }
+
+  private async loadNativePreviewPage(pageIndex: number, serial: number = this.previewRequest): Promise<void> {
     if (!this.ensureNativeSiteReady() || this.nativeDetail.detailUrl.length === 0) {
       return;
     }
     const epoch = this.readerCacheEpoch;
+    const request = this.detailRequest;
     const detailUrl = this.nativeDetail.detailUrl;
     const site = this.siteMode;
     const previewPage = await NativeEhClient.fetchGalleryPreviewPage(site, detailUrl, pageIndex);
-    if (epoch !== this.readerCacheEpoch || detailUrl !== this.nativeDetail.detailUrl || site !== this.siteMode) {
+    if (epoch !== this.readerCacheEpoch || serial !== this.previewRequest ||
+      !this.detailRequestCurrent(request, site, detailUrl)) {
       return;
     }
     this.nativePreviewItems = previewPage.items;
@@ -10249,14 +12191,19 @@ struct Index {
     if (!this.ensureNativeSiteReady()) {
       return;
     }
+    const serial = ++this.previewRequest;
+    const request = this.detailRequest;
+    const site = this.siteMode;
+    const url = this.nativeDetail.detailUrl;
+    const current = (): boolean => serial === this.previewRequest && this.detailRequestCurrent(request, site, url);
     this.nativePreviewLoading = true;
     this.nativeError = '';
     try {
-      await this.loadNativePreviewPage(pageIndex);
+      await this.loadNativePreviewPage(pageIndex, serial);
     } catch (error) {
-      this.nativeError = '预览页加载失败。';
+      if (current()) { this.nativeError = '预览页加载失败。'; }
     } finally {
-      this.nativePreviewLoading = false;
+      if (current()) { this.nativePreviewLoading = false; }
     }
   }
 
@@ -10379,11 +12326,13 @@ struct Index {
   }
 
   private canShiftNativeReaderBackward(): boolean {
-    return this.nativeReaderPage.pageIndex > 0;
+    const page = this.nativeReaderPage.pageIndex;
+    return (page === this.readerLastSpreadPage ? this.readerFirstSpreadPage : page) > 0;
   }
 
   private canShiftNativeReaderForward(): boolean {
-    return this.nativeReaderPage.pageIndex + 1 < this.readerPageDataSource.totalCount();
+    const page = this.nativeReaderPage.pageIndex;
+    return (page === this.readerFirstSpreadPage ? this.readerLastSpreadPage : page) + 1 < this.readerPageDataSource.totalCount();
   }
 
   private hasActiveReaderPage(): boolean {
@@ -10504,6 +12453,7 @@ struct Index {
   }
 
   private async loadNativeReaderByPageUrl(pageUrl: string): Promise<void> {
+    if (this.showcaseMode && !this.isShowcaseGallery(this.nativeDetail)) return;
     if (!this.isLocalReaderPageUrl(pageUrl) && !this.ensureNativeSiteReady()) {
       return;
     }
@@ -10527,11 +12477,13 @@ struct Index {
       }
       const entering = this.nativeViewMode !== 'reader';
       this.nativeReaderPage = page;
-      this.readerJumpInput = page.pageLabel;
+      this.readerJumpInput = '';
       this.readerDisplayImageUrl = '';
       this.nativeViewMode = 'reader';
+      const newBook = entering || this.readerActiveBook !== this.readerBookId();
+      if (newBook) this.loadReaderBookOptions();
       this.rebuildReaderPageDataSource(true);
-      if (entering) {
+      if (newBook) {
         this.onReaderEntered();
       }
     } catch (error) {
@@ -10548,17 +12500,45 @@ struct Index {
   }
 
   private async jumpNativeReader(): Promise<void> {
-    const pageNumber = Number(this.readerJumpInput.trim());
-    if (!Number.isFinite(pageNumber) || pageNumber <= 0) {
-      this.toast('请输入有效页码');
+    const text = this.readerJumpInput.trim();
+    const pageNumber = Number(text);
+    const pages = this.readerPageDataSource.totalCount();
+    if (!/^\d+$/.test(text) || pageNumber < 1 || pageNumber > pages) {
+      this.toast(`请输入 1 至 ${pages} 之间的页码`);
       return;
     }
-    const target = clampNumber(Math.floor(pageNumber), 1, this.readerPageDataSource.totalCount());
-    this.activateReaderPageIndex(target - 1);
+    this.readerJumpInput = '';
+    if (pageNumber === this.nativeReaderPage.pageIndex + 1 && !this.readerLayout.continuous) {
+      this.toast(`当前已是第 ${pageNumber} 页`);
+      return;
+    }
+    this.activateReaderPageIndex(pageNumber - 1);
+    this.readerSeekSignal++;
   }
 
   private toggleReaderFit(): void {
-    this.setReaderPageScaling(this.readerFitContain ? '0' : '3');
+    if (this.readerLayout.continuous) {
+      this.changeLayout((v: ReaderLayout) => {
+        v.scaling = v.scaling === '4' ? '1' : '4';
+        v.fixedScale = Math.max(105, v.fixedScale);
+      });
+      return;
+    }
+    if (this.readerPageScaling === '3') {
+      this.setReaderPageScaling(this.readerAlternateScale);
+    } else {
+      this.readerAlternateScale = this.readerPageScaling;
+      this.setReaderPageScaling('3');
+    }
+  }
+
+  private readerFitAction(): string {
+    if (this.readerLayout.continuous) return this.readerPageScaling === '4' ? '适应宽度' : '放大条漫';
+    if (this.readerPageScaling !== '3') return '适应屏幕';
+    if (this.readerAlternateScale === '4') return '恢复 ' + this.readerLayout.fixedScale + '%';
+    if (this.readerAlternateScale === '1') return '适应宽度';
+    if (this.readerAlternateScale === '2') return '适应高度';
+    return '铺满屏幕';
   }
 
   private readerPageInfoText(): string {
@@ -10577,6 +12557,12 @@ struct Index {
   }
 
   private readerTopPageText(): string {
+    const first = this.readerFirstSpreadPage;
+    const last = this.readerLastSpreadPage;
+    const current = this.nativeReaderPage.pageIndex;
+    if (this.readerLayout.dual && first >= 0 && last === first + 1 && (current === first || current === last)) {
+      return (first + 1) + '–' + (last + 1) + ' / ' + this.readerPageDataSource.totalCount();
+    }
     const progress = this.readerProgressText();
     if (progress.length > 0) {
       return progress;
@@ -10765,17 +12751,17 @@ struct Index {
   }
 
   private goReaderPrevious(): void {
-    if (!this.canShiftNativeReaderBackward()) {
-      return;
-    }
-    this.showReaderPageByOffset(-1);
+    const target = this.readerPageDataSource.adjacentPage(this.nativeReaderPage.pageIndex, false);
+    if (target >= 0) this.seekReaderPage(target);
   }
 
   private goReaderNext(): void {
-    if (!this.canShiftNativeReaderForward()) {
+    const target = this.readerPageDataSource.adjacentPage(this.nativeReaderPage.pageIndex, true);
+    if (target >= this.readerPageDataSource.totalCount()) {
+      void this.nextReaderBook();
       return;
     }
-    this.showReaderPageByOffset(1);
+    this.seekReaderPage(target);
   }
 
   private goReaderLeftSide(): void {
@@ -10854,31 +12840,13 @@ struct Index {
   }
 
   private handleReaderTap(x: number, y: number): void {
-    const previousWeight = 4;
-    const menuWeight = 5;
-    const totalWeight = previousWeight + menuWeight + 4;
-    const previousLimit = previousWeight / totalWeight;
-    const menuLimit = (previousWeight + menuWeight) / totalWeight;
     const primary = this.isReaderVerticalDirection() ?
-      y / Math.max(1, this.readerViewportHeight) :
-      x / Math.max(1, this.readerViewportWidth);
-    if (primary < previousLimit) {
-      if (this.isReaderVerticalDirection()) {
-        this.goReaderPrevious();
-      } else {
-        this.goReaderLeftSide();
-      }
-      return;
-    }
-    if (primary < menuLimit) {
-      this.toggleReaderOverlayMenu();
-      return;
-    }
-    if (this.isReaderVerticalDirection()) {
-      this.goReaderNext();
-    } else {
-      this.goReaderRightSide();
-    }
+      y / Math.max(1, this.readerViewportHeight) : x / Math.max(1, this.readerViewportWidth);
+    const action = readerTapCommand(primary, this.readerLayout.tapMode, this.readerLayout.tapSize,
+      this.readerDirection === '1');
+    if (action === 0) this.toggleReaderOverlayMenu();
+    else if (action > 0) this.goReaderNext();
+    else this.goReaderPrevious();
   }
 
   private toggleReaderOverlayMenu(): void {
@@ -10891,12 +12859,14 @@ struct Index {
       this.refreshReaderClockText();
     } else {
       this.readerSettingsVisible = false;
+      this.refreshReaderInput();
     }
   }
 
   private toggleReaderSettingsPanel(): void {
     this.animateReaderControls((): void => {
       this.readerSettingsVisible = !this.readerSettingsVisible;
+      this.refreshReaderInput();
       if (this.readerSettingsVisible) {
         this.readerMenuVisible = true;
       }
@@ -10911,6 +12881,7 @@ struct Index {
     this.animateReaderControls((): void => {
       this.readerReadingFullscreen = this.toggleReaderBoolean(READER_KEY_FULLSCREEN, this.readerReadingFullscreen);
       this.readerSettingsVisible = false;
+      this.refreshReaderInput();
       this.readerMenuVisible = !this.readerReadingFullscreen;
       this.hideReaderTopInfo();
     });
@@ -10944,6 +12915,7 @@ struct Index {
 
   private toggleReaderVolumePage(): void {
     this.readerVolumePage = this.toggleReaderBoolean(READER_KEY_VOLUME_PAGE, this.readerVolumePage);
+    this.refreshReaderInput();
   }
 
   private toggleReaderReverseVolumePage(): void {
@@ -10979,11 +12951,12 @@ struct Index {
     const title = this.nativeDetail.title.length > 0 ? this.nativeDetail.title : `${this.nativeDetail.gid}`;
     const nextBookmark: BookmarkItem = {
       title,
+      categoryLabel: this.nativeDetail.categoryLabel,
       url: this.nativeDetail.detailUrl
     };
     const filtered = this.bookmarks.filter((item: BookmarkItem) => item.url !== this.nativeDetail.detailUrl);
     this.animateManagedListChange((): void => {
-      this.bookmarks = [nextBookmark, ...filtered].slice(0, 24);
+      this.bookmarks = [nextBookmark, ...filtered].slice(0, 10000);
     });
     this.saveBookmarks();
     this.toast('书签已保存');
@@ -11006,6 +12979,7 @@ struct Index {
       case 'western':
         return CATEGORY_WESTERN;
       case 'non-h':
+      case '256':
         return CATEGORY_NON_H;
       case 'image sets':
       case 'image set':
@@ -11106,7 +13080,7 @@ struct Index {
       title: `父画廊 ${gid}`,
       titleJpn: '',
       thumb: '',
-      categoryLabel: this.nativeDetail.categoryLabel,
+      categoryLabel: '',
       posted: '',
       uploader: '',
       rating: -1,
@@ -11157,6 +13131,13 @@ struct Index {
 
   private setNativeFavoriteState(isFavorited: boolean, favoriteName: string): void {
     this.nativeDetail.isFavorited = isFavorited;
+    for (const list of [this.homeResults, this.searchResults, this.topListGalleryResults, this.favoriteResults]) {
+      for (const item of list) {
+        if (item.gid === this.nativeDetail.gid && item.token === this.nativeDetail.token) {
+          item.isFavorited = isFavorited;
+        }
+      }
+    }
     this.nativeDetail.favoriteName = isFavorited ? favoriteName : '';
     this.nativeDetailRevision++;
   }
@@ -11364,23 +13345,37 @@ struct Index {
     if (!this.ensureNativeSiteReady() || this.nativeDetail.gid <= 0) {
       return;
     }
+    const serial = ++this.commentsRequest;
+    const request = this.detailRequest;
+    const site = this.siteMode;
+    const url = this.nativeDetail.detailUrl;
+    const current = (): boolean => serial === this.commentsRequest && this.detailRequestCurrent(request, site, url);
     this.nativeCommentsLoading = true;
     this.nativeCommentsStatus = '正在加载完整评论...';
     try {
-      this.nativeDetail = await NativeEhClient.fetchGalleryDetailComments(this.siteMode, this.nativeDetail);
+      const result = await NativeEhClient.fetchGalleryDetailComments(site, this.nativeDetail);
+      if (!current()) { return; }
+      if (this.showcaseMode && !this.isShowcaseGallery(result)) {
+        this.rejectGalleryDetail(this.nativeDetail);
+        return;
+      }
+      this.nativeDetail = result;
       this.nativeDetailRevision++;
       const hidden = this.hiddenNativeCommentCount();
       this.nativeCommentsStatus = hidden > 0 ?
         `已加载 ${this.visibleNativeComments().length} 条评论，黑名单隐藏 ${hidden} 条` :
         `已加载 ${this.nativeDetail.comments.length} 条评论`;
     } catch (error) {
+      if (!current()) { return; }
       this.nativeCommentsStatus = `${error}`.replace('Error: ', '');
       this.toast('评论加载失败');
     } finally {
-      this.nativeCommentsLoading = false;
-      const currentSummary = this.createSummaryFromDetail();
-      if (currentSummary) {
-        this.saveNativeRouteSnapshot(currentSummary);
+      if (current()) {
+        this.nativeCommentsLoading = false;
+        const currentSummary = this.createSummaryFromDetail();
+        if (currentSummary) {
+          this.saveNativeRouteSnapshot(currentSummary);
+        }
       }
     }
   }
@@ -11389,6 +13384,9 @@ struct Index {
     if (!this.ensureDetailAccountCredential() || comment.id <= 0) {
       return;
     }
+    const request = this.detailRequest;
+    const site = this.siteMode;
+    const url = this.nativeDetail.detailUrl;
     this.nativeCommentsStatus = vote > 0 ? '正在赞同评论...' : '正在反对评论...';
     try {
       const result = await NativeEhClient.voteComment(
@@ -11400,10 +13398,12 @@ struct Index {
         comment.id,
         vote
       );
+      if (!this.detailRequestCurrent(request, site, url)) { return; }
       this.applyVoteCommentResult(result);
       this.nativeCommentsStatus = result.vote !== 0 ? '投票已更新' : '投票已取消';
       this.toast('评论投票成功');
     } catch (error) {
+      if (!this.detailRequestCurrent(request, site, url)) { return; }
       this.nativeCommentsStatus = `${error}`.replace('Error: ', '');
       this.toast('评论投票失败');
     }
@@ -11681,6 +13681,9 @@ struct Index {
   }
 
   private goBackToNativeList(): void {
+    ++this.detailRequest;
+    ++this.workspaceRequest;
+    this.nativeLoading = false;
     this.stopReaderRuntimeState();
     this.clearReaderTransitionSnapshot();
     this.readerReturnViewMode = 'detail';
@@ -11784,6 +13787,16 @@ struct Index {
 
   private returnFromNativeReader(): void {
     this.persistCurrentReaderProgress();
+    if (this.offlineReaderActive) {
+      this.stopReaderRuntimeState();
+      this.clearReaderTransitionSnapshot();
+      this.offlineReaderActive = false;
+      this.siteMode = this.previousReaderSite || this.siteMode;
+      this.previousReaderSite = '';
+      this.nativeViewMode = 'list';
+      this.clearPushedNativeRouteState();
+      return;
+    }
     const targetViewMode = this.normalizeReaderReturnViewMode(this.readerReturnViewMode);
     this.stopReaderRuntimeState();
     this.clearReaderTransitionSnapshot();
@@ -11837,7 +13850,7 @@ struct Index {
       savedAt: this.nowLabel()
     };
     const filtered = this.quickSearches.filter((item: QuickSearchItem) => item.id !== key);
-    this.quickSearches = [nextItem, ...filtered].slice(0, 20);
+    this.quickSearches = [nextItem, ...filtered].slice(0, 10000);
     this.saveQuickSearches();
     this.toast('快捷搜索已保存');
   }
@@ -12053,7 +14066,7 @@ struct Index {
       return this.nativeCommentsTitle();
     }
     if (this.hasVisibleNativeSubPage()) {
-      return '';
+      return this.showingSplitDetail() ? this.workspaceSourceTitle() : '';
     }
     if (this.activeSection === NAV_LIBRARY && this.myPage !== MY_PAGE_MAIN) {
       return this.currentLibraryTitle();
@@ -12100,26 +14113,28 @@ struct Index {
     return NAV_SETTINGS;
   }
 
-  private showMyPageLocal(page: string, title: string): void {
+  private showMyPageLocal(page: string, title: string, fineTasks: boolean = false): void {
+    if (page === MY_PAGE_FINE) this.selectInitialFineView(fineTasks);
     this.prepareMySubPageLocal(page, title);
   }
 
-  private pushMyPageRoute(page: string, title: string): void {
+  private pushMyPageRoute(page: string, title: string, fineTasks: boolean = false): void {
     const params: PageRouteParams = createMyPageRouteParams(this.sectionForSubPage(page), page, title, this.siteMode);
+    if (fineTasks) params.fineTasks = '1';
     try {
       void this.getUIContext().getRouter().pushUrl({
         url: APP_INDEX_PAGE_URL,
         params
       }).catch(() => {
-        this.showMyPageLocal(page, title);
+        this.showMyPageLocal(page, title, fineTasks);
       });
     } catch (error) {
-      this.showMyPageLocal(page, title);
+      this.showMyPageLocal(page, title, fineTasks);
     }
   }
 
-  private openMyPage(page: string, title: string): void {
-    this.pushMyPageRoute(page, title);
+  private openMyPage(page: string, title: string, fineTasks: boolean = false): void {
+    this.pushMyPageRoute(page, title, fineTasks);
     if (!this.downloadWorkerRunning) {
       void this.syncDownloadStateFromDatabase();
     }
@@ -12144,6 +14159,9 @@ struct Index {
         break;
       case 'history':
         this.openLibraryPage(LIBRARY_HISTORY);
+        break;
+      case 'fine':
+        this.openFineQueue();
         break;
       case 'downloads':
         this.openLibraryPage(LIBRARY_DOWNLOADS);
@@ -12171,6 +14189,9 @@ struct Index {
         break;
       case 'account':
         this.openMyPage(MY_PAGE_ACCOUNT, '账户');
+        break;
+      case 'translation':
+        this.openMyPage(MY_PAGE_TRANSLATION, '翻译服务');
         break;
       case 'settings':
         this.openMyPage(MY_PAGE_SETTINGS, '设置');
@@ -12307,7 +14328,7 @@ struct Index {
       sharedItem.updatedAt > localItem.updatedAt;
   }
 
-  private downloadItemsSource(): DownloadQueueItem[] {
+  private downloadItemsSource(visibleOnly: boolean = false): DownloadQueueItem[] {
     // Runtime snapshots are authoritative across every routed Index instance.
     // A second-resolution timestamp or a larger stale count cannot override a
     // newer pause/start command from another page.
@@ -12318,6 +14339,8 @@ struct Index {
     const snapshot = downloadRuntime.itemsInitialized ? downloadRuntime.itemsSnapshot : this.downloadItems;
     const items: DownloadQueueItem[] = [];
     for (const item of snapshot) {
+      // Workers and persistence always operate on the complete queue.
+      if (visibleOnly && this.showcaseMode && !this.isShowcaseGallery(item)) continue;
       if (!this.isDownloadKeyRemoved(this.downloadKey(item.gid, item.site))) {
         items.push(this.downloadDisplayItem(this.cloneDownloadItem(item)));
       }
@@ -12391,6 +14414,10 @@ struct Index {
     const key = this.downloadKey(record.gid, record.site);
     const existing = this.findDownloadItemByKey(key);
     if (existing) {
+      if (this.showcaseMode && (existing.token !== record.token || !this.isShowcaseGallery(existing))) {
+        this.toast(SHOWCASE_HIDDEN_MESSAGE);
+        return;
+      }
       this.removeDownloadItem(existing);
       return;
     }
@@ -12482,7 +14509,169 @@ struct Index {
     return item.imageQuality === 'original';
   }
 
-  private addGalleryDownload(record: LocalGalleryRecord, imageQuality: string): void {
+  private async checkDownloadUpdate(item: DownloadQueueItem, detail?: NativeGalleryDetail): Promise<void> {
+    const key = bookKey(item);
+    const generation = this.currentDownloadRunGeneration(key);
+    if (item.token === 'offline' || item.status !== DOWNLOAD_STATUS_DONE ||
+      this.checkingDownloadUpdate || downloadRuntime.updateChecks.has(key) || !this.downloadSiteReady(item)) return;
+    const active = (): boolean => !this.downloadPageDetached && generation === this.currentDownloadRunGeneration(key) &&
+      this.findDownloadItemByKey(key)?.status === DOWNLOAD_STATUS_DONE;
+    this.checkingDownloadUpdate = key;
+    downloadRuntime.updateChecks.add(key);
+    try {
+      const summary = this.toNativeSummary(item);
+      summary.detailUrl = EhUrl.galleryDetail(item.site, item.gid, item.token);
+      const original = detail && detail.gid === item.gid && detail.token === item.token ?
+        detail : await NativeEhClient.fetchGalleryDetail(item.site, summary);
+      if (!active()) return;
+      if (!original.newerVersion) {
+        this.toast('未发现更新版本');
+        return;
+      }
+      let latest = original;
+      for (let step = 0; step < 8 && latest.newerVersion; step++) {
+        const next = latest.newerVersion;
+        const request: NativeGallerySummary = {
+          gid: next.gid, token: next.token, title: '', titleJpn: '', thumb: '', categoryLabel: '',
+          posted: '', uploader: '', rating: 0, pages: 0, simpleTags: [], simpleLanguage: '',
+          detailUrl: EhUrl.galleryDetail(item.site, next.gid, next.token)
+        };
+        latest = await NativeEhClient.fetchGalleryDetail(item.site, request);
+        if (!active()) return;
+        if (this.showcaseMode && !this.isShowcaseGallery(latest)) {
+          this.toast(SHOWCASE_HIDDEN_MESSAGE);
+          return;
+        }
+      }
+      if (!latest.title || !latest.pages || latest.newerVersion) {
+        this.toast('无法确认新版信息，请稍后重试');
+        return;
+      }
+      const record: LocalGalleryRecord = {
+        gid: latest.gid, token: latest.token, title: latest.title, titleJpn: latest.titleJpn,
+        cover: latest.cover, detailUrl: latest.detailUrl, site: item.site, uploader: latest.uploader,
+        categoryLabel: latest.categoryLabel, posted: latest.posted, pages: latest.pages,
+        language: latest.language, rating: latest.rating
+      };
+      const newKey = this.downloadKey(record.gid, record.site);
+      if (this.findDownloadItemByKey(newKey)) {
+        this.toast('新版已在下载列表中');
+        return;
+      }
+      const knownQuality = item.imageQuality === 'original' || item.imageQuality === 'compressed';
+      const reuse = knownQuality && this.reuseDownloadPages && ownsGalleryDirectory(item.downloadDir, this.galleryDirectoryIdentity(item));
+      const result = await this.getUIContext().getPromptAction().showDialog({
+        systemMaterial: IMMERSIVE_DIALOG_MATERIAL,
+        title: '发现新版 · ' + record.pages.toString() + ' 页',
+        message: record.title + '\n原版 ' + Math.max(item.pages, item.total).toString() +
+          ' 页将保留，新版沿用分组和标签。' +
+          (reuse ? '将复制同画质的相同页面，仅下载变更或缺失的图片。' : '新版将单独下载。'),
+        buttons: [{ text: '取消', color: '#6F5964' }, { text: '下载新版', color: '#A85474' }]
+      });
+      if (result.index !== 1 || !active()) return;
+      const enqueue = (quality: string): void => {
+        const current = this.findDownloadItemByKey(key);
+        if (!current || !active() || this.findDownloadItemByKey(newKey)) return;
+        if (reuse && current.imageQuality === quality) this.writeValue('download_update_source_' + newKey, key);
+        const tags = this.downloadBookTags.find((entry: DownloadBookTags): boolean => entry.key === key);
+        if (tags) this.updateBookTags(new Set<string>([newKey]), tags.tags.join(','), 'set');
+        this.addGalleryDownload(record, quality, current.label);
+      };
+      if (knownQuality) enqueue(item.imageQuality);
+      else this.promptDownloadImageQuality(record, enqueue);
+    } catch (error) {
+      if (active()) this.toast('检查新版失败，请检查网络和站点登录状态');
+    } finally {
+      downloadRuntime.updateChecks.delete(key);
+      if (!this.downloadPageDetached) this.checkingDownloadUpdate = '';
+    }
+  }
+
+  private fineDownloadReady(record: LocalGalleryRecord): boolean {
+    const item = this.findDownloadItem(record.gid, record.site);
+    if (!item || item.token !== record.token || item.status !== DOWNLOAD_STATUS_DONE ||
+      !Number.isSafeInteger(record.pages) || record.pages < 1 || Math.max(item.pages, item.total) > record.pages) return false;
+    // A manual completion flag and a stored count can both outlive the files.
+    // Use the same path resolver as the reader, including its original-image receipts.
+    for (let index = 0; index < record.pages; index++) {
+      if (!this.existingDownloadPath(item, index)) return false;
+    }
+    return true;
+  }
+
+  private requestFineDownload(record: LocalGalleryRecord): void {
+    const key = this.downloadKey(record.gid, record.site);
+    const item = this.findDownloadItemByKey(key);
+    const reminder = '下载完成后，请再次点击「精翻」创建任务。';
+    if (record.token === 'offline') {
+      this.fineAlert('本地画廊不完整', '请检查下载目录，或重新导入完整的画廊后再精翻。');
+      return;
+    }
+    if (item && (item.token !== record.token || item.status === DOWNLOAD_STATUS_DELETED ||
+      Math.max(item.pages, item.total) > record.pages)) {
+      this.fineAlert('无法匹配下载记录', '请在「下载」中核对画廊版本后再试，已有文件将保留。');
+      return;
+    }
+    if (item && (this.isDownloadItemRunning(item) || this.isDownloadItemQueued(item))) {
+      this.fineAlert('画廊已在下载队列', '可在「下载」中查看进度。' + reminder);
+      return;
+    }
+    if (downloadRuntime.qualityPromptKeys.has(key)) return;
+    const generation = this.currentDownloadRunGeneration(key);
+    const original = item?.imageQuality === 'original';
+    const action = item ? (item.status === DOWNLOAD_STATUS_DONE ? '补齐缺页' : '继续下载') : '下载标清版';
+    const quality = original ? '原图' : '标清';
+    downloadRuntime.qualityPromptKeys.add(key);
+    let settled = false;
+    const finish = (): boolean => {
+      if (settled) return false;
+      settled = true;
+      downloadRuntime.qualityPromptKeys.delete(key);
+      return true;
+    };
+    const confirm = (): void => {
+      if (!finish() || this.downloadPageDetached || !this.updatePopupPageVisible || this.shouldShowAppLockOverlay()) return;
+      // Another window may have removed, resumed or replaced the entry during confirmation.
+      const current = this.findDownloadItemByKey(key);
+      if (this.currentDownloadRunGeneration(key) !== generation || current?.token !== item?.token ||
+        current?.imageQuality !== item?.imageQuality || current?.status !== item?.status ||
+        current?.createdAt !== item?.createdAt || current?.downloadDir !== item?.downloadDir ||
+        (current && (this.isDownloadItemRunning(current) || this.isDownloadItemQueued(current)))) {
+        this.toast('下载状态已变化，请重新点击精翻');
+        return;
+      }
+      if (!current) {
+        this.addGalleryDownload(record, 'compressed');
+        return;
+      }
+      if (current.status === DOWNLOAD_STATUS_DONE || this.requiresDownloadImageQuality(current)) {
+        const repair = this.cloneDownloadItem(current);
+        if (repair.status === DOWNLOAD_STATUS_DONE) {
+          repair.status = DOWNLOAD_STATUS_PAUSED;
+          repair.downloaded = 0;
+          for (let i = 0; i < record.pages; i++) {
+            if (this.existingDownloadPath(repair, i)) repair.downloaded++;
+          }
+          if (repair.downloaded === record.pages) {
+            this.toast('画廊已完整下载，请再次点击精翻');
+            return;
+          }
+        }
+        repair.imageQuality = original ? 'original' : 'compressed';
+        this.replaceDownloadItem(repair);
+      }
+      this.libraryPanel = LIBRARY_DOWNLOADS;
+      this.startDownloadItem(current);
+      this.toast('已继续下载，可在「下载」中查看进度');
+    };
+    this.showFinePrompt({
+      hint: '请先下载完整' + quality + '版，完成后再点「精翻」。',
+      accept: action, onAccept: confirm, onCancel: (): void => { finish(); }
+    });
+  }
+
+  private addGalleryDownload(record: LocalGalleryRecord, imageQuality: string,
+    label: string = DOWNLOAD_DEFAULT_LABEL): void {
     const key = this.downloadKey(record.gid, record.site);
     if (this.findDownloadItemByKey(key)) {
       return;
@@ -12496,7 +14685,7 @@ struct Index {
       DOWNLOAD_STATUS_QUEUED,
       this.nowLabel(),
       '从详情加入',
-      DOWNLOAD_DEFAULT_LABEL,
+      label,
       0,
       record.pages,
       0,
@@ -12582,41 +14771,87 @@ struct Index {
     ));
   }
 
-  private removeDownloadedFilesForItem(item: DownloadQueueItem): void {
-    const resolved = this.restoreExistingDownloadDirectory(item);
-    const path = this.galleryDownloadDir(resolved);
-    if (path.length > 0) {
-      this.removePathRecursive(path);
-    }
+  private removeDownloadedFilesForItem(item: DownloadQueueItem): boolean {
+    const dir = item.downloadDir;
+    if (!dir || dir === this.downloadDirectoryPath) return !item.downloaded;
+    return removeManagedGalleryFiles(dir, this.galleryDirectoryIdentity(item), Math.max(item.pages, item.total, item.downloaded));
   }
 
   private removeDownloadItem(item: DownloadQueueItem): void {
-    const current = this.latestDownloadItem(item);
-    const key = this.downloadKey(current.gid, current.site);
-    this.bumpDownloadRunGeneration(key);
-    this.invalidateDownloadPersistForKey(key);
-    this.clearDownloadTransferProgress(current);
-    this.cancelDownloadActiveRequests(key);
-    this.markDownloadKeyRemoved(key);
-    this.downloadItems = this.downloadItemsSource().filter((entry: DownloadQueueItem) =>
-      !(entry.gid === current.gid && entry.site === current.site));
-    downloadRuntime.itemsSnapshot = downloadRuntime.itemsSnapshot.filter((entry: DownloadQueueItem) =>
-      this.downloadKey(entry.gid, entry.site) !== key);
-    const runtimeSnapshot = this.runtimeDownloadItemsSnapshot().filter((entry: DownloadQueueItem) =>
-      this.downloadKey(entry.gid, entry.site) !== key);
-    AppStorage.setOrCreate<string>(DOWNLOAD_RUNTIME_ITEMS_KEY, JSON.stringify(runtimeSnapshot));
-    this.downloadWaitKeys = this.downloadWaitKeys.filter((entry: string) => entry !== key);
-    this.downloadStartRequestedKeys.delete(key);
-    this.removeSharedDownloadWaitKey(key);
-    downloadRuntime.startRequestedKeys.delete(key);
+    void this.confirmDownloadRemoval([this.latestDownloadItem(item)]);
+  }
+
+  private async confirmDownloadRemoval(items: DownloadQueueItem[]): Promise<void> {
+    if (!items.length) return;
+    const versions = new Map<string, number>();
+    const tokens = new Map<string, string>();
+    let pages = 0;
+    for (const item of items) {
+      const key = bookKey(item);
+      versions.set(key, this.currentDownloadRunGeneration(key));
+      tokens.set(key, item.token);
+      pages += item.downloaded;
+    }
+    const title = items.length === 1 ? items[0].title || items[0].gid.toString() : items.length.toString() + ' 个下载';
+    const prompt = this.getUIContext().getPromptAction();
+    try {
+      const result = await prompt.showDialog({
+        systemMaterial: IMMERSIVE_DIALOG_MATERIAL,
+        title: '移除下载',
+        message: '将停止所选任务，阅读进度会保留。\n' + title + ' · 已下载 ' + pages.toString() + ' 页',
+        buttons: [
+          { text: '取消', color: '#6F5964' },
+          { text: '仅移除记录', color: '#A85474' },
+          { text: '同时删除文件', color: '#B42318' }
+        ]
+      });
+      if (result.index !== 1 && result.index !== 2) return;
+      if (result.index === 2) {
+        const confirmed = await prompt.showDialog({
+          systemMaterial: IMMERSIVE_DIALOG_MATERIAL,
+          title: '永久删除本地文件？',
+          message: title + '\n将删除应用管理的本地图片和下载记录，无法撤销。',
+          buttons: [{ text: '取消', color: '#6F5964' }, { text: '永久删除', color: '#B42318' }]
+        });
+        if (confirmed.index !== 1) return;
+      }
+      const source = this.downloadItemsSource();
+      const remove = source.filter((item: DownloadQueueItem): boolean => {
+        const key = bookKey(item);
+        return tokens.get(key) === item.token && this.currentDownloadRunGeneration(key) === versions.get(key);
+      });
+      if (remove.length !== items.length) {
+        this.toast('任务已变化，请重新选择');
+        return;
+      }
+      this.removeSelectedDownloads(source, remove, result.index === 2);
+    } catch (error) {
+      // Dismissing the system dialog cancels the operation.
+    }
+  }
+
+  private removeSelectedDownloads(source: DownloadQueueItem[], items: DownloadQueueItem[], deleteFiles: boolean): void {
+    const keys = new Set<string>(items.map(bookKey));
+    let retained = 0;
+    for (const item of items) {
+      const key = bookKey(item);
+      this.bumpDownloadRunGeneration(key);
+      this.clearDownloadTransferProgress(item);
+      this.cancelDownloadActiveRequests(key);
+      this.scheduleDownloadItemDelete(item);
+      if (this.readString('download_update_source_' + key, '')) this.writeValue('download_update_source_' + key, '');
+      if (deleteFiles && !this.removeDownloadedFilesForItem(item)) retained++;
+    }
+    this.downloadItems = source.filter((entry: DownloadQueueItem): boolean => !keys.has(bookKey(entry)));
+    this.updateBookTags(keys, '', 'set');
+    downloadRuntime.readingOrder = downloadRuntime.readingOrder.filter((key: string): boolean => !keys.has(key));
+    downloadRuntime.queueOrder = downloadRuntime.queueOrder.filter((key: string): boolean => !keys.has(key));
+    this.writeValue('download_queue_order', JSON.stringify(downloadRuntime.queueOrder));
     this.saveDownloadItems();
-    this.scheduleDownloadItemDelete(current);
-    this.removeDownloadedFilesForItem(current);
-    this.downloadItems = this.downloadItemsSource();
-    this.publishSharedDownloadItems();
     this.reconcileDownloadViewMode();
-    this.toast('已删除下载任务和本地文件');
     this.refreshDownloadRuntimeState(true);
+    this.toast(retained ? '已移除记录，' + retained.toString() + ' 个目录无法验证或删除，已保留相关文件' :
+      deleteFiles ? '已移除记录与本地图片' : '已移除记录，本地文件已保留');
   }
 
   private replaceDownloadItem(nextItem: DownloadQueueItem): void {
@@ -12632,6 +14867,9 @@ struct Index {
     let replaced = false;
     for (const item of this.downloadItemsSource()) {
       if (this.downloadKey(item.gid, item.site) === key) {
+        // A group can be changed from the shelf while a worker awaits the next page.
+        // Progress updates must not restore the worker's earlier copy of its label.
+        if (item.status === DOWNLOAD_STATUS_DOWNLOADING) nextItem.label = item.label;
         nextItems.push(nextItem);
         replaced = true;
       } else {
@@ -12782,46 +15020,118 @@ struct Index {
     this.saveDownloadLabels();
   }
 
-  private addDownloadLabel(): void {
-    const label = this.downloadLabelDraft.trim();
-    if (label.length === 0) {
-      this.toast('请输入标签名称');
-      return;
+  private loadDownloadLibrarySettings(): void {
+    this.downloadBookTags = readBookTags(this.readString('download_book_tags', '[]'));
+    const sort = this.readNumber('download_shelf_sort', 0);
+    this.downloadShelfSort = Number.isInteger(sort) && sort >= 0 && sort < DOWNLOAD_SHELF_SORTS.length ? sort : 0;
+    this.showDownloadReadingStatus = this.readBoolean('download_reading_status', true);
+    this.reuseDownloadPages = this.readBoolean('download_reuse_pages', true);
+    if (!downloadRuntime.queueOrder.length) {
+      downloadRuntime.queueOrder = parseQueueOrder(this.readString('download_queue_order', '[]'));
     }
-    if (label === DOWNLOAD_LABEL_ALL || this.downloadLabels.some((entry: DownloadLabelItem) => entry.label === label)) {
-      this.toast('标签已存在');
-      return;
-    }
-    this.downloadLabels = [...this.downloadLabels, { label, createdAt: this.nowLabel() }];
-    this.downloadLabelDraft = '';
-    this.saveDownloadLabels();
   }
 
-  private moveDownloadItemToNextLabel(item: DownloadQueueItem): void {
-    const current = this.latestDownloadItem(item);
-    const labels = ensureDownloadDefaultLabel(this.downloadLabels, this.nowLabel());
-    const currentIndex = Math.max(0, labels.findIndex((entry: DownloadLabelItem) => entry.label === current.label));
-    const nextLabel = labels[(currentIndex + 1) % labels.length].label;
-    this.replaceDownloadItem(this.toDownloadItem(
-      current,
-      current.status,
-      current.queuedAt,
-      `移动到 ${nextLabel}`,
-      nextLabel,
-      current.downloaded,
-      current.total,
-      current.failedCount,
-      current.archiveUri,
-      current.createdAt,
-      this.nowLabel(),
-      current.currentPage,
-      current.currentPageLabel,
-      current.speedBytesPerSecond,
-      current.remainingSeconds,
-      current.downloadDir,
-      current.error,
-      current.pageErrors
-    ));
+  private downloadGroupNames(): string[] {
+    const names = new Set<string>([DOWNLOAD_DEFAULT_LABEL]);
+    for (const label of this.downloadLabels) names.add(label.label);
+    for (const item of this.downloadItemsSource()) names.add(item.label);
+    return Array.from(names);
+  }
+
+  private orderedDownloadKeys(visibleOnly: boolean = false): string[] {
+    return displayedDownloadOrder(this.downloadItemsSource(visibleOnly), this.activeDownloadRuntimeKey(),
+      downloadRuntime.waitKeys, downloadRuntime.queueOrder);
+  }
+
+  private setDownloadOrder(keys: string[]): void {
+    const candidates = this.downloadItemsSource();
+    const order = downloadQueueKeys(candidates, this.activeDownloadRuntimeKey(), keys, this.orderedDownloadKeys());
+    const pending = new Set<string>(downloadRuntime.waitKeys);
+    downloadRuntime.waitKeys = order.filter((key: string): boolean => pending.has(key));
+    this.downloadWaitKeys = downloadRuntime.waitKeys.slice();
+    downloadRuntime.queueOrder = order;
+    this.writeValue('download_queue_order', JSON.stringify(order));
+    this.publishDownloadRuntimeStorage();
+    this.downloadQueueRevision++;
+  }
+
+  private updateBookTags(keys: Set<string>, text: string, operation: string): void {
+    const latest = readBookTags(this.readString('download_book_tags', '[]'));
+    this.downloadBookTags = modifyBookTags(latest, keys, text, operation);
+    this.writeValue('download_book_tags', JSON.stringify(this.downloadBookTags));
+  }
+
+  private performDownloadLibraryAction(action: string, keys: string[], value: string): void {
+    if (action === 'readingOrder') {
+      downloadRuntime.readingOrder = keys;
+      return;
+    }
+    if (action === 'sort') {
+      const sort = Number(value);
+      if (Number.isInteger(sort) && sort >= 0 && sort < DOWNLOAD_SHELF_SORTS.length) {
+        this.downloadShelfSort = sort;
+        this.writeValue('download_shelf_sort', sort);
+      }
+      return;
+    }
+    if (action === 'order') {
+      this.setDownloadOrder(keys);
+      return;
+    }
+    if (action === 'next') {
+      const item = this.findDownloadItemByKey(keys[0]);
+      if (!item || item.token === 'offline' || this.isDownloadItemRunning(item) ||
+        item.status === DOWNLOAD_STATUS_DONE) return;
+      if (this.isDownloadItemQueued(item)) this.enqueueDownloadWaitKey(keys[0], true);
+      else this.startDownloadItem(item, true);
+      this.setDownloadOrder(keys);
+      return;
+    }
+    const selection = new Set<string>(keys);
+    if (action === 'start') {
+      this.startAllDownloads(selection);
+    } else if (action === 'pause') {
+      this.pauseAllDownloads(selection);
+    } else if (action === 'remove') {
+      void this.confirmDownloadRemoval(this.downloadItemsSource().filter(
+        (item: DownloadQueueItem): boolean => selection.has(bookKey(item))));
+    } else if (action === 'tags' || action === 'addTags' || action === 'removeTags') {
+      this.updateBookTags(selection, value, action === 'addTags' ? 'add' : action === 'removeTags' ? 'remove' : 'set');
+    } else {
+      this.changeDownloadGroup(action, keys, value.trim());
+    }
+  }
+
+  private changeDownloadGroup(action: string, keys: string[], value: string): void {
+    const old = action === 'rename' ? keys[0] : action === 'deleteGroup' ? value : '';
+    const name = action === 'deleteGroup' ? DOWNLOAD_DEFAULT_LABEL : value;
+    if (!name || name === DOWNLOAD_LABEL_ALL || old === DOWNLOAD_DEFAULT_LABEL ||
+      (old && !this.downloadGroupNames().includes(old))) {
+      this.toast('分组名称不可用');
+      return;
+    }
+    if ((action === 'rename' || action === 'create') && this.downloadGroupNames().includes(name)) {
+      this.toast('分组已存在');
+      return;
+    }
+    if (old) {
+      this.downloadLabels = this.downloadLabels.filter((entry: DownloadLabelItem): boolean => entry.label !== old);
+      if (this.localDao) void this.localDao.deleteDownloadLabel(old).catch(() => this.toast('删除分组失败'));
+      this.saveDownloadLabels();
+    }
+    this.ensureDownloadLabelExists(name);
+    if (action === 'create') return;
+    const selected = new Set<string>(keys);
+    const items = this.downloadItemsSource();
+    for (const item of items) {
+      if (old ? item.label === old : selected.has(bookKey(item))) {
+        item.label = name;
+        item.updatedAt = this.nowLabel();
+        this.writeDownloadBookSnapshot(item);
+      }
+    }
+    this.downloadItems = items;
+    this.saveDownloadItems(items);
     this.refreshDownloadRuntimeState(true);
   }
 
@@ -12915,6 +15225,9 @@ struct Index {
   }
 
   private downloadNotificationTitle(item: DownloadQueueItem): string {
+    if (downloadRuntime.privateNotice) {
+      return '画廊下载';
+    }
     const title = item.title.trim();
     return this.shortDownloadNotificationText(title.length > 0 ? title : `${item.site}-${item.gid}`, 72);
   }
@@ -12962,6 +15275,7 @@ struct Index {
       item.site,
       item.gid,
       item.status,
+      downloadRuntime.privateNotice,
       this.downloadNotificationCurrent(item),
       this.downloadNotificationBase(item),
       this.downloadNotificationPercent(item),
@@ -13041,9 +15355,11 @@ struct Index {
     const percent = this.downloadNotificationPercent(current);
     const speed = current.speedBytesPerSecond > 0 ? ` · ${formatBytesPerSecond(current.speedBytesPerSecond)}` : '';
     const remaining = current.remainingSeconds >= 0 ? ` · 剩余 ${formatRemainingSeconds(current.remainingSeconds)}` : '';
-    const detail = current.error.length > 0 ? current.error : (current.lastAction.length > 0 ? current.lastAction : '正在下载');
+    const detail = downloadRuntime.privateNotice ? '正在下载' :
+      current.error.length > 0 ? current.error : (current.lastAction.length > 0 ? current.lastAction : '正在下载');
     const title = this.downloadNotificationTitle(current);
-    const text = `${percent}% · ${this.downloadProgressText(current)}${speed}${remaining}`;
+    const text = downloadRuntime.privateNotice ? `${percent}%${speed}${remaining}` :
+      `${percent}% · ${this.downloadProgressText(current)}${speed}${remaining}`;
     const request: notificationManager.NotificationRequest = {
       id,
       label,
@@ -13546,9 +15862,9 @@ struct Index {
     return nextGeneration;
   }
 
-  private startDownloadItem(item: DownloadQueueItem): void {
+  private startDownloadItem(item: DownloadQueueItem, front: boolean = false): void {
     const current = this.findDownloadItem(item.gid, item.site);
-    if (!current || current.status === DOWNLOAD_STATUS_DONE || current.status === DOWNLOAD_STATUS_DELETED ||
+    if (!current || current.token === 'offline' || current.status === DOWNLOAD_STATUS_DONE || current.status === DOWNLOAD_STATUS_DELETED ||
       this.isDownloadItemRunning(current) || this.isDownloadItemQueued(current)) {
       return;
     }
@@ -13564,7 +15880,7 @@ struct Index {
         const selected = this.cloneDownloadItem(latest);
         selected.imageQuality = imageQuality;
         this.replaceDownloadItem(selected);
-        this.startDownloadItem(selected);
+        this.startDownloadItem(selected, front);
       });
       return;
     }
@@ -13575,7 +15891,7 @@ struct Index {
     this.updateRuntimeStringArray(DOWNLOAD_RUNTIME_CANCEL_KEYS_KEY, key, false);
     this.downloadStartRequestedKeys.add(key);
     downloadRuntime.startRequestedKeys.add(key);
-    this.enqueueDownloadWaitKey(key);
+    this.enqueueDownloadWaitKey(key, front);
     const runnable = this.toDownloadItem(
       current,
       DOWNLOAD_STATUS_QUEUED,
@@ -13670,8 +15986,9 @@ struct Index {
     this.refreshDownloadRuntimeState(true);
   }
 
-  private startAllDownloads(): void {
-    const eligible = this.downloadItemsSource().filter((item: DownloadQueueItem) =>
+  private startAllDownloads(selection?: Set<string>): void {
+    const eligible = this.downloadItemsSource(true).filter((item: DownloadQueueItem) =>
+      item.token !== 'offline' && (!selection || selection.has(this.downloadKey(item.gid, item.site))) &&
       item.status !== DOWNLOAD_STATUS_DONE && item.status !== DOWNLOAD_STATUS_DELETED &&
       !this.isDownloadItemRunning(item) && !this.isDownloadItemQueued(item));
     const generations: Map<string, number> = new Map();
@@ -13701,7 +16018,16 @@ struct Index {
 
   private startDownloadItems(generations: Map<string, number>): void {
     const nextItems: DownloadQueueItem[] = [];
-    for (const item of this.downloadItemsSource()) {
+    const source = this.downloadItemsSource();
+    const order = downloadRuntime.queueOrder;
+    if (order && order.length > 0) {
+      const rank = new Map<string, number>();
+      for (let index = 0; index < order.length; index++) rank.set(order[index], index);
+      source.sort((a: DownloadQueueItem, b: DownloadQueueItem): number =>
+        (rank.get(this.downloadKey(a.gid, a.site)) ?? order.length) -
+        (rank.get(this.downloadKey(b.gid, b.site)) ?? order.length));
+    }
+    for (const item of source) {
       const key = this.downloadKey(item.gid, item.site);
       if (item.status === DOWNLOAD_STATUS_DONE || item.status === DOWNLOAD_STATUS_DELETED ||
         !generations.has(key) || this.currentDownloadRunGeneration(key) !== generations.get(key) ||
@@ -13744,10 +16070,12 @@ struct Index {
     this.refreshDownloadRuntimeState(true);
   }
 
-  private pauseAllDownloads(): void {
+  private pauseAllDownloads(selection?: Set<string>): void {
     const nextItems: DownloadQueueItem[] = [];
     for (const item of this.downloadItemsSource()) {
-      if (!this.isDownloadItemRunning(item) && !this.isDownloadItemQueued(item)) {
+      if ((this.showcaseMode && !this.isShowcaseGallery(item)) ||
+        (selection && !selection.has(this.downloadKey(item.gid, item.site))) ||
+        (!this.isDownloadItemRunning(item) && !this.isDownloadItemQueued(item))) {
         nextItems.push(item);
         continue;
       }
@@ -13787,86 +16115,15 @@ struct Index {
     this.refreshDownloadRuntimeState(true);
   }
 
-  private clearCompletedDownloads(): void {
-    const source = this.downloadItemsSource();
-    const removed = source.filter((item: DownloadQueueItem) => item.status === DOWNLOAD_STATUS_DONE);
-    const removedKeys: string[] = removed.map((item: DownloadQueueItem) => this.downloadKey(item.gid, item.site));
-    for (const item of removed) {
-      const key = this.downloadKey(item.gid, item.site);
-      this.markDownloadKeyRemoved(key);
-      this.scheduleDownloadItemDelete(item);
-    }
-    this.downloadItems = source.filter((item: DownloadQueueItem) => removedKeys.indexOf(this.downloadKey(item.gid, item.site)) < 0);
-    this.saveDownloadItems();
-    this.refreshDownloadRuntimeState(true);
-  }
-
   private invalidateDownloadPersistForKey(key: string): void {
     const nextVersion = (this.downloadPersistVersions.get(key) || 0) + 1;
     this.downloadPersistVersions.set(key, nextVersion);
   }
 
-  private clearAllDownloadContent(): void {
-    const removed = [...this.downloadItemsSource()];
-    if (removed.length === 0) {
-      this.toast('没有可清空的下载');
-      return;
-    }
-
-    const removedKeys: string[] = [];
-    for (const item of removed) {
-      const key = this.downloadKey(item.gid, item.site);
-      removedKeys.push(key);
-      this.bumpDownloadRunGeneration(key);
-      this.invalidateDownloadPersistForKey(key);
-      this.clearDownloadTransferProgress(item);
-      this.cancelDownloadActiveRequests(key);
-      this.markDownloadKeyRemoved(key);
-      this.removeDownloadedFilesForItem(item);
-      this.scheduleDownloadItemDelete(item);
-    }
-
-    this.downloadWaitKeys = this.downloadWaitKeys.filter((entry: string) => removedKeys.indexOf(entry) < 0);
-    downloadRuntime.waitKeys = downloadRuntime.waitKeys.filter((entry: string) => removedKeys.indexOf(entry) < 0);
-    if (removedKeys.indexOf(this.downloadActiveKey) >= 0) {
-      this.downloadActiveKey = '';
-    }
-    if (removedKeys.indexOf(downloadRuntime.activeKey) >= 0) {
-      downloadRuntime.activeKey = '';
-    }
-    this.downloadItems = [];
-    this.saveDownloadItems();
-    this.downloadManagerStatus = '下载器空闲';
-    this.refreshDownloadRuntimeState(true);
-    this.toast(`已清空 ${removed.length} 个下载`);
-  }
-
   private confirmClearAllDownloadContent(): void {
-    const count = this.downloadItemsSource().length;
-    if (count === 0) {
-      this.toast('没有可清空的下载');
-      return;
-    }
-    const options: promptAction.ShowDialogOptions = {
-      systemMaterial: IMMERSIVE_DIALOG_MATERIAL,
-      title: '清空下载内容',
-      message: `确定要删除全部 ${count} 个下载任务和本地文件吗？`,
-      buttons: [
-        { text: '取消', color: '#6F5964' },
-        { text: '清空', color: '#B42318' }
-      ]
-    };
-    try {
-      void this.getUIContext().getPromptAction().showDialog(options)
-        .then((result: promptAction.ShowDialogSuccessResponse) => {
-          if (result.index === 1) {
-            this.clearAllDownloadContent();
-          }
-        })
-        .catch(() => {
-        });
-    } catch (error) {
-    }
+    const source = this.downloadItemsSource(true);
+    if (!source.length) this.toast('没有可清空的下载');
+    else void this.confirmDownloadRemoval(source);
   }
 
   private nextRunnableDownload(): DownloadQueueItem | undefined {
@@ -14193,11 +16450,72 @@ struct Index {
     return fields.join(',');
   }
 
-  private writeDownloadMetadata(item: DownloadQueueItem, dir: string): void {
-    if (dir.length === 0 || !this.ensureLocalDirectory(dir)) {
+  private writeDownloadBookSnapshot(item: DownloadQueueItem): void {
+    if (ownsGalleryDirectory(item.downloadDir, this.galleryDirectoryIdentity(item))) {
+      this.writeLocalTextFile(item.downloadDir + '/' + BOOK_SNAPSHOT_NAME, JSON.stringify(item));
+    }
+  }
+
+  private async sourcePageIndex(source: DownloadQueueItem, target: DownloadQueueItem,
+    runGeneration: number): Promise<GalleryPageIndex | undefined> {
+    const existing = existingGalleryIndex(source);
+    if (existing && existing.ids.some((id: string): boolean => id.length > 0)) return existing;
+    // Older installations have no page index. Fetch their preview links only
+    // after the user accepts the update, using the new task's cancellation signal.
+    const summary = this.toNativeSummary(source);
+    summary.detailUrl = EhUrl.galleryDetail(source.site, source.gid, source.token);
+    const detail = await NativeEhClient.fetchGalleryDetail(source.site, summary,
+      this.createDownloadRequestControl(target, runGeneration));
+    this.assertDownloadRunActive(target, runGeneration);
+    const urls = await this.collectDownloadPageUrls(target, detail, runGeneration);
+    this.assertDownloadRunActive(target, runGeneration);
+    if (urls.length !== Math.max(source.pages, source.total) || !ownsGalleryDirectory(source.downloadDir, this.galleryDirectoryIdentity(source))) {
+      return undefined;
+    }
+    const index = indexedGalleryPages(source, urls);
+    this.writeLocalTextFile(source.downloadDir + '/' + PAGE_INDEX_NAME, JSON.stringify(index));
+    return index;
+  }
+
+  private async writeDownloadMetadata(item: DownloadQueueItem, dir: string,
+    pageUrls?: string[], runGeneration: number = 0): Promise<void> {
+    if (!dir || !this.ensureLocalDirectory(dir) || !ownsGalleryDirectory(dir, this.galleryDirectoryIdentity(item))) return;
+    this.writeLocalTextFile(`${dir}/${DOWNLOAD_INFO_FILENAME}`, `${DOWNLOAD_INFO_HEADER}\n${this.downloadCsvLine(item)}\n`);
+    this.writeDownloadBookSnapshot(item);
+    const preference = 'download_update_source_' + bookKey(item);
+    const sourceKey = this.readString(preference, '');
+    if (!pageUrls) {
+      if (sourceKey && item.status === DOWNLOAD_STATUS_DONE) this.writeValue(preference, '');
       return;
     }
-    this.writeLocalTextFile(`${dir}/${DOWNLOAD_INFO_FILENAME}`, `${DOWNLOAD_INFO_HEADER}\n${this.downloadCsvLine(item)}\n`);
+    const index = indexedGalleryPages(item, pageUrls);
+    this.writeLocalTextFile(dir + '/' + PAGE_INDEX_NAME, JSON.stringify(index));
+    if (!sourceKey || !this.readBoolean('download_reuse_pages', true)) return;
+    const source = this.findDownloadItemByKey(sourceKey);
+    if (!source || source.site !== item.site || source.token === 'offline' || source.gid >= item.gid ||
+      source.status !== DOWNLOAD_STATUS_DONE || source.imageQuality !== item.imageQuality ||
+      !ownsGalleryDirectory(source.downloadDir, this.galleryDirectoryIdentity(source))) return;
+    const active = (): boolean => !this.shouldStopDownload(item, runGeneration) && !this.isDownloadKeyRemoved(sourceKey);
+    try {
+      const previous = await this.sourcePageIndex(source, item, runGeneration);
+      if (!previous || !active()) return;
+      const matches = reusablePageIndices(previous, index);
+      let copied = 0;
+      for (let page = 0; page < matches.length; page++) {
+        if (matches[page] < 0 || this.existingDownloadPath(item, page)) continue;
+        if (!active()) return;
+        const path = this.existingDownloadPath(source, matches[page]);
+        if (await copyMatchingDownload(source, matches[page], path, item, page, active)) {
+          copied++;
+          if (copied === 1 || copied % 10 === 0) {
+            this.updateDownloadProgress(item, DOWNLOAD_STATUS_DOWNLOADING, copied, matches.length, 0,
+              '正在复用旧版图片 · ' + copied.toString() + ' 页', page + 1, 0, -1, dir, '', [], false);
+          }
+        }
+      }
+    } catch (error) {
+      // A missing old directory or index falls back to the regular network worker.
+    }
   }
 
   private async downloadImageFile(
@@ -14539,7 +16857,8 @@ struct Index {
       if (dir.length === 0 || !this.ensureLocalDirectory(dir)) {
         throw new Error('下载目录不可用');
       }
-      this.writeDownloadMetadata(item, dir);
+      await this.writeDownloadMetadata(item, dir, pageUrls, runGeneration);
+      if (this.shouldStopDownload(item, runGeneration)) return;
 
       const completedPages: Set<number> = new Set();
       for (let index = 0; index < total; index++) {
@@ -14762,6 +17081,7 @@ struct Index {
           '',
           []
         );
+        await this.writeDownloadMetadata(this.findDownloadItem(seed.gid, seed.site) || item, dir);
         this.toast('下载完成');
       }
     } catch (error) {
@@ -14811,15 +17131,20 @@ struct Index {
 
   private exportDownloadCsv(): void {
     const lines = [DOWNLOAD_INFO_HEADER];
-    for (const item of this.downloadItemsSource()) {
+    for (const item of this.downloadItemsSource(true)) {
       lines.push(this.downloadCsvLine(item));
     }
-    this.downloadImportExportText = lines.join('\n');
+    this.setDownloadCsvText(lines.join('\n'));
     this.toast('下载 CSV 已导出');
   }
 
+  private setDownloadCsvText(value: string): void {
+    if (this.showcaseMode) this.showcaseDownloadCsv = value;
+    else this.downloadImportExportText = value;
+  }
+
   private importDownloadCsv(): void {
-    const raw = this.downloadImportExportText.trim();
+    const raw = (this.showcaseMode ? this.showcaseDownloadCsv : this.downloadImportExportText).trim();
     if (raw.length === 0) {
       this.toast('请先粘贴 Android CSV');
       return;
@@ -14892,19 +17217,34 @@ struct Index {
     this.toast(`已导入 ${importedCount} 个下载`);
   }
 
+  private visibleHistoryItems(): HistoryItem[] {
+    if (!this.showcaseMode) return this.historyItems;
+    return this.historyItems.filter((item: HistoryItem) => this.isShowcaseGallery(item));
+  }
+
   private clearHistory(): void {
+    if (this.showcaseMode) {
+      const visible = this.visibleHistoryItems();
+      this.historyItems = this.historyItems.filter((item: HistoryItem) => !this.isShowcaseGallery(item));
+      this.writeValue('history_items', JSON.stringify(this.historyItems));
+      if (this.localDao) {
+        void this.localDao.deleteHistoryItems(visible).catch((): void => { this.toast('历史清除失败'); });
+      }
+      return;
+    }
     this.historyItems = [];
-    this.saveHistoryItems();
+    this.writeValue('history_items', '[]');
+    if (this.localDao) { void this.localDao.clearHistory().catch((): void => { this.toast('历史清除失败'); }); }
   }
 
   private confirmClearHistory(): void {
-    if (this.historyItems.length === 0) {
+    if (this.visibleHistoryItems().length === 0) {
       return;
     }
     const options: promptAction.ShowDialogOptions = {
       systemMaterial: IMMERSIVE_DIALOG_MATERIAL,
       title: '清空历史',
-      message: '确定要清空全部浏览历史吗？',
+      message: this.showcaseMode ? '确定要清空当前显示的 Non-H 浏览历史吗？' : '确定要清空全部浏览历史吗？',
       buttons: [
         { text: '取消', color: '#6F5964' },
         { text: '清空', color: '#B42318' }
@@ -14926,32 +17266,110 @@ struct Index {
   private removeHistoryItem(item: HistoryItem): void {
     this.historyItems = this.historyItems.filter((entry: HistoryItem) =>
       !(entry.gid === item.gid && entry.site === item.site));
-    this.saveHistoryItems();
+    if (this.localDao) {
+      this.writeValue('history_items', JSON.stringify(this.historyItems));
+      void this.localDao.deleteHistoryItem(item).catch((): void => { this.toast('历史移除失败'); });
+    } else { this.saveHistoryItems(); }
   }
 
   private async openStoredGalleryInNative(record: LocalGalleryRecord): Promise<void> {
+    if (this.showcaseMode && !this.isShowcaseGallery(record)) return;
+    if (record.token === 'offline') {
+      await this.openStoredGalleryInReader(record);
+      return;
+    }
     this.toggleSite(record.site);
     await this.openNativeDetail(this.toNativeSummary(record));
   }
 
-  private async openStoredGalleryInReader(record: LocalGalleryRecord): Promise<void> {
-    this.toggleSite(record.site);
-    this.recordHistory(record);
+  private async openStoredGalleryInReader(record: LocalGalleryRecord, fromShelf: boolean = false): Promise<void> {
+    // A history or shortcut launch starts a new session outside the last shelf filter.
+    if (!fromShelf) downloadRuntime.readingOrder = [];
+    const page = this.resumeLocalBooks ? this.readerProgressByGallery.get(`${record.site}-${record.gid}`) || 1 : 1;
+    this.pushNativeRoute(this.toNativeSummary(record), ROUTE_NATIVE_READER, `local://book/${record.site}/${record.gid}/${page}`);
+  }
+
+  private async loadOfflineReader(record: LocalGalleryRecord, page: number): Promise<void> {
+    if (this.showcaseMode && !this.isShowcaseGallery(record)) {
+      this.dismissHiddenGallery();
+      this.toast(SHOWCASE_HIDDEN_MESSAGE);
+      return;
+    }
+    if (!this.offlineReaderActive) {
+      this.previousReaderSite = this.siteMode;
+    }
+    this.stopReaderRuntimeState();
+    this.siteMode = record.site;
+    this.offlineReaderActive = true;
     this.nativeDetail = this.createNativeDetailFromRecord(record);
     this.nativeDetailRevision++;
     this.nativeAllPreviewItems = [];
     this.nativeAllPreviewPageCount = 0;
-    this.nativePreviewItems = this.createLocalReaderPreviewItems(record);
-    if (this.nativePreviewItems.length > 0) {
-      this.nativePreviewPageIndex = 0;
-      this.nativePreviewPageCount = 1;
-      await this.loadNativeReaderByPageUrl(this.nativePreviewItems[0].pageUrl);
+    this.nativePreviewPageIndex = 0;
+    this.nativePreviewPageCount = 1;
+    this.nativePreviewItems = [];
+    this.recordHistory(record);
+    const index = clampNumber(page, 1, Math.max(1, record.pages)) - 1;
+    await this.loadNativeReaderByPageUrl(this.localReaderPageUrl(record.gid, index));
+  }
+
+  private async repairGalleryDownload(item: DownloadQueueItem): Promise<void> {
+    const key = this.downloadKey(item.gid, item.site);
+    if (this.scanInProgress.has(key)) { this.toast('正在检查本地图片'); return; }
+    this.scanInProgress.add(key);
+    try {
+      await this.repairMissingPages(item);
+    } catch (error) {
+      this.toast('检查未完成，请确认下载目录可访问');
+    } finally { this.scanInProgress.delete(key); }
+  }
+
+  private async repairMissingPages(item: DownloadQueueItem): Promise<void> {
+    if (this.isDownloadItemRunning(item) || this.isDownloadItemQueued(item)) {
+      this.toast('请先暂停下载');
       return;
     }
-    const loaded = await this.loadNativeDetail(this.toNativeSummary(record));
-    if (loaded) {
-      await this.openNativeReaderFromStart();
+    const pages = Math.max(item.pages, item.total);
+    const dir = this.galleryDownloadDir(item);
+    const generation = this.currentDownloadRunGeneration(this.downloadKey(item.gid, item.site));
+    this.toast('正在检查本地图片');
+    let missing = 0;
+    for (let index = 0; index < pages; index++) {
+      if (generation !== this.currentDownloadRunGeneration(this.downloadKey(item.gid, item.site))) { return; }
+      const path = this.existingDownloadPath(item, index);
+      if (!path) {
+        missing++;
+      } else if (!await readableBookImage(path)) {
+        missing++;
+        if (item.token !== 'offline') {
+          if (generation !== this.currentDownloadRunGeneration(this.downloadKey(item.gid, item.site))) { return; }
+          try {
+            await fileIo.rename(path, `${path}.damaged-${Date.now()}`);
+          } catch (error) {
+            this.toast('无法保留损坏的图片，修复已停止');
+            return;
+          }
+        }
+      }
+      if (index % 32 === 0) {
+        await new Promise<void>((resolve: () => void): void => { setTimeout(resolve, 1); });
+      }
     }
+    const latest = this.findDownloadItem(item.gid, item.site);
+    if (!latest || generation !== this.currentDownloadRunGeneration(this.downloadKey(item.gid, item.site)) ||
+      dir !== this.galleryDownloadDir(latest)) {
+      return;
+    }
+    if (missing === 0 || item.token === 'offline') {
+      this.toast(missing === 0 ? '图片完整，无需修复' : `缺少或损坏 ${missing} 页，请重新导入原书`);
+      return;
+    }
+    const repair = this.cloneDownloadItem(latest);
+    repair.status = DOWNLOAD_STATUS_PAUSED;
+    repair.downloaded = pages - missing;
+    repair.lastAction = `开始修复 ${missing} 页`;
+    this.replaceDownloadItem(repair);
+    this.startDownloadItem(repair);
   }
 
   private localReaderPageUrl(gid: number, pageIndex: number): string {
@@ -14978,28 +17396,6 @@ struct Index {
     detail.detailUrl = record.detailUrl;
     detail.previewPageCount = 1;
     return detail;
-  }
-
-  private createLocalReaderPreviewItems(record: LocalGalleryRecord): NativeGalleryPreview[] {
-    const items: NativeGalleryPreview[] = [];
-    const pages = Math.max(0, record.pages);
-    for (let pageIndex = 0; pageIndex < pages; pageIndex++) {
-      const localUri = this.readerDownloadedImageUri(pageIndex);
-      if (localUri.length === 0) {
-        continue;
-      }
-      items.push({
-        position: pageIndex,
-        pageUrl: this.localReaderPageUrl(record.gid, pageIndex),
-        thumbUrl: localUri,
-        pageLabel: `${pageIndex + 1}`,
-        thumbWidth: 0,
-        thumbHeight: 0,
-        thumbOffsetX: 0,
-        thumbOffsetY: 0
-      });
-    }
-    return items;
   }
 
   private downloadStatusLabel(status: string): string {
@@ -15081,21 +17477,226 @@ struct Index {
 
   private setDownloadViewMode(value: string): void {
     const nextMode = value === DOWNLOAD_VIEW_ACTIVE ? DOWNLOAD_VIEW_ACTIVE : DOWNLOAD_VIEW_DOWNLOADED;
-    this.downloadViewMode = nextMode;
-    this.downloadViewSelectedIndexes = [nextMode === DOWNLOAD_VIEW_ACTIVE ? 1 : 0];
+    const index = nextMode === DOWNLOAD_VIEW_ACTIVE ? 1 : 0;
+    if (this.downloadViewMode !== nextMode) this.downloadViewMode = nextMode;
+    if (this.downloadViewSelectedIndexes.length !== 1 || this.downloadViewSelectedIndexes[0] !== index) {
+      this.downloadViewSelectedIndexes = [index];
+    }
   }
 
-  private setDownloadViewModeByIndex(index: number): void {
-    this.setDownloadViewMode(index === 1 ? DOWNLOAD_VIEW_ACTIVE : DOWNLOAD_VIEW_DOWNLOADED);
+  // SegmentButton updates its link for both taps and drag selection. Reuse
+  // the selected array across progress ticks so the native animation can finish.
+  private syncDownloadSelection(): void {
+    const index = this.downloadViewSelectedIndexes[0];
+    if (index === 0 || index === 1) {
+      this.setDownloadViewMode(index === 1 ? DOWNLOAD_VIEW_ACTIVE : DOWNLOAD_VIEW_DOWNLOADED);
+    }
+  }
+
+  private workspacePrivacyChanged(): void {
+    if (this.fineCreationId && !this.appLockForegroundRequired) this.refreshFineCreation();
+    if (this.nativeViewMode === 'reader') this.refreshReaderInput();
+    this.refreshHandoff();
+    if (!this.appLockForegroundRequired && !this.applyPendingDownloadRouteEvent()) {
+      this.consumeWorkspaceAction();
+    }
+  }
+
+  private refreshHandoff(): void {
+    const context = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
+    if (!context) {
+      return;
+    }
+    let position: ReadingPosition | undefined;
+    if (this.workspaceReady && this.updatePopupPageVisible && this.handoffEnabled &&
+      !this.privateBrowsing && !this.shouldShowAppLockOverlay() && this.nativeViewMode === 'reader' &&
+      this.nativeReaderPage.pageIndex >= 0 && !this.offlineReaderActive) {
+      const url = sharedGalleryUrl(this.nativeDetail.detailUrl);
+      if (url) {
+        position = { url, page: this.nativeReaderPage.pageIndex + 1 };
+      }
+    }
+    workspaceBridge.setPosition(context, this.workspacePreviewScroller, position);
+  }
+
+  private consumeWorkspaceAction(): boolean {
+    if (!this.workspaceReady || !this.updatePopupPageVisible || this.childRoute ||
+      this.shouldShowAppLockOverlay()) {
+      return false;
+    }
+    const action = workspaceBridge.takeAction();
+    if (!action) {
+      return false;
+    }
+    if (action.kind === 'invalid') {
+      this.toast('分享内容中没有可识别的画廊链接');
+      return false;
+    }
+    void this.routeWorkspaceAction(action);
+    return true;
+  }
+
+  private resetForExternalRoute(): void {
+    this.invalidateSearchRequests();
+    if (this.hasActiveReaderPage()) {
+      this.persistCurrentReaderProgress();
+    }
+    this.stopReaderRuntimeState();
+    this.clearReaderTransitionSnapshot();
+    this.pendingReaderReturnViewMode = '';
+    this.readerReturnViewMode = 'detail';
+    if (this.offlineReaderActive) {
+      this.siteMode = this.previousReaderSite || this.siteMode;
+      this.previousReaderSite = '';
+      this.offlineReaderActive = false;
+    }
+    this.nativeAllPreviewLoadSerial++;
+    this.clearPushedNativeRouteState();
+    this.clearTagSearchReturnDetail();
+    this.clearMyNavigationPath();
+    this.hideSearchSuggestionOverlay();
+    this.routeSearchUrl = '';
+    this.utilityVisible = false;
+    this.searchFilterSheetVisible = false;
+    this.detailActionSheetVisible = false;
+    this.watchedTagSheetVisible = false;
+    this.fullScreenWebUrl = '';
+    this.fullScreenWebTitle = '';
+    this.fullScreenWebMode = '';
+    this.loginGateVisible = false;
+    this.nativeViewMode = 'list';
+    this.searchResultsActive = false;
+  }
+
+  private async routeWorkspaceAction(action: WorkspaceAction): Promise<void> {
+    const request = ++this.workspaceRequest;
+    ++this.detailRequest;
+    this.nativeLoading = false;
+    if (workspaceBridge.getWindow(true)) {
+      await workspaceBridge.closeChild();
+    }
+    if (!this.workspaceReady || !this.updatePopupPageVisible || request !== this.workspaceRequest ||
+      this.shouldShowAppLockOverlay()) {
+      return;
+    }
+    this.resetForExternalRoute();
+    if (action.kind === 'downloads' || action.kind === 'favorites' || action.kind === 'history') {
+      const panel = action.kind === 'downloads' ? LIBRARY_DOWNLOADS :
+        (action.kind === 'history' ? LIBRARY_HISTORY : LIBRARY_FAVORITES);
+      this.runNativeRouteTransition((): void => {
+        this.prepareMySubPageLocal(this.myPageForLibraryPanel(panel), this.titleForLibraryPanel(panel));
+      });
+      return;
+    }
+    this.setActiveSection(NAV_SEARCH);
+    if (action.kind === 'search') {
+      return;
+    }
+    this.syncSiteModeFromUrl(action.value);
+    const gallery = this.createSummaryFromGalleryUrl(action.value);
+    if (!gallery || !this.ensureNativeSiteReady()) {
+      return;
+    }
+    const rememberGallery = !this.privateBrowsing;
+    await this.loadNativeRoute(gallery, ROUTE_NATIVE_DETAIL, '');
+    if (this.nativeError || !this.readyToResume(request, gallery.detailUrl)) {
+      return;
+    }
+    // A shared link has no title or cover until the detail request finishes.
+    const loadedGallery = this.createSummaryFromDetail();
+    if (rememberGallery && loadedGallery) this.recordHistory(this.createRecordFromSummary(loadedGallery));
+    if (action.kind !== 'resume') return;
+    const page = Math.min(action.page, this.nativeDetail.pages);
+    try {
+      const url = await this.resolveReaderPageUrlByIndex(page - 1);
+      if (!this.readyToResume(request, gallery.detailUrl)) {
+        return;
+      }
+      if (url) {
+        await this.openNativeReaderByPageUrl(url);
+        return;
+      }
+    } catch (error) {
+    }
+    this.toast('未找到接续页，请从画廊预览中选择');
+  }
+
+  private readyToResume(request: number, url: string): boolean {
+    return this.workspaceReady && this.updatePopupPageVisible && !this.shouldShowAppLockOverlay() &&
+      this.nativeViewMode === 'detail' && this.nativeDetail.pages > 0 &&
+      request === this.workspaceRequest && this.nativeDetail.detailUrl === url;
+  }
+
+  private async openReaderWindow(item: NativeGallerySummary, pageUrl: string): Promise<void> {
+    const params = this.createRouteParamsForSummary(item, ROUTE_NATIVE_READER, pageUrl);
+    const previousView = this.nativeViewMode;
+    const opened = await workspaceBridge.openChild(params, (): void => {
+      if (this.downloadPageDetached) {
+        return;
+      }
+      this.runInUiScope((): void => {
+        this.loadReaderProgressSettings();
+        this.loadReaderSettings();
+        this.pendingReaderReturnViewMode = '';
+        if (this.nativeViewMode === 'previews' && !this.nativeAllPreviewComplete && !this.nativeAllPreviewLoading) {
+          this.requestNativeAllPreviewPages(true);
+        }
+        void this.applyReaderWindowState();
+      });
+    });
+    if (!opened && this.workspaceReady && this.nativeViewMode === previousView &&
+      !this.shouldShowAppLockOverlay()) {
+      this.toast('此窗口暂不支持独立阅读，已改用内嵌模式');
+      this.clearPushedNativeRouteState();
+      await this.loadNativeRoute(item, ROUTE_NATIVE_READER, pageUrl);
+    }
+  }
+
+  private dismissReaderWindow(): void {
+    if (this.hasActiveReaderPage()) {
+      this.persistCurrentReaderProgress();
+    }
+    this.workspaceReady = false;
+    this.refreshHandoff();
+    void workspaceBridge.closeChild();
+  }
+
+  private canAcceptDrop(): boolean {
+    return this.workspaceReady && !this.childRoute && !this.fineCreationId && !this.utilityBusy && !this.imageSearchLoading &&
+      !this.hasActiveReaderPage() &&
+      this.fullScreenWebUrl.length === 0 && !this.shouldShowLoginGate() && !this.shouldShowAppLockOverlay();
+  }
+
+  private receiveDrop(event: DragEvent): void {
+    this.dropVisible = false;
+    if (!this.canAcceptDrop()) {
+      event.setResult(DragResult.DRAG_FAILED);
+      return;
+    }
+    const file = droppedFile(event);
+    if (!file) {
+      event.setResult(DragResult.DRAG_FAILED);
+      this.toast('请拖入一张图片或一个 ZIP、CBZ 文件');
+      return;
+    }
+    if (file.kind === 'archive') {
+      this.importLocalBookUri(file.value);
+    } else {
+      this.acceptImportedImage(file.value);
+    }
+    event.setResult(DragResult.DRAG_SUCCESSFUL);
   }
 
   private handleDownloadRouteEventChanged(): void {
+    if (this.childRoute) {
+      return;
+    }
     this.applyPendingDownloadRouteEvent();
   }
 
   private applyPendingDownloadRouteEvent(): boolean {
-    if (!this.isReady ||
-      this.downloadRouteEventId <= 0 ||
+    if (this.childRoute || !this.isReady || !this.workspaceReady || !this.updatePopupPageVisible ||
+      this.shouldShowAppLockOverlay() || this.downloadRouteEventId <= 0 ||
       this.downloadRouteEventId === this.handledDownloadRouteEventId) {
       return false;
     }
@@ -15103,17 +17704,15 @@ struct Index {
     if (this.downloadRouteTarget !== DOWNLOAD_ROUTE_ACTION_ACTIVE) {
       return false;
     }
-    this.fullScreenWebUrl = '';
-    this.fullScreenWebTitle = '';
-    this.fullScreenWebMode = '';
-    this.routeNativeSummary = undefined;
-    this.routeNativeMode = '';
-    this.routeReaderPageUrl = '';
+    // The notification is shared by all routed Index instances. Only the
+    // visible page may consume it. New pages must not replay an old tap.
+    this.downloadRouteTarget = '';
+    this.workspaceRequest++;
+    this.detailRequest++;
+    this.nativeLoading = false;
+    this.resetForExternalRoute();
     this.prepareMySubPageLocal(MY_PAGE_DOWNLOADS, '下载');
     this.setDownloadViewMode(DOWNLOAD_VIEW_ACTIVE);
-    if (!this.downloadWorkerRunning) {
-      void this.syncDownloadStateFromDatabase();
-    }
     return true;
   }
 
@@ -15130,7 +17729,7 @@ struct Index {
   }
 
   private hasRunningDownloadTask(): boolean {
-    for (const item of this.downloadItemsSource()) {
+    for (const item of this.downloadItemsSource(true)) {
       if (this.isDownloadItemRunning(item)) {
         return true;
       }
@@ -15148,7 +17747,7 @@ struct Index {
 
   private activeDownloadTaskCount(): number {
     let count = 0;
-    for (const item of this.downloadItemsSource()) {
+    for (const item of this.downloadItemsSource(true)) {
       if (item.status !== DOWNLOAD_STATUS_DONE && item.status !== DOWNLOAD_STATUS_DELETED) {
         count++;
       }
@@ -15158,7 +17757,7 @@ struct Index {
 
   private downloadedTaskCount(): number {
     let count = 0;
-    for (const item of this.downloadItemsSource()) {
+    for (const item of this.downloadItemsSource(true)) {
       if (item.status === DOWNLOAD_STATUS_DONE) {
         count++;
       }
@@ -15275,6 +17874,13 @@ struct Index {
       value: [
         {
           content: {
+            label: '以图搜图',
+            icon: this.neutralTitleBarMenuSymbol($r('sys.symbol.picture_on_square')),
+            action: (): void => { this.openUtility('image'); }
+          }
+        },
+        {
+          content: {
             label: '高级筛选',
             icon: this.neutralTitleBarMenuSymbol($r('sys.symbol.slider_horizontal_2_square')),
             action: (): void => {
@@ -15283,7 +17889,7 @@ struct Index {
           }
         }
       ],
-      maxCount: 1
+      maxCount: 2
     };
   }
 
@@ -15338,6 +17944,11 @@ struct Index {
   }
 
   private favoriteFilterCount(filter: number): number {
+    if (this.showcaseMode) {
+      // The server only returns totals across all categories.
+      return filter === FAVORITE_FILTER_LOCAL ? this.localFavorites.filter((item: LocalGalleryRecord) =>
+        this.isShowcaseGallery(item)).length : 0;
+    }
     if (filter === FAVORITE_FILTER_LOCAL) {
       return this.localFavorites.length;
     }
@@ -15517,8 +18128,12 @@ struct Index {
     return this.activeSection === NAV_LIBRARY && this.myPage === MY_PAGE_DOWNLOADS && !this.hasVisibleNativeSubPage();
   }
 
+  private shouldShowFineNavigationMenu(): boolean {
+    return this.activeSection === NAV_SETTINGS && this.myPage === MY_PAGE_FINE && !this.hasVisibleNativeSubPage();
+  }
+
   private shouldShowDownloadTitleSegment(): boolean {
-    return this.activeSection === NAV_LIBRARY && this.myPage === MY_PAGE_DOWNLOADS && !this.hasVisibleNativeSubPage();
+    return this.shouldShowDownloadNavigationMenu() || this.shouldShowFineNavigationMenu();
   }
 
   private shouldShowTopListTitleSegment(): boolean {
@@ -15550,13 +18165,46 @@ struct Index {
     };
   }
 
+  private fineNavigationMenuContent(): HdsNavigationMenuContentOptions {
+    return {
+      value: [{ content: {
+        label: '余额与账单',
+        icon: this.neutralTitleBarMenuSymbol($r('sys.symbol.wallet_fill')),
+        action: (): void => { void openFineBilling(this.getUIContext()); }
+      } }],
+      maxCount: 1
+    };
+  }
+
   private downloadNavigationMenuContent(): HdsNavigationMenuContentOptions {
     if (this.effectiveDownloadViewMode() !== DOWNLOAD_VIEW_ACTIVE) {
-      return this.emptyNavigationMenuContent();
+      const hasBooks = this.downloadedTaskCount() > 0;
+      return {
+        value: [
+          { content: {
+            label: '筛选与排序',
+            icon: this.neutralTitleBarMenuSymbol($r('sys.symbol.slider_horizontal_2_square')),
+            isEnabled: hasBooks,
+            action: (): void => { this.downloadFilterSignal++; }
+          } },
+          { content: {
+            label: '管理',
+            icon: this.neutralTitleBarMenuSymbol($r('sys.symbol.list_checkmark')),
+            isEnabled: hasBooks,
+            action: (): void => { this.downloadManageSignal++; }
+          } },
+          { content: {
+            label: '资料库工具',
+            icon: this.neutralTitleBarMenuSymbol($r('sys.symbol.folder_fill')),
+            action: (): void => { this.openUtility('library'); }
+          } }
+        ],
+        maxCount: 3
+      };
     }
     let canStart = false;
     let canPause = false;
-    for (const item of this.downloadItemsSource()) {
+    for (const item of this.downloadItemsSource(true)) {
       if (item.status === DOWNLOAD_STATUS_DONE || item.status === DOWNLOAD_STATUS_DELETED) {
         continue;
       }
@@ -15622,7 +18270,7 @@ struct Index {
             icon: this.neutralTitleBarMenuSymbol($r('sys.symbol.square_and_pencil')),
             isEnabled: this.nativeDetail.gid > 0 && this.nativeDetail.token.length > 0,
             action: (): void => {
-              this.openCommentWebFallback();
+              this.composeComment();
             }
           }
         }
@@ -15640,6 +18288,9 @@ struct Index {
     }
     if (this.shouldShowDownloadNavigationMenu()) {
       return this.downloadNavigationMenuContent();
+    }
+    if (this.shouldShowFineNavigationMenu()) {
+      return this.fineNavigationMenuContent();
     }
     if (this.shouldShowFavoriteNavigationMenu()) {
       return this.favoriteNavigationMenuContent();
@@ -15669,12 +18320,23 @@ struct Index {
     if (this.shouldShowDownloadNavigationMenu()) {
       return this.downloadNavigationMenuContent();
     }
+    if (this.shouldShowFineNavigationMenu()) {
+      return this.fineNavigationMenuContent();
+    }
     return this.emptyNavigationMenuContent();
   }
 
   private handleNativeTitleBarBack(): void {
+    if (this.childRoute) {
+      this.dismissReaderWindow();
+      return;
+    }
     if (this.detailActionSheetVisible) {
       this.detailActionSheetVisible = false;
+      return;
+    }
+    if (this.nativeViewMode === 'reader' && this.offlineReaderActive) {
+      this.returnFromNativeReader();
       return;
     }
     if (this.hasTagSearchReturnDetail()) {
@@ -15789,11 +18451,13 @@ struct Index {
 
   private titleBarStyleOptions(): TitleBarStyleOptions {
     const isPrimaryTitlePage = this.isPrimaryTitlePage();
-    const maskExtraHeight = isPrimaryTitlePage ? TITLE_BAR_GRADIENT_MASK_EXTRA_HEIGHT : 0;
+    const downloadTitle = this.shouldShowDownloadTitleSegment();
+    const maskExtraHeight = downloadTitle ? DOWNLOAD_TOP_GAP :
+      (isPrimaryTitlePage ? TITLE_BAR_GRADIENT_MASK_EXTRA_HEIGHT : 0);
     return {
       scrollEffectOpts: {
         enableScrollEffect: true,
-        scrollEffectType: isPrimaryTitlePage ?
+        scrollEffectType: isPrimaryTitlePage || downloadTitle ?
           HdsScrollEffectType.IMMERSIVE_GRADIENT_BLUR : HdsScrollEffectType.GRADIENT_BLUR,
         enableRefreshOffsetChange: true
       },
@@ -15894,12 +18558,12 @@ struct Index {
               mainTitle: this.currentNavigationTitle()
             },
             backIcon: this.navigationBackIconOptions(),
-            menu: this.downloadNavigationMenuContent(),
+            menu: this.currentBackTitleBarMenuContent(),
             bottomBuilder: {
               builder: (): void => {
                 this.DownloadTitleBarSegment();
               },
-              height: DOWNLOAD_TITLE_BAR_BOTTOM_HEIGHT
+              height: DOWNLOAD_TABS_HEIGHT
             }
           },
           style: this.titleBarStyleOptions(),
@@ -15953,8 +18617,8 @@ struct Index {
   }
 
   private pageContentStartOffset(): number {
-    let titleBarBottomInset = this.shouldShowDownloadTitleSegment() || this.shouldShowTopListTitleSegment() ?
-      DOWNLOAD_TITLE_BAR_BOTTOM_HEIGHT : 0;
+    let titleBarBottomInset = this.shouldShowDownloadTitleSegment() ? DOWNLOAD_TABS_HEIGHT :
+      this.shouldShowTopListTitleSegment() ? DOWNLOAD_TITLE_BAR_BOTTOM_HEIGHT : 0;
     if (this.shouldShowSearchTitleBarInput()) {
       titleBarBottomInset = SEARCH_TITLE_BAR_BOTTOM_HEIGHT;
     }
@@ -15991,11 +18655,12 @@ struct Index {
   }
 
   @Builder
-  private PageContentStartSpacer(followingGap: number, extraHeight: number = 0): void {
+  private PageContentStartSpacer(followingGap: number, reserveUpdateBanner: boolean = false): void {
     if (this.shouldUsePageContentStartSpacer()) {
       Blank()
         .width('100%')
-        .height(this.pageContentStartSpacerHeight(followingGap) + extraHeight);
+        .height(this.pageContentStartSpacerHeight(followingGap) +
+          (reserveUpdateBanner ? this.appUpdateBannerClearance() : 0));
     }
   }
 
@@ -16009,10 +18674,6 @@ struct Index {
   private pageContentEndOffset(): number {
     const floatingTabInset = this.shouldShowBottomTabs() ? FLOATING_BOTTOM_TAB_BAR_HEIGHT : 0;
     return this.systemSafeBottom + floatingTabInset + PAGE_BOTTOM_SPACING;
-  }
-
-  private downloadScrollContentMinHeight(): number {
-    return this.pageContentBodyMinHeight();
   }
 
   private viewportLengthToNumber(value: Length): number {
@@ -16029,7 +18690,8 @@ struct Index {
   private updatePageViewportSize(value: Area): void {
     const nextWidth = Math.max(1, this.viewportLengthToNumber(value.width));
     const nextHeight = Math.max(1, this.viewportLengthToNumber(value.height));
-    if (Math.abs(nextWidth - this.pageViewportWidth) >= 1) {
+    // One physical pixel can cross a whole-vp layout breakpoint.
+    if (Math.floor(nextWidth) !== Math.floor(this.pageViewportWidth)) {
       this.pageViewportWidth = nextWidth;
     }
     if (Math.abs(nextHeight - this.pageViewportHeight) >= 1) {
@@ -16041,12 +18703,20 @@ struct Index {
     return Math.max(1, this.pageViewportWidth - PAGE_SIDE_GUTTER * 2);
   }
 
-  private handleWaterfallPinch(event: GestureEvent, flow: Scroller): void {
-    const large = waterfallLargeCardsAfterPinch(this.waterfallContentWidth(), this.waterfallLargeCards, event.scale);
+  private currentWaterfallScroller(): Scroller | undefined {
+    if (this.activeSection === NAV_SETTINGS && this.myPage === MY_PAGE_FINE) {
+      return this.fineViewSelectedIndexes[0] === 0 && !this.hasVisibleNativeSubPage() ? this.fineShelfScroller : undefined;
+    }
+    return this.currentGalleryListScroller();
+  }
+
+  private handleWaterfallPinch(event: GestureEvent, flow: Scroller,
+    width: number = this.waterfallContentWidth()): void {
+    const large = waterfallLargeCardsAfterPinch(width, this.waterfallLargeCards, event.scale);
     if (large === this.waterfallLargeCards || !this.writeValue(WATERFALL_LARGE_CARDS_KEY, large)) {
       return;
     }
-    const scroller = this.currentGalleryListScroller();
+    const scroller = this.currentWaterfallScroller();
     if (scroller) {
       this.keepWaterfallAnchor(scroller, flow, event.pinchCenterX, event.pinchCenterY);
     }
@@ -16069,7 +18739,7 @@ struct Index {
       const observer = this.getUIContext().getUIObserver();
       const restore = (): void => {
         observer.off('didLayout', restore);
-        if (this.currentGalleryListScroller() !== scroller) {
+        if (this.currentWaterfallScroller() !== scroller) {
           return;
         }
         try {
@@ -16302,15 +18972,26 @@ struct Index {
 
   private activeNavigationScrollers(): Scroller[] {
     if (this.hasVisibleNativeSubPage()) {
+      if (this.showingSplitDetail()) {
+        return this.splitWidths().columns === 3 ?
+          [this.nativeDetailScroller, this.workspaceRailScroller, this.workspacePreviewScroller] :
+          [this.nativeDetailScroller, this.workspaceRailScroller];
+      }
       return [this.currentNativeSubPageScroller()];
     }
     if (this.activeSection === NAV_SEARCH) {
       return [this.searchScroller];
     }
     if (this.activeSection === NAV_LIBRARY) {
+      if (this.myPage === MY_PAGE_DOWNLOADS && this.effectiveDownloadViewMode() === DOWNLOAD_VIEW_ACTIVE) {
+        return [this.downloadTaskScroller];
+      }
       return this.myPage === MY_PAGE_MAIN ? [this.myScroller] : [this.libraryScroller];
     }
     if (this.activeSection === NAV_SETTINGS) {
+      if (this.myPage === MY_PAGE_FINE) {
+        return this.fineViewSelectedIndexes[0] === 1 ? [this.fineTaskScroller] : [this.fineShelfScroller];
+      }
       return [this.settingsScroller];
     }
     return [this.homeScroller];
@@ -16460,7 +19141,8 @@ struct Index {
     if (!record) {
       return '加入队列';
     }
-    return this.isRecordQueued(record) ? '移出队列' : '加入队列';
+    const current = this.findDownloadItem(record.gid, record.site);
+    return current ? current.status === DOWNLOAD_STATUS_DONE ? '移除下载…' : '移除任务…' : '加入队列';
   }
 
   private normalizeFavoriteSlot(value: number, allowInvalid: boolean): number {
@@ -16507,7 +19189,7 @@ struct Index {
     const slots: NativeFavoriteSlot[] = [{
       slot: FAVORITE_LOCAL_SLOT,
       name: this.favoriteSlotName(FAVORITE_LOCAL_SLOT),
-      count: this.localFavorites.length
+      count: this.favoriteFilterCount(FAVORITE_FILTER_LOCAL)
     }];
     if (!this.hasCurrentSiteCredential()) {
       return slots;
@@ -16516,7 +19198,7 @@ struct Index {
       slots.push({
         slot: index,
         name: this.favoriteSlotName(index),
-        count: index < this.favoriteCategoryCounts.length ? this.favoriteCategoryCounts[index] : 0
+        count: this.favoriteFilterCount(index)
       });
     }
     return slots;
@@ -16540,7 +19222,7 @@ struct Index {
     const options: FavoriteFilterOption[] = [{
       filter: FAVORITE_FILTER_LOCAL,
       name: '本地收藏',
-      count: this.localFavorites.length
+      count: this.favoriteFilterCount(FAVORITE_FILTER_LOCAL)
     }];
     if (!this.hasCurrentSiteCredential()) {
       return options;
@@ -16548,13 +19230,13 @@ struct Index {
     options.push({
       filter: FAVORITE_FILTER_ALL,
       name: '全部收藏',
-      count: this.cloudFavoriteCount() + this.localFavorites.length
+      count: this.favoriteFilterCount(FAVORITE_FILTER_ALL)
     });
     for (let index = 0; index < FAVORITE_SLOT_NAMES.length; index++) {
       options.push({
         filter: index,
         name: this.favoriteSlotName(index),
-        count: index < this.favoriteCategoryCounts.length ? this.favoriteCategoryCounts[index] : 0
+        count: this.favoriteFilterCount(index)
       });
     }
     return options;
@@ -16697,6 +19379,36 @@ struct Index {
     if (this.activeSection === NAV_LIBRARY && this.libraryPanel === LIBRARY_FAVORITES) {
       this.loadCurrentLibraryFavoriteList(true);
     }
+  }
+
+  private galleryBadges(items: NativeGallerySummary[]): Record<string, string> {
+    this.readerProgressRevision;
+    this.nativeDetailRevision;
+    this.downloadQueueRevision;
+    const result: Record<string, string> = {};
+    const favorites = new Set<number>();
+    const downloaded = new Set<number>();
+    if (this.showLibraryBadges) {
+      for (const record of this.localFavorites) {
+        if (record.site === this.siteMode) { favorites.add(record.gid); }
+      }
+      for (const task of this.downloadItemsSource()) {
+        if (task.site === this.siteMode && task.status === DOWNLOAD_STATUS_DONE) { downloaded.add(task.gid); }
+      }
+    }
+    for (const item of items) {
+      const labels: string[] = [];
+      if (this.showLibraryBadges && (favorites.has(item.gid) || item.isFavorited || items === this.favoriteResults)) {
+        labels.push('已收藏');
+      }
+      if (downloaded.has(item.gid)) { labels.push('已下载'); }
+      const position = this.readerProgressByGallery.get(`${this.siteMode}-${item.gid}`) || 0;
+      if (this.showReadingBadges && position > 0) {
+        labels.push(item.pages > 0 && position >= item.pages ? '已读' : `第${position}页`);
+      }
+      result[String(item.gid)] = labels.join(' · ');
+    }
+    return result;
   }
 
   private findLocalFavoriteRecordForSummary(item: NativeGallerySummary): LocalGalleryRecord | undefined {
@@ -16892,10 +19604,12 @@ struct Index {
             .fontSize(18)
             .fontWeight(FontWeight.Bold)
             .fontColor('#2B2027');
-          Text(this.siteAccessDescription())
-            .fontSize(13)
-            .lineHeight(20)
-            .fontColor('#6F5964');
+          if (this.siteAccessDescription().length > 0) {
+            Text(this.siteAccessDescription())
+              .fontSize(13)
+              .lineHeight(20)
+              .fontColor('#6F5964');
+          }
         }
         .layoutWeight(1)
         .alignItems(HorizontalAlign.Start);
@@ -16989,11 +19703,6 @@ struct Index {
             this.addCurrentPageToBookmarks();
           });
       }
-
-      Text('EH 链接优先进入原生页面；未覆盖且安卓也是网页流程的入口使用应用内 WebView。')
-        .fontSize(12)
-        .fontColor('#7C6470')
-        .width('100%');
     }
     .width('100%')
     .padding(12)
@@ -17091,30 +19800,30 @@ struct Index {
     Column({ space: 12 }) {
       this.SiteStatusCard();
       this.BrowseQuickRouteCard();
-      Text('EH 路由会优先在原生列表、详情和阅读器中打开；安卓本身使用网页的入口使用应用内 WebView。')
-        .width('100%')
-        .fontSize(13)
-        .lineHeight(20)
-        .fontColor('#6F5964')
-        .padding(12)
-        .backgroundColor('#FFFFFF')
-        .borderRadius(8);
     }
     .width('100%')
     .height('100%')
     .layoutWeight(1);
   }
 
+  private galleryFilterTopMargin(): number {
+    // The HDS gradient extends below the title. Reuse the home banner's inset when present.
+    const gradient = this.isPrimaryTitlePage() ? TITLE_BAR_GRADIENT_MASK_EXTRA_HEIGHT : 0;
+    const reserved = this.shouldUsePageContentStartSpacer() ? this.appUpdateBannerClearance() : 0;
+    return Math.max(0, gradient + 8 - reserved);
+  }
+
   @Builder
-  private LocalFilterStatusCard(hiddenCount: number): void {
-    if (hiddenCount > 0) {
-      Text(this.filterStatusText(hiddenCount))
+  private LocalFilterStatusCard(hiddenCount: () => number, firstInList: boolean = false): void {
+    if (hiddenCount() > 0) {
+      Text(this.filterStatusText(hiddenCount()))
         .width('100%')
         .fontSize(12)
         .fontColor('#6F5964')
         .padding(10)
         .backgroundColor('#FFF8E1')
         .borderRadius(8)
+        .margin({ top: firstInList ? this.galleryFilterTopMargin() : 0 })
         .transition(feedbackTransition());
     }
   }
@@ -17133,12 +19842,13 @@ struct Index {
   @Builder
   private HomeGalleryRouteContent(): void {
     Column({ space: 12 }) {
-      this.LocalFilterStatusCard(this.homeFilteredCount);
+      this.LocalFilterStatusCard((): number => this.homeFilteredCount, true);
       HomeGalleryPage({
         contentWidth: this.waterfallContentWidth(),
         largeCards: this.waterfallLargeCards,
         onPinch: this.onWaterfallPinch,
         items: this.homeResults,
+        badges: this.galleryBadges(this.homeResults),
         loading: this.homeLoading,
         loadingMessage: this.homeLoadingMessage,
         error: this.homeError,
@@ -17177,12 +19887,13 @@ struct Index {
   @Builder
   private FavoriteGalleryRoute(): void {
     Column({ space: 12 }) {
-      this.LocalFilterStatusCard(this.favoriteFilteredCount);
+      this.LocalFilterStatusCard((): number => this.favoriteFilteredCount, true);
       FavoriteGalleryPage({
         contentWidth: this.waterfallContentWidth(),
         largeCards: this.waterfallLargeCards,
         onPinch: this.onWaterfallPinch,
         items: this.favoriteResults,
+        badges: this.galleryBadges(this.favoriteResults),
         loading: this.favoriteLoading,
         loadingMessage: this.favoriteLoadingMessage,
         error: this.favoriteError,
@@ -17227,42 +19938,43 @@ struct Index {
 
   private homeGalleryEmptyText(): string {
     if (this.homeFilteredCount > 0) {
-      return '当前页面的画廊已被本地过滤规则隐藏。';
+      return '';
     }
     if (this.homePage === HOME_PAGE_WATCHED) {
       if (this.watchedStoredTagNames().length > 0) {
-        return '服务端关注流暂时没有匹配画廊。点右上角加号管理关注标签。';
+        return '暂无匹配的画廊';
       }
-      return '还没有关注标签。点右上角加号添加关注标签。';
+      return '暂无关注标签';
     }
     return HOME_CONTENT_UNAVAILABLE_MESSAGE;
   }
 
   private favoriteGalleryEmptyText(): string {
     if (this.favoriteFilteredCount > 0) {
-      return '当前收藏页的画廊已被本地过滤规则隐藏。';
+      return '';
     }
     if (this.favoriteListFilter === FAVORITE_FILTER_LOCAL) {
-      return '还没有本地收藏。详情页点“本地收藏入口”后会出现在这里。';
+      return '暂无本地收藏';
     }
-    return '暂无收藏数据。下拉刷新当前收藏。';
+    return '暂无收藏';
   }
 
   @Builder
   private SearchResultsRoute(): void {
     Column({ space: 12 }) {
-      this.LocalFilterStatusCard(this.searchFilteredCount);
+      this.LocalFilterStatusCard((): number => this.searchFilteredCount, true);
       SearchResultsPage({
         contentWidth: this.waterfallContentWidth(),
         largeCards: this.waterfallLargeCards,
         onPinch: this.onWaterfallPinch,
         items: this.searchResults,
+        badges: this.galleryBadges(this.searchResults),
         loading: this.searchLoading,
         loadingMessage: this.searchLoadingMessage,
         error: this.searchError,
-        resultCount: this.searchResultCount,
+        resultCount: this.showcaseMode ? '' : this.searchResultCount,
         listUrl: this.searchListUrl.length > 0 ? this.searchListUrl : this.buildAdvancedSearchUrl(),
-        emptyText: this.searchFilteredCount > 0 ? '搜索结果已被本地过滤规则隐藏。' : '没有搜索结果。换一个关键词再试。',
+        emptyText: this.searchFilteredCount > 0 ? '' : '没有搜索结果',
         firstEnabled: this.searchFirstUrl.length > 0 && !this.searchLoading,
         prevEnabled: this.searchPrevUrl.length > 0 && !this.searchLoading,
         nextEnabled: this.searchNextUrl.length > 0 && !this.searchLoading,
@@ -17424,7 +20136,7 @@ struct Index {
   }
 
   private shouldPresentAppUpdatePopup(): boolean {
-    return this.shouldShowAppUpdateBanner() && this.appPageVisible &&
+    return this.shouldShowAppUpdateBanner() && this.updatePopupPageVisible &&
       this.pageViewportWidth > PAGE_SIDE_GUTTER * 2 && !this.updateDetailsVisible &&
       !this.shouldShowLoginGate() && !this.shouldShowAppLockOverlay();
   }
@@ -17464,6 +20176,7 @@ struct Index {
         .justifyContent(FlexAlign.Start)
         .padding({ left: PAGE_SIDE_GUTTER, right: PAGE_SIDE_GUTTER });
       }
+      .scrollBar(BarState.Off)
       .layoutWeight(1)
       .width('100%')
       .height('100%')
@@ -17486,6 +20199,8 @@ struct Index {
         .alignItems(HorizontalAlign.Start)
         .padding({ left: PAGE_SIDE_GUTTER, right: PAGE_SIDE_GUTTER });
       }
+      .scrollBar(BarState.Off)
+      .align(Alignment.Top)
       .layoutWeight(1)
       .width('100%')
       .height('100%')
@@ -17496,13 +20211,14 @@ struct Index {
       Refresh({ refreshing: $$this.isHomeRefreshing, offset: 64 }) {
         Scroll(this.homeScroller) {
           Column({ space: 12 }) {
-            this.PageContentStartSpacer(12, this.appUpdateBannerClearance());
+            this.PageContentStartSpacer(12, true);
             this.NativeGalleryListHost();
           }
           .width('100%')
           .alignItems(HorizontalAlign.Start)
           .padding({ left: PAGE_SIDE_GUTTER, right: PAGE_SIDE_GUTTER });
         }
+        .scrollBar(BarState.Off)
         .onDidScroll((_xOffset: number, _yOffset: number, _scrollState: ScrollState) => {
           this.handleHomeScrollProgress();
         })
@@ -17670,7 +20386,7 @@ struct Index {
   @Builder
   private DownloadTitleBarSegment(): void {
     ImmersiveTitleSurface({
-      surfaceHeight: DOWNLOAD_TITLE_BAR_BOTTOM_HEIGHT,
+      surfaceHeight: DOWNLOAD_TABS_HEIGHT,
       content: (): void => {
         this.DownloadTitleBarSegmentContent();
       }
@@ -17680,18 +20396,25 @@ struct Index {
   @Builder
   private DownloadTitleBarSegmentContent(): void {
     Column() {
-      SegmentButton({
-        options: this.downloadViewSegmentOptions,
-        selectedIndexes: $downloadViewSelectedIndexes,
-        onItemClicked: (index: number): void => {
-          this.setDownloadViewModeByIndex(index);
-        }
-      })
-        .width('100%')
-        .shadow({ radius: 0 });
+      if (this.myPage === MY_PAGE_FINE) {
+        SegmentButton({
+          options: this.fineViewSegmentOptions, selectedIndexes: $fineViewSelectedIndexes, enableStateAnimation: true
+        })
+          .width(downloadBodyWidth(this.pageViewportWidth))
+          .shadow({ radius: 0 });
+      } else {
+        SegmentButton({
+          options: this.downloadViewSegmentOptions,
+          selectedIndexes: $downloadViewSelectedIndexes,
+          enableStateAnimation: true
+        })
+          .width(downloadBodyWidth(this.pageViewportWidth))
+          .shadow({ radius: 0 });
+      }
     }
     .width('100%')
-    .padding({ left: PAGE_SIDE_GUTTER, right: PAGE_SIDE_GUTTER, top: 6, bottom: 8 })
+    .height(DOWNLOAD_TABS_HEIGHT)
+    .padding({ top: 6, bottom: 8 })
     .justifyContent(FlexAlign.Center)
     .alignItems(HorizontalAlign.Center);
   }
@@ -17901,16 +20624,18 @@ struct Index {
         .alignItems(HorizontalAlign.Center);
 
         Column({ space: 6 }) {
-          Text('需要登录')
+          Text(this.loginGateMessage.length > 0 ? '需要登录' : '登录')
             .fontSize(18)
             .fontWeight(FontWeight.Bold)
             .fontColor('#2B2027')
             .textAlign(TextAlign.Center);
-          Text(this.loginGateMessage)
-            .fontSize(13)
-            .lineHeight(20)
-            .fontColor('#6F5964')
-            .textAlign(TextAlign.Center);
+          if (this.loginGateMessage.length > 0) {
+            Text(this.loginGateMessage)
+              .fontSize(13)
+              .lineHeight(20)
+              .fontColor('#6F5964')
+              .textAlign(TextAlign.Center);
+          }
         }
         .width('100%')
         .alignItems(HorizontalAlign.Center);
@@ -17919,8 +20644,7 @@ struct Index {
           Button('网页登录')
             .width('100%')
             .height(40)
-            .fontColor('#FFFFFF')
-            .backgroundColor('#C86B8C')
+            .inlineAction(true)
             .borderRadius(8)
             .onClick(() => {
               this.openWebSignInFromGate();
@@ -17928,8 +20652,7 @@ struct Index {
           Button('Cookie 登录')
             .width('100%')
             .height(40)
-            .backgroundColor('#F8E4ED')
-            .fontColor('#2B2027')
+            .inlineAction(false)
             .borderRadius(8)
             .onClick(() => {
               this.openCookieSignInFromGate();
@@ -17938,8 +20661,7 @@ struct Index {
             Button('游客模式')
               .width('100%')
               .height(40)
-              .backgroundColor('#F3E3EA')
-              .fontColor('#2B2027')
+              .inlineAction(false)
               .borderRadius(8)
               .onClick(() => {
                 this.enterGuestModeFromGate();
@@ -18004,8 +20726,7 @@ struct Index {
           .height(28)
           .padding({ left: 12, right: 12 })
           .fontSize(12)
-          .fontColor('#6B5260')
-          .backgroundColor('#F3E3EA')
+          .inlineAction(false)
           .borderRadius(14)
           .onClick(() => {
             this.toggleSearchHistoryExpanded();
@@ -18015,8 +20736,8 @@ struct Index {
         .height(28)
         .padding({ left: 12, right: 12 })
         .fontSize(12)
+        .inlineAction(false)
         .fontColor('#B42318')
-        .backgroundColor('#FFF3F2')
         .borderRadius(14)
         .accessibilityText('清空历史记录')
         .accessibilityDescription('清空全部搜索历史记录')
@@ -18049,7 +20770,7 @@ struct Index {
       }
         .width(32)
         .height(30)
-        .backgroundColor('#FFF3F2')
+        .inlineAction(false)
         .borderRadius(15)
         .accessibilityText('删除历史记录')
         .accessibilityDescription('删除这条搜索历史记录')
@@ -18231,7 +20952,7 @@ struct Index {
     }
     .width('100%')
     .constraintSize({ maxHeight: this.searchSuggestionPopupMaxHeight() })
-    .scrollBar(BarState.Auto)
+    .scrollBar(BarState.Off)
     .edgeEffect(EdgeEffect.Spring);
   }
 
@@ -18246,20 +20967,22 @@ struct Index {
         .maxLines(1);
 
       Button('应用')
+        .buttonStyle(ButtonStyleMode.NORMAL)
         .height(32)
         .padding({ left: 16, right: 16 })
         .fontSize(13)
         .fontWeight(FontWeight.Medium)
-        .fontColor(this.canApplyWatchedTagChanges() ? '#FFFFFF' : '#9A7D8A')
+        .fontColor(this.canApplyWatchedTagChanges() ? Color.White : '#786470')
         .backgroundColor(this.canApplyWatchedTagChanges() ? '#A85474' : '#EEEEEE')
         .borderRadius(16)
         .enabled(this.canApplyWatchedTagChanges())
+        .animation({ duration: 180, curve: Curve.EaseOut })
         .onClick(() => {
           void this.submitWatchedTagDraft();
         });
     }
     .width('100%')
-    .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+    .padding(SHEET_TITLE_PADDING)
     .alignItems(VerticalAlign.Center);
   }
 
@@ -18270,12 +20993,12 @@ struct Index {
         Text(item.key)
           .fontSize(14)
           .fontWeight(FontWeight.Medium)
-          .fontColor('#2B2027')
+          .fontColor('#50283A')
           .maxLines(1);
         if (item.translation.length > 0) {
           Text(item.translation)
             .fontSize(11)
-            .fontColor('#7C6470')
+            .fontColor('#6F5964')
             .maxLines(1);
         }
       }
@@ -18286,14 +21009,13 @@ struct Index {
         .fontSize(11)
         .fontWeight(FontWeight.Medium)
         .fontColor('#A85474')
-        .padding({ left: 9, right: 9, top: 5, bottom: 5 })
-        .backgroundColor('#F8E4ED')
-        .borderRadius(6);
+        .padding({ left: 9, right: 9, top: 5, bottom: 5 });
     }
     .width('100%')
     .padding(10)
-    .backgroundColor('#FFFFFF')
-    .borderRadius(8)
+    .backgroundColor('#FCF3F7')
+    .borderRadius(14)
+    .transition(feedbackTransition())
     .onClick(() => {
       this.addWatchedTagSuggestion(item);
     });
@@ -18304,7 +21026,7 @@ struct Index {
     Row({ space: 6 }) {
       Text(this.watchedTagDisplayName(tagName))
         .fontSize(11)
-        .fontColor('#4E3A45')
+        .fontColor('#50283A')
         .maxLines(1);
       if (mode === 'restore') {
         Text('恢复')
@@ -18317,9 +21039,11 @@ struct Index {
             .fontSize(12)
             .fontColor(['#6F5964']);
         }
+        .buttonStyle(ButtonStyleMode.NORMAL)
         .width(20)
         .height(20)
-        .backgroundColor('rgba(43,32,39,0.08)')
+        .backgroundColor('#E4D3DC')
+        .accessibilityText(mode === 'cancel' ? '取消添加 ' + tagName : '移除 ' + tagName)
         .borderRadius(10)
         .onClick(() => {
           if (mode === 'cancel') {
@@ -18334,7 +21058,8 @@ struct Index {
     .padding({ left: 8, right: mode === 'restore' ? 8 : 5 })
     .margin({ right: 6, bottom: 6 })
     .backgroundColor(mode === 'restore' ? '#FFF3F2' : '#F3E3EA')
-    .borderRadius(6)
+    .borderRadius(15)
+    .transition(feedbackTransition())
     .alignItems(VerticalAlign.Center)
     .onClick(() => {
       if (mode === 'restore') {
@@ -18417,8 +21142,10 @@ struct Index {
             TextInput({ text: this.watchedTagSearchText, placeholder: '搜索标签，例如 sole female' })
               .layoutWeight(1)
               .height(40)
-              .backgroundColor('#F8F8F8')
-              .borderRadius(10)
+              .backgroundColor('#F5EFF2')
+              .fontColor('#2B2027')
+              .placeholderColor('#786470')
+              .borderRadius(16)
               .fontSize(14)
               .caretColor('#A85474')
               .onChange((value: string) => {
@@ -18427,13 +21154,16 @@ struct Index {
             Button() {
               SymbolGlyph($r('sys.symbol.plus'))
                 .fontSize(18)
-                .fontColor(['#FFFFFF']);
+                .fontColor([this.watchedTagSearchText.trim().length > 0 ? Color.White : '#786470']);
             }
+            .buttonStyle(ButtonStyleMode.NORMAL)
             .width(40)
             .height(40)
             .backgroundColor(this.watchedTagSearchText.trim().length > 0 ? '#A85474' : '#EEEEEE')
+            .accessibilityText('添加关注标签')
             .borderRadius(20)
             .enabled(this.watchedTagSearchText.trim().length > 0)
+            .animation({ duration: 180, curve: Curve.EaseOut })
             .onClick(() => {
               this.addWatchedTagDraft(this.watchedTagSearchText);
             });
@@ -18498,7 +21228,7 @@ struct Index {
     }
     .width('100%')
     .height('100%')
-    .scrollBar(BarState.Auto)
+    .scrollBar(BarState.Off)
     .edgeEffect(EdgeEffect.Spring);
   }
 
@@ -18547,6 +21277,7 @@ struct Index {
         },
         originalStyle: {
           backgroundStyle: {
+            // Keep scrolled cards legible only below the header, including behind the floating handle.
             backgroundColor: $r('sys.color.comp_background_gray'),
             maskExtraHeight: FILTER_HEADER_GAP,
             blurRadius: TITLE_BAR_GRADIENT_BLUR_RADIUS
@@ -18594,12 +21325,13 @@ struct Index {
               .margin({ bottom: 6 });
           }
           Button(option.label)
+            .buttonStyle(ButtonStyleMode.NORMAL)
             .height(28)
             .padding({ left: 12, right: 12 })
             .fontSize(12)
             .fontWeight(FontWeight.Medium)
-            .fontColor(this.categorySelected(option.bit) ? '#FFFFFF' : '#2B2027')
-            .backgroundColor(this.categorySelected(option.bit) ? '#C86B8C' : '#F3E3EA')
+            .fontColor(this.categorySelected(option.bit) ? Color.White : '#50283A')
+            .backgroundColor(this.categorySelected(option.bit) ? '#A85474' : '#F3E3EA')
             .borderRadius(14)
             .margin({ right: 8, bottom: 8 })
             .onClick(() => {
@@ -18642,6 +21374,7 @@ struct Index {
               .alignItems(HorizontalAlign.Start);
 
               Button('打开')
+                .buttonStyle(ButtonStyleMode.NORMAL)
                 .height(28)
                 .backgroundColor('#F8E4ED')
                 .fontColor('#A85474')
@@ -18652,6 +21385,7 @@ struct Index {
                 });
 
               Button('移除')
+                .buttonStyle(ButtonStyleMode.NORMAL)
                 .height(28)
                 .backgroundColor('#FFF3F2')
                 .fontColor('#B42318')
@@ -18661,9 +21395,7 @@ struct Index {
                 });
             }
             .width('100%')
-            .padding(12)
-            .backgroundColor('#FFFFFF')
-            .borderRadius(10);
+            .padding(12);
           }
         }, (item: QuickSearchItem) => item.id);
       }
@@ -18719,10 +21451,10 @@ struct Index {
             items: this.searchAdvancedFlagChipItems(),
             itemStyle: {
               size: ChipSize.SMALL,
-              backgroundColor: Color.Transparent,
+              backgroundColor: uiMaterial.isImmersiveMaterialSupported() ? Color.Transparent : '#F3E3EA',
               fontColor: $r('sys.color.font_primary'),
-              selectedBackgroundColor: Color.Transparent,
-              selectedFontColor: $r('sys.color.ohos_id_color_text_primary_contrary')
+              selectedBackgroundColor: uiMaterial.isImmersiveMaterialSupported() ? Color.Transparent : '#A85474',
+              selectedFontColor: Color.White
             },
             backgroundSystemMaterial: IMMERSIVE_SEGMENT_MATERIAL,
             selectedBackgroundSystemMaterial: IMMERSIVE_SEARCH_CHIP_SELECTED_MATERIAL,
@@ -18775,7 +21507,7 @@ struct Index {
                 .fontWeight(FontWeight.Medium)
                 .fontColor('#2B2027');
               Select(this.searchModeSelectOptions())
-                .systemMaterial(IMMERSIVE_CONTROL_MATERIAL)
+                .systemMaterial(IMMERSIVE_INLINE_MATERIAL)
                 .menuSystemMaterial(IMMERSIVE_MENU_MATERIAL)
                 .selected(this.searchModeSelectedIndex())
                 .value(this.searchModeLabel(this.searchMode))
@@ -18794,7 +21526,14 @@ struct Index {
             .width('100%')
             .alignItems(HorizontalAlign.Start);
 
-            this.SearchFilterCategoryGroups();
+            if (this.showcaseMode) {
+              Text('展示模式下仅搜索 Non-H 分类')
+                .fontSize(14)
+                .fontColor($r('sys.color.font_secondary'))
+                .width('100%');
+            } else {
+              this.SearchFilterCategoryGroups();
+            }
 
             Column() {
               if (this.searchAdvancedContentMounted) {
@@ -18807,8 +21546,10 @@ struct Index {
                     TextInput({ text: this.searchMinRating, placeholder: '最低评分 2-5' })
                       .layoutWeight(1)
                       .height(38)
-                      .backgroundColor('#F8F8F8')
-                      .borderRadius(10)
+                      .backgroundColor('#F5EFF2')
+                      .fontColor('#2B2027')
+                      .placeholderColor('#786470')
+                      .borderRadius(16)
                       .fontSize(13)
                       .caretColor('#A85474')
                       .onFocus(() => {
@@ -18832,8 +21573,10 @@ struct Index {
                     TextInput({ text: this.searchPageFrom, placeholder: '页数从' })
                       .layoutWeight(1)
                       .height(38)
-                      .backgroundColor('#F8F8F8')
-                      .borderRadius(10)
+                      .backgroundColor('#F5EFF2')
+                      .fontColor('#2B2027')
+                      .placeholderColor('#786470')
+                      .borderRadius(16)
                       .fontSize(13)
                       .caretColor('#A85474')
                       .onFocus(() => {
@@ -18848,8 +21591,10 @@ struct Index {
                     TextInput({ text: this.searchPageTo, placeholder: '页数到' })
                       .layoutWeight(1)
                       .height(38)
-                      .backgroundColor('#F8F8F8')
-                      .borderRadius(10)
+                      .backgroundColor('#F5EFF2')
+                      .fontColor('#2B2027')
+                      .placeholderColor('#786470')
+                      .borderRadius(16)
                       .fontSize(13)
                       .caretColor('#A85474')
                       .onFocus(() => {
@@ -18878,6 +21623,7 @@ struct Index {
 
             Row({ space: 8 }) {
               Button('保存快捷搜索')
+                .buttonStyle(ButtonStyleMode.NORMAL)
                 .layoutWeight(1)
                 .height(34)
                 .backgroundColor('#F8E4ED')
@@ -18887,10 +21633,11 @@ struct Index {
                   this.saveCurrentQuickSearch();
                 });
               Button('重置筛选')
+                .buttonStyle(ButtonStyleMode.NORMAL)
                 .layoutWeight(1)
                 .height(34)
                 .backgroundColor('#F3E3EA')
-                .fontColor('#2B2027')
+                .fontColor('#50283A')
                 .borderRadius(17)
                 .onClick(() => {
                   this.resetSearchFilters();
@@ -18910,7 +21657,7 @@ struct Index {
     .padding({ left: 12, right: 12 })
     .contentEndOffset(24)
     .listDirection(Axis.Vertical)
-    .scrollBar(BarState.Auto)
+    .scrollBar(BarState.Off)
     .edgeEffect(EdgeEffect.Spring);
   }
 
@@ -18927,15 +21674,7 @@ struct Index {
         .backgroundColor('#FFF3F2')
         .borderRadius(8);
     } else if (this.hasActiveReaderPage()) {
-      if (this.readerReadingFullscreen) {
-        Text('阅读器全屏模式已开启。')
-          .width('100%')
-          .fontSize(13)
-          .fontColor('#6F5964')
-          .padding(12)
-          .backgroundColor('#FFFFFF')
-          .borderRadius(8);
-      } else {
+      if (!this.readerReadingFullscreen) {
         this.NativeReaderCard();
       }
     } else if (this.nativeViewMode === 'comments' && this.nativeDetail.gid > 0) {
@@ -18967,6 +21706,8 @@ struct Index {
         .alignItems(HorizontalAlign.Start)
         .padding({ left: PAGE_SIDE_GUTTER, right: PAGE_SIDE_GUTTER });
       }
+      .scrollBar(BarState.Off)
+      .align(Alignment.Top)
       .onDidScroll((_xOffset: number, yOffset: number, scrollState: ScrollState) => {
         this.handleSearchScrollProgress(yOffset, scrollState);
       })
@@ -18981,6 +21722,8 @@ struct Index {
         scrollSizeMode: ScrollSizeMode.CONTINUOUS,
         systemMaterial: IMMERSIVE_SHEET_MATERIAL,
         dragBar: true,
+        // Extend the modal title's blur to the rounded edge instead of reserving a separate handle strip.
+        enableFloatingDragBar: true,
         showClose: false,
         preferType: SheetType.BOTTOM
       })
@@ -18998,32 +21741,13 @@ struct Index {
   }
 
   @Builder
-  private NativeHeaderCard(): void {
-    Column({ space: 8 }) {
-      Text('原生画廊流程')
-        .fontSize(18)
-        .fontWeight(FontWeight.Bold)
-        .fontColor('#2B2027');
-      Text('搜索、快捷搜索、列表卡片、详情、预览翻页和阅读入口都在应用内渲染。')
-        .fontSize(13)
-        .lineHeight(20)
-        .fontColor('#6F5964');
-    }
-    .width('100%')
-    .padding(12)
-    .backgroundColor('#FFFFFF')
-    .borderRadius(8)
-    .alignItems(HorizontalAlign.Start);
-  }
-
-  @Builder
   private NativeGateCard(): void {
     Column({ space: 10 }) {
       Text('EXHentai 需要登录')
         .fontSize(18)
         .fontWeight(FontWeight.Bold)
         .fontColor('#2B2027');
-      Text('当前为里站，但还没有检测到有效登录或 EX Cookie。请先登录或导入 Cookie 后再使用原生页面。')
+      Text('未检测到有效登录或 EX Cookie。')
         .fontSize(13)
         .lineHeight(20)
         .fontColor('#6F5964');
@@ -19031,8 +21755,7 @@ struct Index {
         Button('去登录')
           .layoutWeight(1)
           .height(28)
-          .fontColor('#FFFFFF')
-          .backgroundColor('#C86B8C')
+          .inlineAction(true)
           .borderRadius(8)
           .onClick(() => {
             this.openWebSignIn();
@@ -19040,7 +21763,7 @@ struct Index {
         Button('使用外站')
           .layoutWeight(1)
           .height(28)
-          .backgroundColor('#F8E4ED')
+          .inlineAction(false)
           .borderRadius(8)
           .onClick(() => {
             const shouldReloadSearch = this.activeSection === NAV_SEARCH && this.searchResultsActive;
@@ -19164,7 +21887,7 @@ struct Index {
       .justifyContent(FlexAlign.SpaceBetween);
 
       if (this.quickSearches.length === 0) {
-        Text('还没有保存快捷搜索。搜索一次后点保存快捷。')
+        Text('暂无快捷搜索')
           .fontSize(12)
           .fontColor('#7C6470');
       } else {
@@ -19348,12 +22071,15 @@ struct Index {
     if (this.nativePreviewPageCount > 1) {
       Row({ space: 8 }) {
         Button('上一组')
+          .buttonStyle(ButtonStyleMode.NORMAL)
           .layoutWeight(1)
           .height(28)
+          .fontSize(13)
           .backgroundColor(this.nativePreviewPageIndex > 0 && !this.nativePreviewLoading ? '#F8E4ED' : '#EEEEEE')
-          .fontColor(this.nativePreviewPageIndex > 0 && !this.nativePreviewLoading ? '#2B2027' : '#9A7D8A')
-          .borderRadius(8)
+          .fontColor('#50283A')
+          .borderRadius(14)
           .enabled(this.nativePreviewPageIndex > 0 && !this.nativePreviewLoading)
+          .animation({ duration: 160, curve: Curve.EaseOut })
           .onClick(() => {
             void this.changeNativePreviewPage(this.nativePreviewPageIndex - 1);
           });
@@ -19371,20 +22097,21 @@ struct Index {
         .layoutWeight(1)
         .justifyContent(FlexAlign.Center);
         Button('下一组')
+          .buttonStyle(ButtonStyleMode.NORMAL)
           .layoutWeight(1)
           .height(28)
+          .fontSize(13)
           .backgroundColor(this.nativePreviewPageIndex + 1 < this.nativePreviewPageCount && !this.nativePreviewLoading ? '#F8E4ED' : '#EEEEEE')
-          .fontColor(this.nativePreviewPageIndex + 1 < this.nativePreviewPageCount && !this.nativePreviewLoading ? '#2B2027' : '#9A7D8A')
-          .borderRadius(8)
+          .fontColor('#50283A')
+          .borderRadius(14)
           .enabled(this.nativePreviewPageIndex + 1 < this.nativePreviewPageCount && !this.nativePreviewLoading)
+          .animation({ duration: 160, curve: Curve.EaseOut })
           .onClick(() => {
             void this.changeNativePreviewPage(this.nativePreviewPageIndex + 1);
           });
       }
       .width('100%')
-      .padding(12)
-      .backgroundColor('#FFFFFF')
-      .borderRadius(8);
+      .padding(12);
     }
   }
 
@@ -19392,13 +22119,33 @@ struct Index {
   private NativePreviewGrid(allPages: boolean): void {
     GalleryPreviewGrid({
       items: allPages ? this.nativeAllPreviewItems : this.nativePreviewItems,
-      initialWidth: Math.max(0, this.pageViewportWidth - 2 * (PAGE_SIDE_GUTTER + 10)),
+      initialWidth: !allPages && this.showingSplitDetail() ?
+        (this.splitWidths().previews || this.splitWidths().detail) - 20 :
+        Math.max(0, this.pageViewportWidth - 2 * (PAGE_SIDE_GUTTER + 10)),
       transitionPrefix: `gallery-preview:${this.nativeDetail.gid}:${this.nativeDetail.token}:`,
       imageVersion: this.galleryImageCacheVersion,
       imageUrlFor: (url: string): string => this.galleryImageDisplayUrl(url),
       onOpenPage: (url: string): void => {
         void this.openNativeReaderByPageUrl(url);
       }
+    });
+  }
+
+  @Builder
+  private PreviewColumnStep(delta: number): void {
+    Button({ type: ButtonType.Circle }) {
+      SymbolGlyph(delta < 0 ? $r('sys.symbol.chevron_left') : $r('sys.symbol.chevron_right'))
+        .fontSize(16).fontColor(['#50283A']);
+    }
+    .buttonStyle(ButtonStyleMode.NORMAL)
+    .width(36).height(36)
+    .backgroundColor('#F8E4ED')
+    .accessibilityText(delta < 0 ? '上一组预览' : '下一组预览')
+    .enabled(!this.nativePreviewLoading && this.nativePreviewPageIndex + delta >= 0 &&
+      this.nativePreviewPageIndex + delta < this.nativePreviewPageCount)
+    .onClick((): void => {
+      void this.changeNativePreviewPage(this.nativePreviewPageIndex + delta);
+      this.scrollNativeSubPageToTop(this.workspacePreviewScroller);
     });
   }
 
@@ -19412,11 +22159,13 @@ struct Index {
           .fontColor('#2B2027')
           .layoutWeight(1);
         Button('全部预览')
+          .buttonStyle(ButtonStyleMode.NORMAL)
           .height(28)
           .fontSize(12)
           .backgroundColor('#F8E4ED')
-          .fontColor('#2B2027')
-          .borderRadius(8)
+          .fontColor('#50283A')
+          .borderRadius(14)
+          .animation({ duration: 160, curve: Curve.EaseOut })
           .enabled(!this.nativeLoading && (this.nativePreviewItems.length > 0 || this.nativePreviewPageCount > 0))
           .onClick(() => {
             this.showNativeAllPreviewPage();
@@ -19430,7 +22179,21 @@ struct Index {
       } else {
         this.NativePreviewGrid(false);
       }
-      this.NativePreviewPager();
+      if (this.showingSplitDetail() && this.splitWidths().columns === 3 && this.nativePreviewPageCount > 1) {
+        Row({ space: 6 }) {
+          this.PreviewColumnStep(-1);
+          if (this.nativePreviewLoading) {
+            LoadingProgress().width(20).height(20).color('#C86B8C').transition(feedbackTransition());
+          } else {
+            Text(String(this.nativePreviewPageIndex + 1) + ' / ' + String(this.nativePreviewPageCount))
+              .maxFontSize(13).minFontSize(10).maxLines(1).layoutWeight(1).textAlign(TextAlign.Center)
+              .fontColor('#6F5964').transition(feedbackTransition());
+          }
+          this.PreviewColumnStep(1);
+        }.width('100%').justifyContent(FlexAlign.SpaceBetween).padding({ top: 4, bottom: 4 });
+      } else {
+        this.NativePreviewPager();
+      }
     }
     .width('100%')
     .padding(10)
@@ -19446,8 +22209,7 @@ struct Index {
         Button('返回')
           .height(28)
           .fontSize(12)
-          .backgroundColor('#F3E3EA')
-          .fontColor('#2B2027')
+          .inlineAction(false)
           .borderRadius(8)
           .onClick(() => {
             this.handleNativeTitleBarBack();
@@ -19472,8 +22234,7 @@ struct Index {
           Button('重载')
             .height(28)
             .fontSize(12)
-            .backgroundColor('#F8E4ED')
-            .fontColor('#2B2027')
+            .inlineAction(false)
             .borderRadius(8)
             .onClick(() => {
               this.requestNativeAllPreviewPages();
@@ -19539,6 +22300,8 @@ struct Index {
       .width('100%')
       .padding({ left: PAGE_SIDE_GUTTER, right: PAGE_SIDE_GUTTER });
     }
+    .scrollBar(BarState.Off)
+    .align(Alignment.Top)
     .width('100%')
     .height('100%')
     .contentEndOffset(this.pageContentEndOffset())
@@ -19555,46 +22318,58 @@ struct Index {
 
   @Builder
   private NativeDetailSquareButton(
-    title: string,
-    subtitle: string,
-    symbol: Resource,
+    title: () => string,
+    subtitle: () => string,
+    icon: Resource,
     highlighted: boolean,
-    action: () => void
+    action: () => void,
+    imageIcon: boolean = false
   ): void {
-    Column({ space: 3 }) {
-      SymbolGlyph(symbol)
-        .fontSize(19)
-        .fontColor([highlighted ? '#FFFFFF' : '#A85474']);
-      Text(title)
-        .fontSize(13)
-        .fontWeight(FontWeight.Bold)
-        .fontColor(highlighted ? '#FFFFFF' : '#2B2027')
-        .maxLines(1);
-      Text(subtitle)
-        .fontSize(9)
-        .fontColor(highlighted ? '#FBEAF1' : '#7C6470')
-        .maxLines(1);
+    Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.NORMAL }) {
+      Column({ space: 3 }) {
+        if (imageIcon) {
+          Image(icon)
+            .width(19).height(19).objectFit(ImageFit.Contain)
+            .fillColor('#A85474').accessibilityLevel('no');
+        } else {
+          SymbolGlyph(icon)
+            .fontSize(19)
+            .fontColor([highlighted ? '#FFFFFF' : '#A85474']);
+        }
+        // Evaluate the labels inside the text observers so an existing tile can change state.
+        Text(title())
+          .fontSize(13)
+          .maxFontScale(1.3)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(highlighted ? '#FFFFFF' : $r('sys.color.font_primary'))
+          .maxLines(1);
+        Text(subtitle())
+          .fontSize(9)
+          .maxFontScale(1.3)
+          .fontColor(highlighted ? '#FBEAF1' : $r('sys.color.font_secondary'))
+          .maxLines(1);
+      }
+      .width('100%')
+      .height('100%')
+      .justifyContent(FlexAlign.Center)
+      .alignItems(HorizontalAlign.Center)
     }
     .width('100%')
     .height('100%')
-    .justifyContent(FlexAlign.Center)
-    .alignItems(HorizontalAlign.Center)
     .padding(0)
-    .backgroundColor(highlighted ? '#C86B8C' : '#FFFFFF')
-    .borderRadius(8)
-    .accessibilityText(title)
-    .hitTestBehavior(HitTestMode.Default)
-    .onClick(() => {
-      action();
-    });
+    .backgroundColor(highlighted ? '#C86B8C' : $r('sys.color.comp_background_tertiary'))
+    .borderRadius(14)
+    .accessibilityText(title())
+    .accessibilityDescription(subtitle())
+    .onClick(action);
   }
 
   @Builder
   private NativeDetailReadButton(): void {
     Stack({ alignContent: Alignment.Top }) {
       this.NativeDetailSquareButton(
-        this.hasCurrentGalleryProgress() ? '继续阅读' : '阅读',
-        this.hasCurrentGalleryProgress() ? this.currentGalleryProgressSubtitle() : `${this.nativeDetail.pages} 页`,
+        () => this.hasCurrentGalleryProgress() ? '继续阅读' : '阅读',
+        () => this.hasCurrentGalleryProgress() ? this.currentGalleryProgressSubtitle() : `${this.nativeDetail.pages} 页`,
         $r('sys.symbol.eye'),
         true,
         (): void => {
@@ -19639,7 +22414,7 @@ struct Index {
         .width(FAVORITE_BAR_ICON_WIDTH)
         .height(36)
         .padding(0)
-        .backgroundColor(this.isCurrentGalleryFavorited() ? '#C86B8C' : '#FFFFFF')
+        .inlineAction(this.isCurrentGalleryFavorited())
         .borderRadius(8)
         .accessibilityText(this.isCurrentGalleryFavorited() ? '取消收藏' : '收藏')
         .onClick(() => {
@@ -19674,7 +22449,7 @@ struct Index {
     }
     .width(FAVORITE_BAR_WIDTH)
     .padding(FAVORITE_BAR_PADDING)
-    .backgroundColor('#F8E4ED')
+    .backgroundColor('rgba(200,107,140,0.08)')
     .borderRadius(8);
   }
 
@@ -19689,7 +22464,7 @@ struct Index {
           .layoutWeight(1)
           .height('100%');
           Column() {
-            this.NativeDetailSquareButton('书签', this.galleryBookmarkLabel(), $r('sys.symbol.star_fill'), false, (): void => {
+            this.NativeDetailSquareButton(() => '书签', () => this.galleryBookmarkLabel(), $r('sys.symbol.star_fill'), false, (): void => {
               this.toggleCurrentGalleryBookmark();
             });
           }
@@ -19701,7 +22476,7 @@ struct Index {
 
         Row({ space: 8 }) {
           Column() {
-            this.NativeDetailSquareButton('下载', this.queuedStateText(), $r('sys.symbol.waveform_folder_fill'), false, (): void => {
+            this.NativeDetailSquareButton(() => '下载', () => this.queuedStateText(), $r('sys.symbol.waveform_folder_fill'), false, (): void => {
               this.toggleCurrentGalleryQueue();
             });
           }
@@ -19709,13 +22484,12 @@ struct Index {
           .height('100%');
           Column() {
             this.NativeDetailSquareButton(
-              'Torrent',
-              this.nativeDetail.torrentCount > 0 ? `${this.nativeDetail.torrentCount} 个` : '列表',
-              $r('sys.symbol.folder_fill'),
+              () => this.fineActionLabel(),
+              () => this.fineActionSubtitle(),
+              $r('app.media.grok_mark'),
               false,
-              (): void => {
-                void this.openTorrentPanel();
-              }
+              () => this.requestFineTranslation(),
+              true
             );
           }
           .layoutWeight(1)
@@ -19727,9 +22501,14 @@ struct Index {
       .width(168)
       .height(168)
       .padding(8)
-      .backgroundColor('#F8E4ED')
-      .borderRadius(8);
+      .backgroundColor('rgba(200,107,140,0.08)')
+      .borderRadius(20);
       this.NativeFavoriteBar();
+      if (this.nativeDetail.cover.length > 0) {
+        Button('搜索相似封面').width('100%').height(36).fontSize(13)
+          .inlineAction(false)
+          .onClick((): void => { void this.useGalleryCover(); });
+      }
     }
     .width(168)
     .alignItems(HorizontalAlign.Start);
@@ -19737,6 +22516,27 @@ struct Index {
 
   @Builder
   private NativeDetailStatus(): void {
+    if (this.nativeDetail.newerVersion &&
+      this.findDownloadItem(this.nativeDetail.gid, this.siteMode)?.status === DOWNLOAD_STATUS_DONE) {
+      Row({ space: 10 }) {
+        Text('已下载的画廊有新版')
+          .fontSize(14).fontWeight(FontWeight.Medium)
+          .fontColor($r('sys.color.font_primary')).layoutWeight(1);
+        if (this.checkingDownloadUpdate.length > 0) {
+          LoadingProgress().width(22).height(22).color('#A85474');
+        } else {
+          Button('查看更新', { type: ButtonType.Capsule })
+            .fontSize(14).height(38).inlineAction(false)
+            .onClick(() => {
+              const item = this.findDownloadItem(this.nativeDetail.gid, this.siteMode);
+              if (item) void this.checkDownloadUpdate(item, this.nativeDetail);
+            });
+        }
+      }
+      .width('100%').padding(12).borderRadius(18)
+      .backgroundColor($r('sys.color.comp_background_primary'))
+      .transition(feedbackTransition());
+    }
     if (this.detailActionStatus.length > 0 || this.detailActionLoading ||
       (this.nativeLoading && this.nativeLoadingMessage !== '正在加载图库...')) {
       Row({ space: 10 }) {
@@ -19813,8 +22613,7 @@ struct Index {
             .layoutWeight(1)
             .height(28)
             .fontSize(12)
-            .fontColor('#FFFFFF')
-            .backgroundColor('#C86B8C')
+            .inlineAction(true)
             .borderRadius(8)
             .onClick(() => {
               void this.applyFavoriteSlot(this.effectiveFavoritePanelSlot(), false);
@@ -19823,7 +22622,7 @@ struct Index {
             .layoutWeight(1)
             .height(28)
             .fontSize(12)
-            .backgroundColor('#F8E4ED')
+            .inlineAction(false)
             .borderRadius(8)
             .onClick(() => {
               const slot = this.effectiveFavoritePanelSlot();
@@ -19834,7 +22633,7 @@ struct Index {
             .layoutWeight(1)
             .height(28)
             .fontSize(12)
-            .backgroundColor('#F3E3EA')
+            .inlineAction(false)
             .borderRadius(8)
             .onClick(() => {
               this.setDefaultFavoriteSlot(FAVORITE_INVALID_DEFAULT_SLOT);
@@ -19856,7 +22655,7 @@ struct Index {
     Text(this.detailActionSheetPanel === DetailActionSheetPanel.Rating ? '提交评分' :
       (this.detailActionSheetPanel === DetailActionSheetPanel.Torrent ? 'Torrent' : 'Archive / H@H'))
       .width('100%')
-      .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+      .padding(SHEET_TITLE_PADDING)
       .fontSize(18)
       .fontWeight(FontWeight.Bold)
       .fontColor($r('sys.color.font_primary'));
@@ -19880,7 +22679,7 @@ struct Index {
     .width('100%')
     .height('100%')
     .align(Alignment.Top)
-    .scrollBar(BarState.Auto)
+    .scrollBar(BarState.Off)
     .edgeEffect(EdgeEffect.Spring);
   }
 
@@ -19896,8 +22695,7 @@ struct Index {
         Button('-0.5')
           .layoutWeight(1)
           .height(40)
-          .fontColor($r('sys.color.font_primary'))
-          .backgroundColor($r('sys.color.comp_background_tertiary'))
+          .inlineAction(false)
           .enabled(!this.detailActionLoading)
           .onClick(() => {
             this.adjustSelectedRating(-0.5);
@@ -19905,8 +22703,7 @@ struct Index {
         Button('+0.5')
           .layoutWeight(1)
           .height(40)
-          .fontColor($r('sys.color.font_primary'))
-          .backgroundColor($r('sys.color.comp_background_tertiary'))
+          .inlineAction(false)
           .enabled(!this.detailActionLoading)
           .onClick(() => {
             this.adjustSelectedRating(0.5);
@@ -19914,8 +22711,7 @@ struct Index {
         Button('提交')
           .layoutWeight(1)
           .height(40)
-          .fontColor('#FFFFFF')
-          .backgroundColor('#A85474')
+          .inlineAction(true)
           .enabled(!this.detailActionLoading)
           .onClick(() => {
             void this.submitSelectedRating();
@@ -19945,8 +22741,7 @@ struct Index {
         Button('刷新')
           .height(36)
           .fontSize(13)
-          .fontColor($r('sys.color.font_primary'))
-          .backgroundColor($r('sys.color.comp_background_tertiary'))
+          .inlineAction(false)
           .enabled(!this.torrentLoading)
           .onClick(() => {
             void this.loadTorrentList();
@@ -19998,8 +22793,7 @@ struct Index {
         Button('网页')
           .height(36)
           .fontSize(13)
-          .fontColor($r('sys.color.font_primary'))
-          .backgroundColor($r('sys.color.comp_background_tertiary'))
+          .inlineAction(false)
           .onClick(() => {
             this.openArchiveWebFallback();
           });
@@ -20059,8 +22853,7 @@ struct Index {
           Button('查看全部')
             .height(30)
             .fontSize(12)
-            .fontColor('#FFFFFF')
-            .backgroundColor('#C86B8C')
+            .inlineAction(true)
             .borderRadius(8)
             .onClick(() => {
               void this.openNativeComments();
@@ -20102,7 +22895,11 @@ struct Index {
             }
             .width('100%');
             if (comment.id > 0) {
-              Text(this.commentScoreText(comment))
+              if (comment.editable) {
+            Button('编辑').fontSize(13).height(32).inlineAction(false)
+              .onClick((): void => { this.composeComment(comment); });
+          }
+          Text(this.commentScoreText(comment))
                 .fontSize(10)
                 .fontColor('#A85474');
             }
@@ -20163,8 +22960,7 @@ struct Index {
         Button(comment.voteUpEd ? '取消赞同' : '赞同')
           .height(28)
           .fontSize(12)
-          .backgroundColor('#F3E3EA')
-          .fontColor('#2B2027')
+          .inlineAction(false)
           .borderRadius(8)
           .onClick(() => {
             if (!comment.voteUpAble || comment.id <= 0) {
@@ -20175,8 +22971,7 @@ struct Index {
         Button(comment.voteDownEd ? '取消反对' : '反对')
           .height(28)
           .fontSize(12)
-          .backgroundColor('#F3E3EA')
-          .fontColor('#2B2027')
+          .inlineAction(false)
           .borderRadius(8)
           .onClick(() => {
             if (!comment.voteDownAble || comment.id <= 0) {
@@ -20194,8 +22989,7 @@ struct Index {
         Button('拉黑')
           .height(28)
           .fontSize(12)
-          .backgroundColor('#F3E3EA')
-          .fontColor('#2B2027')
+          .inlineAction(false)
           .borderRadius(8)
           .onClick(() => {
             if (this.isBlacklistedUser(comment.user)) {
@@ -20242,6 +23036,8 @@ struct Index {
       .alignItems(HorizontalAlign.Start)
       .padding({ left: PAGE_SIDE_GUTTER, right: PAGE_SIDE_GUTTER });
     }
+    .scrollBar(BarState.Off)
+    .align(Alignment.Top)
     .layoutWeight(1)
     .width('100%')
     .height('100%')
@@ -20292,11 +23088,6 @@ struct Index {
     GalleryDetailPage({
       detail: this.nativeDetailSnapshot(),
       detailRevision: this.nativeDetailRevision + this.downloadQueueRevision,
-      metaLanguage: this.nativeDetail.language,
-      metaVisible: this.nativeDetail.visible,
-      metaFileSize: this.nativeDetail.fileSize,
-      metaFavoriteCount: this.nativeDetail.favoriteCount,
-      metaTorrentCount: this.nativeDetail.torrentCount,
       tagSearchTransitionQuery: this.tagSearchTransitionQuery,
       imageVersion: this.galleryImageCacheVersion + this.nativeDetailRevision,
       coverTransitionId: this.galleryCoverTransitionIdForDetail(),
@@ -20332,7 +23123,9 @@ struct Index {
         this.NativePreviewPager();
       },
       previewStripContent: (): void => {
-        this.NativePreviewStrip();
+        if (!this.showingSplitDetail() || this.splitWidths().columns < 3) {
+          this.NativePreviewStrip();
+        }
       },
       metadataContent: (): void => {
         this.NativeDetailMetadata();
@@ -20349,6 +23142,7 @@ struct Index {
         scrollSizeMode: ScrollSizeMode.CONTINUOUS,
         systemMaterial: IMMERSIVE_SHEET_MATERIAL,
         dragBar: true,
+        enableFloatingDragBar: true,
         showClose: true,
         preferType: SheetType.BOTTOM,
         title: (): void => {
@@ -20358,14 +23152,16 @@ struct Index {
       .transition(this.nativeDetailPageTransition());
   }
 
+  // Read mutable values inside each node's render callback. Builder arguments
+  // passed by value otherwise retain the selection from when the panel opened.
   @Builder
-  private ReaderSettingHeader(title: string, value: string, enabled: boolean = true): void {
+  private ReaderSettingHeader(title: string, value: () => string, enabled: boolean = true): void {
     Row() {
       Text(title)
         .layoutWeight(1)
         .fontSize(13)
         .fontColor($r('sys.color.font_primary'));
-      Text(value)
+      Text(value())
         .fontSize(12)
         .fontColor(enabled ? $r('sys.color.font_secondary') : $r('sys.color.font_tertiary'));
     }
@@ -20375,67 +23171,72 @@ struct Index {
   @Builder
   private ReaderSelectSetting(
     title: string,
-    value: string,
     options: SelectOption[],
-    selected: number,
-    onSelect: ReaderSelectChangeHandler
+    selected: () => number,
+    onSelect: ReaderSelectChangeHandler,
+    inCard: boolean = false
   ): void {
-    Column({ space: 8 }) {
-      this.ReaderSettingHeader(title, value);
+    Row({ space: 8 }) {
+      Text(title).layoutWeight(1).fontSize(inCard ? 16 : 14).fontColor($r('sys.color.font_primary'));
       Select(options)
-        .systemMaterial(IMMERSIVE_CONTROL_MATERIAL)
+        .systemMaterial(IMMERSIVE_INLINE_MATERIAL)
+        .shadow({ radius: 0 })
         .menuSystemMaterial(IMMERSIVE_MENU_MATERIAL)
-        .selected(selected)
-        .value(value)
+        .selected(selected())
+        .value(String(options[selected()].value))
+        .accessibilityText(title)
         .height(36)
-        .width('100%')
-        .font({ size: 13 })
+        .width('54%')
+        .font({ size: 14 })
         .fontColor($r('sys.color.font_primary'))
         .selectedOptionFont({ size: 13, weight: FontWeight.Medium })
         .selectedOptionFontColor('#C86B8C')
         .selectedOptionBgColor('rgba(200,107,140,0.18)')
         .optionFont({ size: 13 })
         .optionFontColor($r('sys.color.font_primary'))
-        .borderRadius(8)
+        .borderRadius(18)
         .onSelect((index: number, _value: string) => {
-          onSelect(index);
+          if (Number.isInteger(index) && index >= 0 && index < options.length && index !== selected()) {
+            onSelect(index);
+          }
         });
     }
     .width('100%')
-    .padding(12)
-    .backgroundColor('rgba(127,127,127,0.10)')
-    .borderRadius(6);
+    .constraintSize({ minHeight: 44 });
   }
 
+  // Resolve values inside the control so ArkUI tracks changes made by presets
+  // and mutually exclusive modes even when it reuses the same list item.
   @Builder
   private ReaderSwitchSetting(
     title: string,
-    value: boolean,
+    value: () => boolean,
     enabled: boolean,
     onChange: ReaderToggleChangeHandler
   ): void {
     Row({ space: 12 }) {
       Text(title)
         .layoutWeight(1)
-        .fontSize(13)
+        .fontSize(14)
         .fontColor(enabled ? $r('sys.color.font_primary') : $r('sys.color.font_tertiary'));
-      Toggle({ type: ToggleType.Switch, isOn: value })
+      Toggle({ type: ToggleType.Switch, isOn: value() })
         .systemMaterial(IMMERSIVE_CONTROL_MATERIAL)
         .selectedColor('#C86B8C')
+        .accessibilityText(title)
         .enabled(enabled)
         .onChange((isOn: boolean) => {
-          onChange(isOn);
+          if (enabled && isOn !== value()) onChange(isOn);
         });
     }
     .width('100%')
-    .height(34);
+    .constraintSize({ minHeight: 44 });
   }
 
   @Builder
   private ReaderSliderSetting(
     title: string,
-    valueText: string,
-    value: number,
+    valueText: () => string,
+    value: () => number,
     min: number,
     max: number,
     step: number,
@@ -20444,342 +23245,572 @@ struct Index {
   ): void {
     Column({ space: 8 }) {
       this.ReaderSettingHeader(title, valueText, enabled);
-      Slider({ value, min, max, step, style: SliderStyle.OutSet })
+      Slider({ value: value(), min, max, step, style: SliderStyle.OutSet })
+        // A vertical scroll may start on the track. Only commit taps on release.
+        .sliderInteractionMode(SliderInteraction.SLIDE_AND_CLICK_UP)
         .systemMaterial(IMMERSIVE_CONTROL_MATERIAL)
         .selectedColor('#C86B8C')
         .width('100%')
         .enabled(enabled)
-        .showTips(true, valueText)
+        .accessibilityText(title)
+        .showTips(true, valueText())
         .onChange((nextValue: number, mode: SliderChangeMode) => {
-          if (mode !== SliderChangeMode.Begin) {
-            onChange(Math.round(nextValue));
+          if (enabled && mode !== SliderChangeMode.Begin && Number.isFinite(nextValue)) {
+            const next = clampNumber(Math.round(nextValue), min, max);
+            if (next !== value()) onChange(next);
           }
         });
     }
     .width('100%')
-    .padding(12)
-    .backgroundColor('rgba(127,127,127,0.10)')
-    .borderRadius(6);
+    .padding({ top: 6, bottom: 2 });
   }
 
   @Builder
-  private ReaderIconButton(
-    symbol: Resource,
-    label: string,
-    enabled: boolean,
-    primary: boolean,
-    action: ReaderCommandHandler
+  private ReaderToolbarButton(
+    label: () => string,
+    symbol: () => Resource,
+    action: ReaderCommandHandler,
+    enabled: () => boolean = () => true,
+    primary: () => boolean = () => false
   ): void {
-    Button() {
-      SymbolGlyph(symbol)
-        .fontSize(19)
-        .fontWeight(primary ? FontWeight.Bold : FontWeight.Regular)
-        .fontColor([enabled ?
-          (primary ? $r('sys.color.ohos_id_color_text_primary_contrary') : $r('sys.color.font_primary')) :
-          $r('sys.color.font_tertiary')]);
-    }
-    .width(40)
-    .height(40)
-    .borderRadius(20)
-    .backgroundColor(Color.Transparent)
-    .systemMaterial(primary ? IMMERSIVE_SELECTED_MATERIAL : IMMERSIVE_SEARCH_MATERIAL)
-    .enabled(enabled)
-    .accessibilityText(label)
-    .onClick(() => {
-      action();
-    });
-  }
-
-  @Builder
-  private ReaderFilledButton(
-    symbol: Resource,
-    label: string,
-    enabled: boolean,
-    primary: boolean,
-    action: ReaderCommandHandler
-  ): void {
-    Button() {
-      Row({ space: 6 }) {
-        SymbolGlyph(symbol)
-          .fontSize(17)
-          .fontWeight(primary ? FontWeight.Bold : FontWeight.Regular)
-          .fontColor([enabled ?
-            (primary ? $r('sys.color.ohos_id_color_text_primary_contrary') : $r('sys.color.font_primary')) :
-            $r('sys.color.font_tertiary')]);
-        Text(label)
-          .fontSize(12)
-          .fontWeight(primary ? FontWeight.Bold : FontWeight.Medium)
-          .fontColor(enabled ?
-            (primary ? $r('sys.color.ohos_id_color_text_primary_contrary') : $r('sys.color.font_primary')) :
-            $r('sys.color.font_tertiary'))
-          .maxLines(1);
-      }
-      .justifyContent(FlexAlign.Center);
+    // Read state from each ArkUI observer, including when the toolbar stays mounted.
+    Button({ type: ButtonType.Capsule, buttonStyle: ButtonStyleMode.NORMAL }) {
+      Row({ space: 4 }) {
+        SymbolGlyph(symbol()).fontSize(16)
+          .fontColor([primary() && enabled() ? Color.White : $r('sys.color.font_primary')]);
+        Text(label())
+          .maxLines(1).minFontSize(10).maxFontSize(13)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(primary() && enabled() ? Color.White : $r('sys.color.font_primary'));
+      }.justifyContent(FlexAlign.Center);
     }
     .height(40)
     .layoutWeight(1)
-    .borderRadius(20)
-    .backgroundColor(Color.Transparent)
-    .systemMaterial(primary ? IMMERSIVE_SELECTED_MATERIAL : IMMERSIVE_SEARCH_MATERIAL)
-    .enabled(enabled)
-    .accessibilityText(label)
-    .onClick(() => {
-      action();
-    });
+    .padding({ left: 5, right: 5 })
+    .backgroundColor(uiMaterial.isImmersiveMaterialSupported() ? Color.Transparent :
+      (primary() && enabled() ? '#A85474' : $r('sys.color.comp_background_tertiary')))
+    .systemMaterial(primary() && enabled() ? IMMERSIVE_SELECTED_MATERIAL : IMMERSIVE_SEARCH_MATERIAL)
+    .shadow({ radius: 0 })
+    .enabled(enabled())
+    .accessibilityText(label())
+    .animation({ duration: 180, curve: Curve.EaseOut })
+    .onClick(() => action());
   }
 
   @Builder
-  private ReaderSettingsPanel(): void {
+  private ReaderPill(label: string, selected: () => boolean, action: ReaderCommandHandler,
+    inSheet: boolean = false): void {
+    Button(label, { type: ButtonType.Capsule, buttonStyle: ButtonStyleMode.NORMAL })
+      .height(34).fontSize(13).fontWeight(FontWeight.Medium)
+      .padding({ left: inSheet ? 14 : 9, right: inSheet ? 14 : 9 })
+      .fontColor(selected() ? Color.White : $r('sys.color.font_primary'))
+      .backgroundColor(!inSheet && uiMaterial.isImmersiveMaterialSupported() ? Color.Transparent :
+        (selected() ? '#A85474' : $r('sys.color.comp_background_tertiary')))
+      .systemMaterial(inSheet ? undefined :
+        (selected() ? IMMERSIVE_INLINE_SELECTED_MATERIAL : IMMERSIVE_INLINE_MATERIAL))
+      .shadow({ radius: 0 })
+      .animation({ duration: 200, curve: Curve.EaseOut })
+      .onClick(() => action());
+  }
+
+  @Builder
+  private ReaderModeSetting(title: string, inCard: boolean = false): void {
+    this.ReaderSelectSetting(title, [{ value: '单页' }, { value: '双页' }, { value: '条漫' }],
+      () => this.readerLayout.continuous ? 2 : this.readerLayout.dual ? 1 : 0,
+      (index: number) => this.changeReaderMode(index), inCard);
+  }
+
+  @Builder
+  private ReaderSpreadOptions(): void {
+    if (this.readerLayout.dual) {
+      this.ReaderSwitchSetting('封面独立显示', () => this.readerLayout.cover, true, (on: boolean) => {
+        this.changeLayout((layout: ReaderLayout) => { layout.cover = on; });
+      });
+      this.ReaderSwitchSetting('双页错开一页', () => this.readerLayout.offset, true, (on: boolean) => {
+        this.changeLayout((layout: ReaderLayout) => { layout.offset = on; });
+      });
+    }
+  }
+
+  private setReaderBookMemory(on: boolean): void {
+    if (this.readerRememberBook === on || !this.writeValue('reader_layout_by_book', on)) return;
+    this.readerRememberBook = on;
+    if (this.nativeViewMode === 'reader') this.setReaderLayout(this.readReaderLayout(on), false);
+  }
+
+  @Builder
+  private ReaderLibraryPreferences(): void {
+    this.SettingsSwitchItem('音量键翻页', '', () => this.readerVolumePage, (on: boolean) => {
+      if (this.readerVolumePage !== on) this.toggleReaderVolumePage();
+    });
+    if (this.readerVolumePage) {
+      this.SettingsSwitchItem('反转音量键', '', () => this.readerReverseVolumePage, (on: boolean) => {
+        if (this.readerReverseVolumePage !== on) this.toggleReaderReverseVolumePage();
+      });
+    }
+    this.SettingsSwitchItem('拖动进度时预览缩略图', '', () => this.readerShowSeekPreview, (on: boolean) => {
+      if (this.writeValue('reader_seek_preview', on)) this.readerShowSeekPreview = on;
+    });
+    this.SettingsSwitchItem('离线阅读时继续上次进度', '', () => this.resumeLocalBooks, (on: boolean) => {
+      if (this.writeValue('resume_local_books', on)) this.resumeLocalBooks = on;
+    });
+    this.SettingsSwitchItem('读完自动打开下一本离线书', '', () => this.readerAutoNextBook, (on: boolean) => {
+      if (this.writeValue('reader_auto_next_book', on)) this.readerAutoNextBook = on;
+    });
+  }
+
+  private readerModeSelected(index: number): boolean {
+    // The built-in buttons identify reading modes. Cover, offset, cropping
+    // and colour preferences must not clear the active mode highlight.
+    if (this.readerLayout.continuous) return index === 3;
+    if (this.readerLayout.dual) return index === 1;
+    return this.readerLayout.direction === '1' ? index === 0 :
+      this.readerLayout.direction === '0' && index === 2;
+  }
+
+  @Builder
+  private ReaderSavedPreset(saved: ReaderPreset, inSheet: boolean): void {
+    this.ReaderPill(saved.name, () => JSON.stringify(saved.layout) === JSON.stringify(this.readerLayout), () => {
+      if (JSON.stringify(saved.layout) !== JSON.stringify(this.readerLayout)) {
+        this.animateReaderControls(() => this.setReaderLayout(copyReaderLayout(saved.layout)));
+      }
+    }, inSheet);
+  }
+
+  @Builder
+  private ReaderPresetStrip(): void {
+    Row({ space: 8 }) {
+      Scroll() {
+        Row({ space: 6 }) {
+          ForEach(['日漫模式', '双页', '从左至右', '条漫'], (name: string, index: number) => {
+            this.ReaderPill(name, () => this.readerModeSelected(index), () => this.selectReaderMode(index));
+          }, (name: string) => name);
+          ForEach(this.readerPresets, (saved: ReaderPreset) => {
+            this.ReaderSavedPreset(saved, false);
+          }, (saved: ReaderPreset) => saved.name + JSON.stringify(saved.layout));
+        }.padding({ left: 2, right: 2, top: 4, bottom: 4 });
+      }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off)
+      .layoutWeight(1).align(Alignment.Start);
+      this.ReaderPill('自动翻译', () => this.mangaEnabled, () => { void this.toggleMangaTranslation(true); });
+    }.width('100%');
+  }
+
+  @Builder
+  private ReaderTunePanel(): void {
+    Column({ space: 4 }) {
+      this.ReaderSwitchSetting('自动裁切黑白边', () => this.readerLayout.crop, true, (on: boolean) => {
+        this.changeLayout((layout: ReaderLayout) => { layout.crop = on; });
+      });
+      this.ReaderSwitchSetting('Core Vision 超分辨率', () => this.readerLayout.superResolution, true, (on: boolean) => {
+        this.changeLayout((v: ReaderLayout) => { v.superResolution = on; });
+      });
+      this.ReaderSwitchSetting('SDR 转 HDR', () => this.readerLayout.hdr, true, (on: boolean) => {
+        this.changeLayout((v: ReaderLayout) => { v.hdr = on; });
+      });
+    }.readerSettingGroup();
+    Column({ space: 4 }) {
+      this.ReaderSliderSetting('图片亮度', () => this.readerLayout.brightness.toString(), () => this.readerLayout.brightness,
+        -60, 60, 1, true, (n: number) => this.changeLayout((v: ReaderLayout) => { v.brightness = n; }));
+      this.ReaderSliderSetting('对比度', () => this.readerLayout.contrast.toString(), () => this.readerLayout.contrast,
+        -80, 80, 1, true, (n: number) => this.changeLayout((v: ReaderLayout) => { v.contrast = n; }));
+      this.ReaderSliderSetting('曝光', () => (this.readerLayout.exposure / 100).toFixed(1) + ' EV', () => this.readerLayout.exposure,
+        -200, 200, 10, true, (n: number) => this.changeLayout((v: ReaderLayout) => { v.exposure = n; }));
+      this.ReaderSliderSetting('锐化', () => this.readerLayout.sharpness.toString(), () => this.readerLayout.sharpness,
+        0, 100, 1, true, (n: number) => this.changeLayout((v: ReaderLayout) => { v.sharpness = n; }));
+      if (this.readerLayout.crop || this.readerLayout.brightness || this.readerLayout.contrast || this.readerLayout.exposure ||
+        this.readerLayout.sharpness || this.readerLayout.hdr || this.readerLayout.superResolution) {
+        this.ReaderPill('重置图像调节', () => false, () => this.changeLayout((v: ReaderLayout) => {
+          v.crop = false;
+          v.exposure = 0;
+          v.sharpness = 0;
+          v.brightness = 0;
+          v.contrast = 0;
+          v.superResolution = false;
+          v.hdr = false;
+        }), true);
+      }
+    }.readerSettingGroup();
+    if (!this.offlineReaderActive) {
+      Column({ space: 6 }) {
+        this.ReaderSettingHeader('预载缓存', () => `前后各 ${READER_PRELOAD_SIDE_COUNT} 页`);
+        Text(this.readerCacheStatus)
+          .width('100%')
+          .fontSize(13)
+          .fontColor($r('sys.color.font_secondary'))
+          .maxLines(2);
+        this.ReaderSwitchSetting('阅读原图', () => this.readerUseOriginImage, true, (isOn: boolean): void => {
+          if (isOn !== this.readerUseOriginImage) {
+            this.toggleReaderOriginImage();
+          }
+        });
+        Button('清理阅读缓存')
+          .width('100%')
+          .height(36)
+          .fontSize(14)
+          .inlineAction(false)
+          .borderRadius(8)
+          .onClick(() => {
+            this.clearCurrentReaderCache();
+          });
+      }.readerSettingGroup();
+    }
+  }
+
+  @Builder
+  private ReaderPresetsPanel(): void {
+    Column({ space: 4 }) {
+      this.ReaderSwitchSetting('按书记忆阅读设置', () => this.readerRememberBook, true,
+        (on: boolean) => this.setReaderBookMemory(on));
+    }.readerSettingGroup();
+    Column({ space: 12 }) {
+      Row({ space: 8 }) {
+        TextInput({ text: this.readerPresetName, placeholder: '预设名称' })
+          .fontSize(13).height(34).layoutWeight(1).maxLength(18)
+          .caretColor('#C86B8C').fontColor($r('sys.color.font_primary'))
+          .backgroundColor($r('sys.color.comp_background_tertiary'))
+          .onChange((text: string) => { this.readerPresetName = text; });
+        Button(this.readerPresets.some((preset: ReaderPreset) => preset.name === this.readerPresetName.trim()) ?
+          '更新预设' : '保存预设')
+          .height(34).fontSize(13).fontWeight(FontWeight.Medium).inlineAction(true)
+          .enabled(this.readerPresetName.trim().length > 0)
+          .onClick(() => {
+            this.getUIContext().getFocusController().clearFocus();
+            this.saveReaderPreset();
+          });
+      }.width('100%');
+      if (this.readerPresets.length > 0) {
+        Column({ space: 4 }) {
+          ForEach(this.readerPresets, (item: ReaderPreset) => {
+            Row({ space: 12 }) {
+              Row() {
+                this.ReaderSavedPreset(item, true);
+              }.layoutWeight(1);
+              Button('删除', { buttonStyle: ButtonStyleMode.NORMAL })
+                .height(34).fontSize(13).fontColor($r('sys.color.ohos_id_color_warning'))
+                .backgroundColor($r('sys.color.comp_background_tertiary'))
+                .accessibilityText('删除预设 ' + item.name)
+                .onClick(() => this.deleteReaderPreset(item.name));
+            }.width('100%').transition(listItemTransition());
+          }, (item: ReaderPreset) => item.name + JSON.stringify(item.layout));
+        }.width('100%');
+      }
+    }.readerSettingGroup();
+  }
+
+  private readerTapChoices(): SelectOption[] {
+    return [{ value: '跟随阅读方向' }, { value: '反转翻页' }, { value: '两侧均下一页' },
+      { value: '两侧均上一页' }, { value: '不翻页' }];
+  }
+
+  private readerDoubleChoices(): SelectOption[] {
+    return [{ value: '放大或还原' }, { value: '下一页' }, { value: '打开单页操作' }, { value: '不操作' }];
+  }
+
+  @Builder
+  private ReaderPageActionButton(label: string, icon: Resource, action: ReaderFileAction | 'reload'): void {
+    Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.NORMAL }) {
+      Column({ space: 6 }) {
+        SymbolGlyph(icon).fontSize(22).fontColor(['#A85474']);
+        Text(label).fontSize(13).fontWeight(FontWeight.Medium).fontColor($r('sys.color.font_primary'))
+          .maxLines(1).minFontSize(10).maxFontSize(13);
+      }.width('100%').justifyContent(FlexAlign.Center);
+    }
+    .layoutWeight(1)
+    .constraintSize({ minHeight: 64 })
+    .padding(0)
+    .borderRadius(12)
+    .backgroundColor(Color.Transparent)
+    .accessibilityText(label)
+    .onClick(() => { void this.readerPageCommand(action); });
+  }
+
+  @Builder
+  private ReaderPageActionsTitle(): void {
+    Text('第 ' + (this.readerMarkedPage + 1) + ' 页')
+      .width('100%')
+      .fontSize(20)
+      .fontWeight(FontWeight.Bold)
+      .fontColor($r('sys.color.font_primary'))
+      .padding(SHEET_TITLE_PADDING);
+  }
+
+  @Builder
+  private ReaderPageActions(): void {
     Scroll() {
-      Column({ space: 16 }) {
-        Column({ space: 8 }) {
-          this.ReaderSettingHeader('漫画翻译', this.readerModelBusy ? '处理中' :
-            (this.readerModelReady ? '整页离线翻译' : '系统选词翻译'));
-          Button(this.manga.appliedText ? '编辑本页译文' : '使用系统选词翻译')
-            .width('100%')
-            .height(34)
-            .fontSize(13)
-            .fontColor($r('sys.color.font_primary'))
+      Column({ space: 14 }) {
+        Row() {
+          this.ReaderPageActionButton('重新加载', $r('sys.symbol.arrow_clockwise'), 'reload');
+          this.ReaderPageActionButton('保存至图库', $r('sys.symbol.picture_on_square'), 'gallery');
+          this.ReaderPageActionButton('保存至文件', $r('sys.symbol.folder_badge_plus'), 'file');
+          this.ReaderPageActionButton('分享', $r('sys.symbol.share'), 'share');
+        }.width('100%');
+        Divider();
+        this.ReaderSwitchSetting('收藏这一页', () => this.readerIsFavorite, true, (on: boolean) => {
+          this.readerIsFavorite = on;
+          this.saveReaderNote(false);
+        });
+        this.ReaderSwitchSetting('添加书签', () => this.readerIsBookmark, true, (on: boolean) => {
+          this.readerIsBookmark = on;
+          this.saveReaderNote(false);
+        });
+        Row({ space: 8 }) {
+          TextInput({ text: this.readerNoteInput, placeholder: '本页备注' }).layoutWeight(1)
+            .fontSize(14).maxLength(240).caretColor('#C86B8C').fontColor($r('sys.color.font_primary'))
             .backgroundColor($r('sys.color.comp_background_tertiary'))
-            .enabled(!this.readerModelBusy && !this.manga.status)
-            .onClick(() => { void this.toggleMangaTranslation(true); });
-          Text(this.readerModelReady ? '「翻译本页」会在本机自动识别、翻译和嵌字。' :
-            '可选用混元 HY-MT1.5 自动翻译整页并嵌字。模型从魔搭腾讯混元仓库下载，校验通过后自动启用。')
-            .width('100%')
-            .fontSize(12)
-            .fontColor($r('sys.color.font_secondary'));
-          if (this.readerModelDownload.active || (!this.readerModelReady && this.readerModelDownload.message)) {
-            Text(this.readerModelDownload.message)
-              .width('100%')
-              .fontSize(13)
-              .fontColor($r('sys.color.font_primary'));
-          }
-          if (this.readerModelDownload.active) {
-            Progress({ value: this.readerModelDownload.percent, total: 100, type: ProgressType.Linear })
-              .color('#C86B8C')
-              .width('100%');
-            if (this.readerModelDownload.cancellable) {
-              Row({ space: 8 }) {
-                Button(this.readerModelDownload.paused ? '继续下载' : '暂停下载')
-                  .layoutWeight(1)
-                  .height(34)
-                  .fontSize(13)
-                  .fontColor(Color.White)
-                  .backgroundColor('#B64970')
-                  .onClick(() => {
-                    if (this.readerModelDownload.paused) void mangaDownload.resume();
-                    else void mangaDownload.pause();
-                  });
-                Button('取消下载')
-                  .layoutWeight(1)
-                  .height(34)
-                  .fontSize(13)
-                  .fontColor($r('sys.color.font_primary'))
-                  .backgroundColor($r('sys.color.comp_background_tertiary'))
-                  .onClick(() => { void mangaDownload.cancel(); });
-              }
-              .width('100%');
-            }
-          } else if (!this.readerModelReady) {
-            this.ReaderSwitchSetting('允许本次使用移动数据', this.readerModelMobileData, !this.readerModelBusy,
-              (enabled: boolean): void => { this.readerModelMobileData = enabled; });
-            Button(this.readerModelMobileData ? '下载混元（1.13 GB）' : 'Wi-Fi 下载混元（1.13 GB）')
-              .width('100%')
-              .height(36)
-              .fontSize(14)
-              .fontColor(Color.White)
-              .backgroundColor('#B64970')
-              .enabled(!this.readerModelBusy)
-              .onClick(() => this.startMangaDownload());
-          }
-          if (!this.readerModelDownload.active) {
-            Button(this.readerModelReady ? '移除模型（1.13 GB）' : '从本地文件导入')
-              .width('100%')
-              .height(34)
-              .fontSize(13)
-              .fontColor($r('sys.color.font_primary'))
-              .backgroundColor($r('sys.color.comp_background_tertiary'))
-              .enabled(!this.readerModelBusy && !this.manga.status)
-              .onClick(() => this.showMangaModelDialog(this.readerModelReady));
-          }
-          Text('模型许可不适用于欧盟、英国和韩国。此功能由本应用独立提供，与腾讯无关联，未获腾讯赞助或背书。')
-            .width('100%')
-            .fontSize(12)
-            .fontColor($r('sys.color.font_secondary'));
-          Text('查看混元模型许可与使用限制')
-            .fontSize(13)
-            .fontColor($r('sys.color.font_emphasize'))
-            .padding(4)
-            .onClick(() => { void this.showMangaLicense(); });
+            .onChange((value: string) => { this.readerNoteInput = value; })
+            .onSubmit(() => { if (this.readerNoteEdited()) this.saveReaderNote(); });
+          Button(this.readerNoteInput.trim() || !this.readerNoteEdited() ? '保存备注' : '清除备注')
+            .height(36).fontSize(13).inlineAction(true)
+            .enabled(this.readerNoteEdited())
+            .onClick(() => {
+              this.getUIContext().getFocusController().clearFocus();
+              this.saveReaderNote();
+            });
+        }.width('100%');
+        if (this.readerMarks.length > 0) {
+          this.ReaderSettingHeader('本书标记', () => this.readerMarks.length + ' 页');
         }
-        .width('100%')
-        .padding(12)
-        .backgroundColor('rgba(127,127,127,0.10)')
-        .borderRadius(6);
+        ForEach(this.readerMarks, (item: ReaderNote) => {
+          Row({ space: 12 }) {
+            if (this.readerThumbForMark(item.page)) {
+              Image(this.readerThumbForMark(item.page)).width(52).height(68).objectFit(ImageFit.Contain).borderRadius(8);
+            }
+            Column({ space: 5 }) {
+              Text('第 ' + (item.page + 1) + ' 页' + (item.favorite ? ' · 收藏' : '') + (item.bookmark ? ' · 书签' : ''))
+                .fontSize(14).fontWeight(FontWeight.Medium).fontColor($r('sys.color.font_primary'));
+              if (item.text) {
+                Text(item.text).fontSize(12).maxLines(2).fontColor($r('sys.color.font_secondary'));
+              }
+            }.layoutWeight(1).alignItems(HorizontalAlign.Start);
+            SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(16).fontColor([$r('sys.color.font_secondary')]);
+          }.padding(8).width('100%').borderRadius(12)
+          .backgroundColor('rgba(127,127,127,0.10)')
+          .transition(TransitionEffect.OPACITY.animation({ duration: 180 }))
+          .onClick(() => {
+            this.readerPageSheet = false;
+            this.seekReaderPage(item.page);
+          });
+        }, (item: ReaderNote) => JSON.stringify(item));
+      }.padding({ left: 20, right: 20, top: 4, bottom: 32 }).width('100%')
+      .alignItems(HorizontalAlign.Start).animation({ duration: 220, curve: Curve.EaseOut });
+    }.width('100%').scrollBar(BarState.Off);
+  }
 
-        this.ReaderSelectSetting(
-          '屏幕方向',
-          this.readerScreenRotationLabel(),
-          this.readerScreenRotationOptions(),
-          this.readerSelectIndex(this.readerScreenRotation, READER_ROTATION_VALUES),
-          (index: number): void => {
-            this.setReaderScreenRotation(this.readerSelectValue(index, READER_ROTATION_VALUES, '0'));
-          }
-        );
+  private readerScrubImage(): string {
+    if (this.offlineReaderActive) return this.readerDownloadedImageUri(this.readerScrubPage);
+    const preview = this.readerPreviewForAbsolutePosition(this.readerScrubPage);
+    if (preview && preview.thumbUrl) {
+      const src = this.galleryImageDisplayUrl(preview.thumbUrl);
+      // Let the gallery cache supply the correct session and referer.
+      return src.startsWith('http') ? '' : src;
+    }
+    return this.readerPreloader.ready(this.readerScrubPage)?.displayUrl ?? '';
+  }
 
-        this.ReaderSelectSetting(
-          '阅读方向',
-          this.readerDirectionLabel(),
-          this.readerDirectionOptions(),
-          this.readerSelectIndex(this.readerDirection, READER_DIRECTION_VALUES),
-          (index: number): void => {
-            this.setReaderDirection(this.readerSelectValue(index, READER_DIRECTION_VALUES, '1'));
-          }
-        );
+  @Builder
+  private ReaderSeekControl(): void {
+    if (this.readerTotalPageCount() > 1) {
+      Row({ space: 10 }) {
+        Slider({ value: this.readerScrubPage >= 0 ? this.readerScrubPage : this.nativeReaderPage.pageIndex,
+          min: 0, max: this.readerTotalPageCount() - 1, step: 1, reverse: this.readerDirection === '1' })
+          .sliderInteractionMode(SliderInteraction.SLIDE_AND_CLICK_UP)
+          .layoutWeight(1).height(32).systemMaterial(IMMERSIVE_CONTROL_MATERIAL)
+          .selectedColor('#C86B8C').accessibilityText('拖动预览并跳转到指定页')
+          .onChange((page: number, mode: SliderChangeMode) => this.updateReaderSeek(page, mode));
+        Text(this.readerScrubPage >= 0 ? (this.readerScrubPage + 1) + ' / ' + this.readerTotalPageCount() :
+          this.readerTopPageText()).fontSize(12).fontColor($r('sys.color.font_secondary'));
+      }.width('100%');
+    }
+  }
 
+  @Builder
+  private ReaderDirectionSetting(): void {
+    this.ReaderSelectSetting(
+      '阅读方向',
+      this.readerDirectionOptions(),
+      () => this.readerSelectIndex(this.readerDirection, READER_DIRECTION_VALUES),
+      (index: number): void => {
+        this.setReaderDirection(this.readerSelectValue(index, READER_DIRECTION_VALUES, '1'));
+      }
+    );
+  }
+
+  @Builder
+  private ReaderLayoutPanel(): void {
+    Column({ space: 4 }) {
+      this.ReaderModeSetting('阅读模式');
+      if (this.readerLayout.dual) {
+        this.ReaderDirectionSetting();
+        this.ReaderSpreadOptions();
+      } else if (!this.readerLayout.continuous) {
+        this.ReaderDirectionSetting();
+      }
+      this.ReaderSwitchSetting('翻页间距', () => this.readerShowPageInterval, true, (isOn: boolean): void => {
+        if (isOn !== this.readerShowPageInterval) {
+          this.toggleReaderShowPageInterval();
+        }
+      });
+    }.readerSettingGroup();
+    Column({ space: 4 }) {
+      if (this.readerLayout.continuous) {
+        this.ReaderSliderSetting('条漫默认缩放',
+          () => this.readerPageScaling === '4' ? this.readerLayout.fixedScale + '%' : '适应宽度',
+          () => this.readerPageScaling === '4' ? this.readerLayout.fixedScale : 100, 100, 300, 5, true, (n: number) => {
+            this.changeLayout((v: ReaderLayout) => {
+              v.scaling = n > 100 ? '4' : '1';
+              if (n > 100) v.fixedScale = n;
+            });
+          });
+      } else {
         this.ReaderSelectSetting(
           '页面缩放',
-          this.readerPageScalingLabel(),
           this.readerPageScalingOptions(),
-          this.readerSelectIndex(this.readerPageScaling, READER_SCALING_VALUES),
+          () => this.readerSelectIndex(this.readerPageScaling, READER_SCALING_VALUES),
           (index: number): void => {
             this.setReaderPageScaling(this.readerSelectValue(index, READER_SCALING_VALUES, '3'));
           }
         );
-
-        this.ReaderSelectSetting(
-          '起始位置',
-          this.readerStartPositionLabel(),
-          this.readerStartPositionOptions(),
-          this.readerSelectIndex(this.readerStartPosition, READER_START_POSITION_VALUES),
-          (index: number): void => {
-            this.setReaderStartPosition(this.readerSelectValue(index, READER_START_POSITION_VALUES, '1'));
-          }
-        );
-
-        Column({ space: 12 }) {
-          this.ReaderSwitchSetting('自动翻页', this.readerAutoTransferring, true, (isOn: boolean): void => {
-            if (isOn !== this.readerAutoTransferring) {
-              this.toggleReaderAutoTransfer();
-            }
-          });
-          this.ReaderSliderSetting(
-            '自动翻页间隔',
-            `${this.readerAutoTransferSeconds}s`,
-            this.readerAutoTransferSeconds,
-            1,
-            120,
-            1,
-            true,
-            (value: number): void => {
-              this.setReaderAutoTransferSeconds(value);
+        if (this.readerPageScaling === '4') {
+          this.ReaderSliderSetting('固定缩放', () => this.readerLayout.fixedScale + '%', () => this.readerLayout.fixedScale,
+            50, 300, 5, true, (n: number) => this.changeLayout((v: ReaderLayout) => { v.fixedScale = n; }));
+        }
+        if (this.readerPageScaling !== '3' && (this.readerPageScaling !== '4' || this.readerLayout.fixedScale > 100)) {
+          this.ReaderSelectSetting(
+            '起始位置',
+            this.readerStartPositionOptions(),
+            () => this.readerSelectIndex(this.readerStartPosition, READER_START_POSITION_VALUES),
+            (index: number): void => {
+              this.setReaderStartPosition(this.readerSelectValue(index, READER_START_POSITION_VALUES, '1'));
             }
           );
         }
-        .width('100%')
-        .padding(12)
-        .backgroundColor('rgba(127,127,127,0.10)')
-        .borderRadius(6);
+      }
+    }.readerSettingGroup();
+  }
 
-        Column({ space: 12 }) {
-          this.ReaderSettingHeader('预载缓存', `前后 ${READER_PRELOAD_SIDE_COUNT}`);
-          Text(this.readerCacheSummaryText())
-            .width('100%')
-            .fontSize(11)
-            .fontColor($r('sys.color.font_secondary'))
-            .maxLines(2);
-          this.ReaderSwitchSetting('阅读原图', this.readerUseOriginImage, true, (isOn: boolean): void => {
-            if (isOn !== this.readerUseOriginImage) {
-              this.toggleReaderOriginImage();
-            }
+  @Builder
+  private ReaderTurningPanel(): void {
+    Column({ space: 4 }) {
+      this.ReaderSelectSetting('边缘单击', this.readerTapChoices(), () => this.readerLayout.tapMode, (index: number) => {
+        this.animateReaderControls(() => {
+          this.changeLayout((v: ReaderLayout) => { v.tapMode = index; });
+        });
+      });
+      if (this.readerLayout.tapMode !== 4) {
+        this.ReaderSliderSetting('每侧翻页区', () => this.readerLayout.tapSize + '%', () => this.readerLayout.tapSize,
+          12, 42, 2, true, (n: number) => {
+            this.changeLayout((v: ReaderLayout) => { v.tapSize = n; });
           });
-          Button('清理阅读缓存')
-            .width('100%')
-            .height(32)
-            .fontSize(12)
-            .fontColor($r('sys.color.font_primary'))
-            .backgroundColor('#4E3A45')
-            .borderRadius(8)
-            .onClick(() => {
-              this.clearCurrentReaderCache();
-            });
-        }
-        .width('100%')
-        .padding(12)
-        .backgroundColor('rgba(127,127,127,0.10)')
-        .borderRadius(6);
-
-        Column({ space: 12 }) {
-          this.ReaderSwitchSetting('保持亮屏', this.readerKeepScreenOn, true, (isOn: boolean): void => {
-            if (isOn !== this.readerKeepScreenOn) {
-              this.toggleReaderKeepScreenOn();
-            }
-          });
-          this.ReaderSwitchSetting('显示时钟', this.readerShowClock, true, (isOn: boolean): void => {
-            if (isOn !== this.readerShowClock) {
-              this.toggleReaderShowClock();
-            }
-          });
-          this.ReaderSwitchSetting('显示进度', this.readerShowProgress, true, (isOn: boolean): void => {
-            if (isOn !== this.readerShowProgress) {
-              this.toggleReaderShowProgress();
-            }
-          });
-          this.ReaderSwitchSetting('显示电量', this.readerShowBattery, true, (isOn: boolean): void => {
-            if (isOn !== this.readerShowBattery) {
-              this.toggleReaderShowBattery();
-            }
-          });
-          this.ReaderSwitchSetting('显示页面间距', this.readerShowPageInterval, true, (isOn: boolean): void => {
-            if (isOn !== this.readerShowPageInterval) {
-              this.toggleReaderShowPageInterval();
-            }
-          });
-          this.ReaderSwitchSetting('音量键翻页', this.readerVolumePage, true, (isOn: boolean): void => {
-            if (isOn !== this.readerVolumePage) {
-              this.toggleReaderVolumePage();
-            }
-          });
-          this.ReaderSwitchSetting('反转音量键', this.readerReverseVolumePage, this.readerVolumePage, (isOn: boolean): void => {
-            if (isOn !== this.readerReverseVolumePage) {
-              this.toggleReaderReverseVolumePage();
-            }
-          });
-          this.ReaderSwitchSetting('阅读全屏', this.readerReadingFullscreen, true, (isOn: boolean): void => {
-            if (isOn !== this.readerReadingFullscreen) {
-              this.toggleReaderFullscreenSetting();
-            }
-          });
-          this.ReaderSwitchSetting('自定义亮度', this.readerCustomScreenLightness, true, (isOn: boolean): void => {
-            if (isOn !== this.readerCustomScreenLightness) {
-              this.toggleReaderCustomLightness();
-            }
-          });
-        }
-        .width('100%')
-        .padding(12)
-        .backgroundColor('rgba(127,127,127,0.10)')
-        .borderRadius(6);
-
+      }
+      this.ReaderSelectSetting('双击页面', this.readerDoubleChoices(), () => this.readerLayout.doubleTap, (index: number) => {
+        this.changeLayout((v: ReaderLayout) => { v.doubleTap = index; });
+      });
+    }.readerSettingGroup();
+    if (this.readerTotalPageCount() > 1 || (this.offlineReaderActive && this.readerAutoNextBook)) {
+      Column() {
         this.ReaderSliderSetting(
-          '屏幕亮度',
-          `${this.readerScreenLightness}%`,
-          this.readerScreenLightness,
+          '自动翻页间隔',
+          () => `${this.readerAutoTransferSeconds} 秒`,
+          () => this.readerAutoTransferSeconds,
+          1,
+          120,
+          1,
+          true,
+          (value: number): void => {
+            this.setReaderAutoTransferSeconds(value);
+          }
+        );
+      }.readerSettingGroup();
+    }
+  }
+
+  @Builder
+  private ReaderDisplayPanel(): void {
+    Column({ space: 4 }) {
+      this.ReaderSelectSetting(
+        '屏幕方向',
+        this.readerScreenRotationOptions(),
+        () => this.readerSelectIndex(this.readerScreenRotation, READER_ROTATION_VALUES),
+        (index: number): void => {
+          this.setReaderScreenRotation(this.readerSelectValue(index, READER_ROTATION_VALUES, '0'));
+        }
+      );
+      this.ReaderSwitchSetting('阅读全屏', () => this.readerReadingFullscreen, true, (isOn: boolean): void => {
+        if (isOn !== this.readerReadingFullscreen) {
+          this.toggleReaderFullscreenSetting();
+        }
+      });
+      this.ReaderSwitchSetting('保持亮屏', () => this.readerKeepScreenOn, true, (isOn: boolean): void => {
+        if (isOn !== this.readerKeepScreenOn) {
+          this.toggleReaderKeepScreenOn();
+        }
+      });
+    }.readerSettingGroup();
+    Column({ space: 4 }) {
+      this.ReaderSwitchSetting('自定义阅读亮度', () => this.readerCustomScreenLightness, true, (isOn: boolean): void => {
+        if (isOn !== this.readerCustomScreenLightness) {
+          this.toggleReaderCustomLightness();
+        }
+      });
+      if (this.readerCustomScreenLightness) {
+        this.ReaderSliderSetting(
+          '阅读亮度',
+          () => `${this.readerScreenLightness / 2}%`,
+          () => this.readerScreenLightness,
           0,
           200,
           1,
-          this.readerCustomScreenLightness,
+          true,
           (value: number): void => {
             this.setReaderScreenLightness(value);
           }
         );
       }
-      .width('100%')
-      .alignItems(HorizontalAlign.Start);
+    }.readerSettingGroup();
+    Column({ space: 4 }) {
+      this.ReaderSwitchSetting('显示时钟', () => this.readerShowClock, true, (isOn: boolean): void => {
+        if (isOn !== this.readerShowClock) {
+          this.toggleReaderShowClock();
+        }
+      });
+      this.ReaderSwitchSetting('显示进度', () => this.readerShowProgress, true, (isOn: boolean): void => {
+        if (isOn !== this.readerShowProgress) {
+          this.toggleReaderShowProgress();
+        }
+      });
+      this.ReaderSwitchSetting('显示电量', () => this.readerShowBattery, true, (isOn: boolean): void => {
+        if (isOn !== this.readerShowBattery) {
+          this.toggleReaderShowBattery();
+        }
+      });
+      this.ReaderSwitchSetting('隐藏翻译和精翻按钮', () => this.readerHideTranslationButtons, true, (isOn: boolean): void => {
+        if (this.writeValue(READER_KEY_HIDE_TRANSLATION_BUTTONS, isOn)) this.readerHideTranslationButtons = isOn;
+      });
+    }.readerSettingGroup();
+  }
+
+  @Builder
+  private ReaderSettingsPanel(section: number): void {
+    Scroll() {
+      Column({ space: 12 }) {
+        if (section === 0) {
+          this.ReaderLayoutPanel();
+        } else if (section === 1) {
+          this.ReaderTurningPanel();
+        } else if (section === 2) {
+          this.ReaderDisplayPanel();
+        } else if (section === 3) {
+          this.ReaderTunePanel();
+        } else {
+          this.ReaderPresetsPanel();
+        }
+      }.width('100%').alignItems(HorizontalAlign.Start).padding({ bottom: 16 });
     }
-    .width('100%')
-    .height(Math.min(320, Math.max(100, this.readerViewportHeight * 0.38)))
-    .edgeEffect(EdgeEffect.Spring);
+    .width('100%').height('100%')
+    .align(Alignment.Top)
+    .scrollBar(BarState.Off)
+    .edgeEffect(EdgeEffect.Spring)
+    .transition(TransitionEffect.OPACITY.animation({ duration: 180, curve: Curve.EaseOut }));
   }
 
   @Builder
@@ -20896,10 +23927,115 @@ struct Index {
   }
 
   @Builder
+  private MangaModelContent(): void {
+    FineServiceCard();
+    MangaModelManager({
+      sheetWidth: this.bottomSheetWidth(),
+      translating: this.mangaWorkerBusy,
+      onChanged: () => this.syncMangaModel()
+    });
+  }
+
+  @Builder
+  private ReaderTranslationPage(): void {
+    // Keep the current book mounted, including when the reader owns a separate window.
+    HdsNavigation() {
+      this.SettingsSectionForPage(MY_PAGE_TRANSLATION);
+    }
+    .width('100%').height('100%')
+    .mode(NavigationMode.Stack)
+    .titleBar({
+      content: {
+        title: { mainTitle: '翻译服务' },
+        backIcon: {
+          label: '返回', isEnabled: true, type: IconStyleMode.NORMAL,
+          action: (): void => { this.readerTranslationPageVisible = false; }
+        }
+      },
+      style: this.titleBarStyleOptions(),
+      avoidLayoutSafeArea: true,
+      enableComponentSafeArea: false
+    })
+    .titleMode(HdsNavigationTitleMode.MINI)
+    .hideBackButton(false)
+    .bindToScrollable([this.settingsScroller])
+    .backgroundColor($r('sys.color.ohos_id_color_sub_background'))
+    .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM]);
+  }
+
+  @Builder
+  private ReaderTranslationButton(): void {
+    Row({ space: 8 }) {
+      if (!this.mangaEnabled) {
+        Button({ type: ButtonType.Circle, buttonStyle: ButtonStyleMode.NORMAL }) {
+          SymbolGlyph($r('sys.symbol.translate')).fontSize(21)
+            .fontColor([this.readerOfflineSelected() ? Color.White : $r('sys.color.font_primary')]);
+        }
+        .width(44).height(44).padding(0)
+        .backgroundColor(uiMaterial.isImmersiveMaterialSupported() ? Color.Transparent :
+          (this.readerOfflineSelected() ? '#A85474' : $r('sys.color.comp_background_primary')))
+        .systemMaterial(this.readerOfflineSelected() ? IMMERSIVE_SEARCH_CHIP_SELECTED_MATERIAL : IMMERSIVE_SEARCH_FIELD_MATERIAL)
+        .shadow({ radius: 0 })
+        .accessibilityText(this.mangaButtonLabel())
+        .hitTestBehavior(HitTestMode.Block)
+        .onClick(() => { void this.toggleMangaTranslation(false); })
+        .transition(TransitionEffect.OPACITY.animation({ duration: 150 }));
+      }
+      Button({ type: ButtonType.Circle, buttonStyle: ButtonStyleMode.NORMAL }) {
+        Image($r('app.media.grok_mark'))
+          .width(22).height(22).objectFit(ImageFit.Contain)
+          .fillColor(this.fineEnabled() ? Color.White : $r('sys.color.font_primary'))
+          .hitTestBehavior(HitTestMode.None);
+      }
+      .width(44).height(44).padding(0)
+      .backgroundColor(uiMaterial.isImmersiveMaterialSupported() ? Color.Transparent :
+        (this.fineEnabled() ? '#A85474' : $r('sys.color.comp_background_primary')))
+      .systemMaterial(this.fineEnabled() ? IMMERSIVE_SEARCH_CHIP_SELECTED_MATERIAL : IMMERSIVE_SEARCH_FIELD_MATERIAL)
+      .shadow({ radius: 0 })
+      .accessibilityText(this.fineAvailable() ? (this.fineEnabled() ? '隐藏精翻' : '显示精翻') :
+        (this.fineBusy() ? '查看精翻任务' : this.fineActionLabel()))
+      .hitTestBehavior(HitTestMode.Block)
+      .onClick(() => this.toggleReaderFine());
+    }
+  }
+
+  @Builder
   private ReaderSwiperContent(): void {
     Stack({ alignContent: Alignment.Center }) {
       ReaderSwiperView({
         controller: this.readerSwiperController,
+        layout: this.readerLayout,
+        translating: !!this.manga.status || !!this.mangaPartner.status,
+        translations: this.readerOfflinePages(),
+        fineRevision: this.fineEnabled() ? this.fineRevision : -1,
+        fineJobId: this.currentFine()?.id ?? '',
+        fineLanguage: this.nativeDetail.language || this.currentFine()?.record.language || '',
+        fineRegionsFor: (index: number) => this.fineRegions(index),
+        sourceVersion: this.readerPageSourceGeneration,
+        screenWidth: this.readerViewportWidth,
+        screenHeight: this.readerViewportHeight,
+        seekSignal: this.readerSeekSignal,
+        onPageAction: (index: number) => this.editReaderPage(index),
+        onSpread: (first: number, last: number) => {
+          this.readerFirstSpreadPage = first;
+          this.readerLastSpreadPage = last;
+          this.queueMangaTranslation();
+        },
+        onStripRange: (first: number, last: number) => {
+          if (first === this.mangaStripFirst && last === this.mangaStripLast) return;
+          this.mangaStripFirst = first;
+          this.mangaStripLast = last;
+          this.queueMangaTranslation();
+        },
+        onFinish: () => {
+          if (this.readerAutoNextBook && this.offlineReaderActive) {
+            void this.nextReaderBook();
+          }
+        },
+        onStep: (next: boolean) => {
+          if (next) this.goReaderNext();
+          else this.goReaderPrevious();
+        },
         dataSource: this.readerPageDataSource,
         currentIndex: this.readerSwiperIndex,
         // Only adjacent pages need decoded bitmaps. The wider preloader
@@ -20908,7 +24044,6 @@ struct Index {
         vertical: this.isReaderVerticalDirection(),
         itemSpace: this.readerPagerInterval(),
         fitContain: this.readerFitContain,
-        translation: this.manga.visible ? this.manga.page : this.emptyTranslation,
         onIndexChange: (index: number): void => {
           this.handleReaderSwiperChange(index);
         },
@@ -20925,9 +24060,43 @@ struct Index {
           this.handleReaderVirtualPageImageError(page, imageUrl);
         }
       });
+      if (this.manga.status || this.mangaPartner.status) {
+        ReaderProcessingNotice({ message: this.manga.status || this.mangaPartner.status });
+      }
+      if (this.readerShowSeekPreview && this.readerScrubPage >= 0) {
+        ReaderSeekPreview({
+          page: this.readerScrubPage,
+          src: this.readerScrubImage(),
+          preview: this.offlineReaderActive ? undefined : this.readerPreviewForAbsolutePosition(this.readerScrubPage)
+        }).translate({ y: -Math.min(110, this.readerViewportHeight * 0.18) });
+      }
     }
     .width('100%')
     .height('100%')
+    .focusable(true)
+    .focusOnTouch(true)
+    .defaultFocus(true)
+    .onAxisEvent((event: AxisEvent) => this.readerMouseWheel(event))
+    .onMouse((event: MouseEvent) => this.readerMouseButton(event))
+    .bindSheet($$this.readerPageSheet, this.ReaderPageActions(), {
+      mode: SheetMode.OVERLAY,
+      width: this.bottomSheetWidth(),
+      height: SheetSize.MEDIUM,
+      detents: [SheetSize.MEDIUM, SheetSize.LARGE],
+      scrollSizeMode: ScrollSizeMode.CONTINUOUS,
+      systemMaterial: IMMERSIVE_SHEET_MATERIAL,
+      preferType: SheetType.BOTTOM,
+      dragBar: true,
+      enableFloatingDragBar: true,
+      showClose: true,
+      title: (): void => {
+        this.ReaderPageActionsTitle();
+      },
+      onDisappear: () => {
+        this.readerPageSheet = false;
+        this.refreshReaderInput();
+      }
+    })
     .onAreaChange((_: Area, value: Area): void => {
       const nextWidth = Math.max(1, Number(value.width));
       const nextHeight = Math.max(1, Number(value.height));
@@ -21144,97 +24313,58 @@ struct Index {
   @Builder
   private ReaderFullscreenMenuBarContent(): void {
     Column({ space: 10 }) {
-      Row({ space: 12 }) {
-        Column({ space: 4 }) {
-          Text('阅读器')
-            .fontSize(14)
-            .fontWeight(FontWeight.Medium)
-            .fontColor($r('sys.color.font_primary'))
-            .maxLines(1);
-          Text(this.readerBottomHintText())
-            .fontSize(11)
-            .fontColor($r('sys.color.font_secondary'))
-            .maxLines(1);
-        }
-        .layoutWeight(1)
-        .alignItems(HorizontalAlign.Start);
-
-        Button(this.mangaButtonLabel())
-          .fontSize(13)
-          .fontColor($r('sys.color.font_primary'))
-          .height(38)
-          .backgroundColor(Color.Transparent)
-          .systemMaterial(IMMERSIVE_SEARCH_MATERIAL)
-          .enabled(!this.readerModelBusy)
-          .onClick(() => { void this.toggleMangaTranslation(); });
-        this.ReaderIconButton($r('sys.symbol.eye'), '详情', true, false, (): void => {
-            this.handleNativeTitleBarBack();
-          });
-        this.ReaderIconButton($r('sys.symbol.gearshape_fill'), this.readerSettingsVisible ? '关闭设置' : '设置', true, this.readerSettingsVisible, (): void => {
-            this.toggleReaderSettingsPanel();
-          });
-      }
-      .width('100%');
-
-      Text(this.readerModelBusy ? '正在处理本地翻译模型…' : (this.manga.status || this.readerCacheSummaryText()))
-        .width('100%')
-        .fontSize(11)
-        .fontColor($r('sys.color.font_secondary'))
-        .maxLines(1);
-
+      Row({ space: 8 }) {
+        this.ReaderToolbarButton(() => this.childRoute ? '关闭窗口' : this.offlineReaderActive ? '返回书架' : '返回',
+          () => $r('sys.symbol.arrow_left'), () => this.handleNativeTitleBarBack());
+        this.ReaderToolbarButton(() => '单页操作', () => $r('sys.symbol.bookmark'),
+          () => this.editReaderPage(this.nativeReaderPage.pageIndex));
+        this.ReaderToolbarButton(() => '阅读设置', () => $r('sys.symbol.gearshape_fill'),
+          () => this.toggleReaderSettingsPanel());
+      }.width('100%');
+      this.ReaderSeekControl();
+      this.ReaderPresetStrip();
       Row({ space: 8 }) {
         TextInput({ text: this.readerJumpInput, placeholder: '页码' })
+          .type(InputType.Number)
+          .maxLength(6)
           .caretColor('#C86B8C')
           .selectedBackgroundColor('rgba(200,107,140,0.24)')
           .layoutWeight(1)
-          .height(34)
+          .height(40)
           .backgroundColor(uiMaterial.isImmersiveMaterialSupported() ?
             Color.Transparent : $r('sys.color.comp_background_tertiary'))
           .fontColor($r('sys.color.font_primary'))
-          .borderRadius(6)
+          .borderRadius(20)
           .systemMaterial(IMMERSIVE_SEARCH_FIELD_MATERIAL)
-          .fontSize(13)
-          .onChange((value: string) => {
-            this.readerJumpInput = value;
-          });
-        this.ReaderIconButton($r('sys.symbol.arrow_clockwise'), '跳转', true, true, (): void => {
+          .fontSize(14)
+          .onFocus(() => { this.readerJumpFocused = true; })
+          .onBlur(() => { this.readerJumpFocused = false; })
+          .onDisAppear(() => { this.readerJumpFocused = false; })
+          .onChange((value: string) => { this.readerJumpInput = value; })
+          .onSubmit(() => { void this.jumpNativeReader(); });
+        this.ReaderToolbarButton(() => '跳转', () => $r('sys.symbol.arrow_right'),
+          () => {
+            this.getUIContext().getFocusController().clearFocus();
             void this.jumpNativeReader();
-          });
-        this.ReaderFilledButton(
-          this.readerAutoTransferring ? $r('sys.symbol.pause_fill') : $r('sys.symbol.play_fill'),
-          this.readerAutoTransferLabel(),
-          true,
-          this.readerAutoTransferring,
-          (): void => {
-            this.toggleReaderAutoTransfer();
-          }
-        );
-      }
-      .width('100%');
-
+          }, () => this.readerJumpInput.trim().length > 0);
+        this.ReaderToolbarButton(() => this.readerAutoTransferLabel(),
+          () => this.readerAutoTransferring ? $r('sys.symbol.pause_fill') : $r('sys.symbol.play_fill'),
+          () => this.toggleReaderAutoTransfer(),
+          () => this.readerAutoTransferring || this.canShiftNativeReaderForward() ||
+            (this.readerAutoNextBook && this.offlineReaderActive),
+          () => this.readerAutoTransferring);
+      }.width('100%');
       Row({ space: 8 }) {
-        this.ReaderFilledButton($r('sys.symbol.chevron_left'), '上一页', this.canShiftNativeReaderBackward(), false, (): void => {
-            this.goReaderPrevious();
-          });
-        this.ReaderIconButton($r('sys.symbol.arrow_up_left_and_arrow_down_right'), this.readerFitContain ? '填充' : '适应', true, false, (): void => {
-            this.toggleReaderFit();
-          });
-        this.ReaderFilledButton($r('sys.symbol.chevron_right'), '下一页', this.canShiftNativeReaderForward(), true, (): void => {
-            this.goReaderNext();
-          });
-      }
-      .width('100%');
-
-      Column() {
-        this.ReaderSettingsPanel();
-      }
-      .width('100%')
-      .height(this.readerSettingsVisible ? Math.min(320, Math.max(100, this.readerViewportHeight * 0.38)) : 0)
-      .opacity(this.readerSettingsVisible ? 1 : 0)
-      .translate({ y: this.readerSettingsVisible ? 0 : 8 })
-      .clip(true)
-      .hitTestBehavior(this.readerSettingsVisible ? HitTestMode.Default : HitTestMode.BLOCK_DESCENDANTS)
-      .animation({ duration: 240, curve: Curve.EaseOut });
+        this.ReaderToolbarButton(() => '上一页', () => $r('sys.symbol.chevron_left'),
+          () => this.goReaderPrevious(), () => this.canShiftNativeReaderBackward());
+        this.ReaderToolbarButton(() => this.readerFitAction(), () => $r('sys.symbol.arrow_up_left_and_arrow_down_right'),
+          () => this.animateReaderControls(() => this.toggleReaderFit()));
+        this.ReaderToolbarButton(
+          () => !this.canShiftNativeReaderForward() && this.readerAutoNextBook && this.offlineReaderActive ? '下一本' : '下一页',
+          () => $r('sys.symbol.chevron_right'), () => this.goReaderNext(),
+          () => this.canShiftNativeReaderForward() || (this.readerAutoNextBook && this.offlineReaderActive),
+          () => true);
+      }.width('100%');
     }
     .width('100%')
     .padding({ left: 16, right: 16, top: 12, bottom: 14 })
@@ -21243,17 +24373,36 @@ struct Index {
   }
 
   @Builder
-  private MangaSheetContent(): void {
-    MangaSystemSheet({
-      source: this.manga.source,
-      text: this.manga.appliedText,
-      onApply: (source: MangaPage, text: string): string => this.applyMangaText(source, text)
-    });
+  private ReadingOptionsSheet(): void {
+    Column({ space: 12 }) {
+      SegmentButton({
+        options: this.readerSettingsTabs,
+        selectedIndexes: $readerSettingsSelection,
+        enableStateAnimation: true
+      }).width('100%').shadow({ radius: 0 });
+      Stack({ alignContent: Alignment.Top }) {
+        // Each category gets its own scroll origin, even after a long preset list.
+        ForEach([this.readerSettingsSelection[0] ?? 0], (section: number) => {
+          this.ReaderSettingsPanel(section);
+        }, (section: number) => section.toString());
+      }.width('100%').layoutWeight(1).clip(true);
+    }.width('100%').height('100%').padding({ left: 16, right: 16, bottom: 12 });
+  }
+
+  @Builder
+  private ReadingOptionsTitle(): void {
+    Text('阅读设置').width('100%').fontSize(20).fontWeight(FontWeight.Bold)
+      .fontColor($r('sys.color.font_primary')).padding(SHEET_TITLE_PADDING);
   }
 
   @Builder
   private NativeReaderFullscreen(): void {
     ReaderFullscreenPage({
+      floatingControlWidth: this.readerHideTranslationButtons ? 0 : (this.mangaEnabled ? 68 : 120),
+      safeBottom: this.systemSafeBottom,
+      floatingContent: (): void => {
+        this.ReaderTranslationButton();
+      },
       customLightness: this.readerCustomScreenLightness,
       overlayMaskColor: this.readerOverlayMaskColor(),
       titleBarVisible: this.shouldShowReaderTitleBar(),
@@ -21284,112 +24433,30 @@ struct Index {
       menuBarContent: (): void => {
         this.ReaderFullscreenMenuBarContent();
       }
-    })
-    .bindSheet($$this.mangaSheetVisible, this.MangaSheetContent(), {
+    }).bindSheet($$this.readerSettingsVisible, this.ReadingOptionsSheet(), {
       mode: SheetMode.OVERLAY,
       width: this.bottomSheetWidth(),
-      height: SheetSize.LARGE,
+      height: SheetSize.MEDIUM,
+      detents: [SheetSize.MEDIUM, SheetSize.LARGE],
+      scrollSizeMode: ScrollSizeMode.CONTINUOUS,
       systemMaterial: IMMERSIVE_SHEET_MATERIAL,
+      preferType: SheetType.BOTTOM,
       dragBar: true,
+      enableFloatingDragBar: true,
       showClose: true,
-      preferType: SheetType.BOTTOM
+      title: (): void => {
+        this.ReadingOptionsTitle();
+      },
+      onDisappear: () => {
+        this.readerSettingsVisible = false;
+        this.refreshReaderInput();
+      }
     });
   }
 
   @Builder
   private ReaderInlineContent(): void {
     Column({ space: 12 }) {
-      Row({ space: 12 }) {
-        Column({ space: 6 }) {
-          Text(this.nativeDetail.title.length > 0 ? this.nativeDetail.title : '阅读器')
-            .fontSize(18)
-            .fontWeight(FontWeight.Bold)
-            .fontColor('#2B2027')
-            .maxLines(2);
-          Text(this.readerCacheSummaryText())
-            .fontSize(12)
-            .fontColor('#6F5964')
-            .maxLines(1);
-        }
-        .layoutWeight(1)
-        .alignItems(HorizontalAlign.Start);
-
-        Text(this.readerTopPageText())
-          .fontSize(12)
-          .fontWeight(FontWeight.Medium)
-          .fontColor('#A85474')
-          .textAlign(TextAlign.End)
-          .padding({ left: 10, right: 10, top: 6, bottom: 6 })
-          .backgroundColor('#F8E4ED')
-          .borderRadius(14);
-      }
-      .width('100%')
-      .alignItems(VerticalAlign.Top);
-
-      Row({ space: 8 }) {
-        TextInput({ text: this.readerJumpInput, placeholder: '页码' })
-          .caretColor('#C86B8C')
-          .selectedBackgroundColor('rgba(200,107,140,0.24)')
-          .layoutWeight(1)
-          .height(34)
-          .backgroundColor('#F8F8F8')
-          .borderRadius(8)
-          .fontSize(13)
-          .onChange((value: string) => {
-            this.readerJumpInput = value;
-          });
-        Button() {
-          SymbolGlyph($r('sys.symbol.arrow_clockwise'))
-            .fontSize(18)
-            .fontColor(['#FFFFFF']);
-        }
-        .width(40)
-        .height(40)
-        .backgroundColor('#C86B8C')
-        .borderRadius(20)
-        .accessibilityText('跳转')
-        .onClick(() => {
-            void this.jumpNativeReader();
-          });
-        Button() {
-          SymbolGlyph($r('sys.symbol.arrow_up_left_and_arrow_down_right'))
-            .fontSize(18)
-            .fontColor(['#A85474']);
-        }
-        .width(40)
-        .height(40)
-        .backgroundColor('#F8E4ED')
-        .borderRadius(20)
-        .accessibilityText(this.readerFitContain ? '填充' : '适应')
-        .onClick(() => {
-            this.toggleReaderFit();
-          });
-        Button() {
-          SymbolGlyph($r('sys.symbol.gearshape_fill'))
-            .fontSize(18)
-            .fontColor([this.readerSettingsVisible ? '#FFFFFF' : '#A85474']);
-        }
-        .width(40)
-        .height(40)
-        .backgroundColor(this.readerSettingsVisible ? '#C86B8C' : '#F8E4ED')
-        .borderRadius(20)
-        .accessibilityText(this.readerSettingsVisible ? '隐藏设置' : '设置')
-        .onClick(() => {
-            this.toggleReaderSettingsPanel();
-          });
-      }
-      .width('100%');
-
-      if (this.readerSettingsVisible) {
-        Column({ space: 8 }) {
-          this.ReaderSettingsPanel();
-        }
-        .width('100%')
-        .padding(10)
-        .backgroundColor('#1E1F20')
-        .borderRadius(8);
-      }
-
       Stack({ alignContent: Alignment.Center }) {
         this.ReaderSwiperContent();
       }
@@ -21397,93 +24464,9 @@ struct Index {
       .height(500)
       .borderRadius(8)
       .clip(true)
-      .backgroundColor('#FFFFFF');
-
-      if (this.readerCurrentError.length > 0) {
-        Row({ space: 8 }) {
-          Text(this.readerCurrentError)
-            .layoutWeight(1)
-            .fontSize(12)
-            .fontColor('#B42318')
-            .maxLines(2);
-          Button('重试')
-            .height(28)
-            .fontSize(12)
-            .fontColor('#FFFFFF')
-            .backgroundColor('#B42318')
-            .borderRadius(6)
-            .onClick(() => {
-              this.retryCurrentReaderPage();
-            });
-        }
-        .width('100%')
-        .padding(10)
-        .backgroundColor('#FFF3F2')
-        .borderRadius(8);
-      }
-
-      Row({ space: 8 }) {
-        Button() {
-          Row({ space: 6 }) {
-            SymbolGlyph($r('sys.symbol.chevron_left'))
-              .fontSize(17)
-              .fontColor([this.canShiftNativeReaderBackward() ? '#2B2027' : '#9A7D8A']);
-            Text('上一页')
-              .fontSize(12)
-              .fontColor(this.canShiftNativeReaderBackward() ? '#2B2027' : '#9A7D8A');
-          }
-          .justifyContent(FlexAlign.Center);
-        }
-          .layoutWeight(1)
-          .height(40)
-          .backgroundColor(this.canShiftNativeReaderBackward() ? '#F3E3EA' : '#EEEEEE')
-          .borderRadius(20)
-          .enabled(this.canShiftNativeReaderBackward())
-          .accessibilityText('上一页')
-          .onClick(() => {
-            this.goReaderPrevious();
-          });
-        Button() {
-          Row({ space: 6 }) {
-            Text('下一页')
-              .fontSize(12)
-              .fontColor(this.canShiftNativeReaderForward() ? '#FFFFFF' : '#9A7D8A');
-            SymbolGlyph($r('sys.symbol.chevron_right'))
-              .fontSize(17)
-              .fontColor([this.canShiftNativeReaderForward() ? '#FFFFFF' : '#9A7D8A']);
-          }
-          .justifyContent(FlexAlign.Center);
-        }
-          .layoutWeight(1)
-          .height(40)
-          .backgroundColor(this.canShiftNativeReaderForward() ? '#C86B8C' : '#EEEEEE')
-          .borderRadius(20)
-          .enabled(this.canShiftNativeReaderForward())
-          .accessibilityText('下一页')
-          .onClick(() => {
-            this.goReaderNext();
-          });
-      }
-
-      Button() {
-        Row({ space: 6 }) {
-          SymbolGlyph($r('sys.symbol.eye'))
-            .fontSize(17)
-            .fontColor(['#2B2027']);
-          Text('返回详情')
-            .fontSize(12)
-            .fontColor('#2B2027');
-        }
-        .justifyContent(FlexAlign.Center);
-      }
-        .width('100%')
-        .height(40)
-        .backgroundColor('#F3E3EA')
-        .borderRadius(20)
-        .accessibilityText('返回详情')
-        .onClick(() => {
-          this.handleNativeTitleBarBack();
-        });
+      .backgroundColor(Color.Black);
+      this.ReaderFullscreenStatusBarContent();
+      this.ReaderFullscreenMenuBarContent();
     }
     .width('100%');
   }
@@ -21503,7 +24486,6 @@ struct Index {
       Column({ space: 12 }) {
         this.PageContentStartSpacer(12);
         this.SiteStatusCard();
-        this.NativeHeaderCard();
 
         if (!this.canUseNativeSite(this.siteMode)) {
           this.NativeGateCard();
@@ -21530,7 +24512,7 @@ struct Index {
           } else {
             if (this.nativeResults.length > 0 || this.nativeResultCount.length > 0) {
               Column({ space: 4 }) {
-                Text(this.nativeResultCount.length > 0 ? `${this.nativeResultCount} 个结果` : `${this.nativeResults.length} 个画廊`)
+                Text(!this.showcaseMode && this.nativeResultCount.length > 0 ? `${this.nativeResultCount} 个结果` : `${this.nativeResults.length} 个画廊`)
                   .fontSize(16)
                   .fontWeight(FontWeight.Bold)
                   .fontColor('#2B2027');
@@ -21546,11 +24528,11 @@ struct Index {
               .alignItems(HorizontalAlign.Start);
             }
 
-            this.LocalFilterStatusCard(this.nativeFilteredCount);
+            this.LocalFilterStatusCard((): number => this.nativeFilteredCount);
             this.NativePagerCard();
 
-            if (this.nativeResults.length === 0) {
-              Text(this.nativeFilteredCount > 0 ? '原生结果已被本地过滤规则隐藏。' : '还没有原生结果。请先搜索，或打开首页、热门、收藏。')
+            if (this.nativeResults.length === 0 && this.nativeFilteredCount === 0) {
+              Text('暂无画廊')
                 .width('100%')
                 .fontSize(13)
                 .fontColor('#6F5964')
@@ -21569,6 +24551,7 @@ struct Index {
       .alignItems(HorizontalAlign.Start)
       .padding({ left: PAGE_SIDE_GUTTER, right: PAGE_SIDE_GUTTER });
     }
+    .scrollBar(BarState.Off)
     .layoutWeight(1)
     .width('100%')
     .height('100%')
@@ -21578,56 +24561,59 @@ struct Index {
   }
 
   @Builder
-  private DownloadQueueSection(): void {
-    if (this.effectiveDownloadViewMode() !== DOWNLOAD_VIEW_ACTIVE && this.shouldShowDownloadStateLoading()) {
-      SystemLoadingBlock({
-        message: '正在加载下载历史...',
-        minHeight: 160
-      });
-    } else {
-      DownloadQueueView({
-        contentWidth: this.waterfallContentWidth(),
-        largeCards: this.waterfallLargeCards,
-        onPinch: this.onWaterfallPinch,
-        items: this.downloadItemsSource(),
-        viewMode: this.effectiveDownloadViewMode(),
-        activeScroller: this.libraryScroller,
-        activeContentStartOffset: this.pageContentStartOffset() + 12,
-        activeContentEndOffset: this.pageContentEndOffset() + 12,
-        activeLoading: this.shouldShowDownloadStateLoading(),
-        managerStatus: this.effectiveDownloadManagerStatus(),
-        downloadRootText: this.downloadDirectoryStatus,
-        revision: this.downloadQueueRevision + this.downloadRuntimeRevision,
-        imageUrlForCover: (value: string): string => this.galleryImageDisplayUrl(value),
-        siteDisplayNameForItem: (item: DownloadQueueItem): string => this.siteDisplayName(item.site),
-        statusLabelForItem: (item: DownloadQueueItem): string => this.downloadItemStatusLabel(item),
-        statusColorForItem: (item: DownloadQueueItem): string => this.downloadItemStatusColor(item),
-        progressRatioForItem: (item: DownloadQueueItem): number => this.downloadProgressRatio(item),
-        progressTextForItem: (item: DownloadQueueItem): string => this.downloadProgressText(item),
-        speedTextForItem: (item: DownloadQueueItem): string => formatBytesPerSecond(item.speedBytesPerSecond),
-        remainingTextForItem: (item: DownloadQueueItem): string => formatRemainingSeconds(item.remainingSeconds),
-        isItemRunning: (item: DownloadQueueItem): boolean => this.isDownloadItemRunning(item),
-        isItemQueued: (item: DownloadQueueItem): boolean => this.isDownloadItemQueued(item),
-        onViewModeChange: (value: string): void => {
-          this.setDownloadViewMode(value);
-        },
-        onStartItem: (item: DownloadQueueItem): void => {
-          this.startDownloadItem(item);
-        },
-        onPauseItem: (item: DownloadQueueItem): void => {
-          this.pauseDownloadItem(item);
-        },
-        onOpenItemDetail: (item: DownloadQueueItem): void => {
-          void this.openStoredGalleryInNative(item);
-        },
-        onOpenDownloadDirectory: (): void => {
-          void this.openDownloadDirectoryInFileManager();
-        },
-        onRemoveItem: (item: DownloadQueueItem): void => {
-          this.removeDownloadItem(item);
-        }
-      });
-    }
+  private DownloadQueueSection(mode: string): void {
+    DownloadQueueView({
+      filterSignal: this.downloadFilterSignal,
+      manageSignal: this.downloadManageSignal,
+      groups: this.downloadGroupNames(),
+      tagEntries: this.downloadBookTags,
+      queueKeys: mode === DOWNLOAD_VIEW_ACTIVE ? this.orderedDownloadKeys(true) : [],
+      sort: this.downloadShelfSort,
+      checkingUpdate: this.checkingDownloadUpdate,
+      showReadingStatus: this.showDownloadReadingStatus,
+      progressRevision: this.readerProgressRevision,
+      fineRevision: this.fineRevision,
+      fineLabelForItem: (item: DownloadQueueItem): string => this.downloadFineLabel(item),
+      onFine: (item: DownloadQueueItem, order: string[]): void => { void this.openDownloadFine(item, order); },
+      pageFor: (item: DownloadQueueItem): number => this.readerProgressByGallery.get(bookKey(item)) || 0,
+      onRead: (item: DownloadQueueItem): void => { void this.openStoredGalleryInReader(item, true); },
+      onRepair: (item: DownloadQueueItem): void => { void this.repairGalleryDownload(item); },
+      onExport: (item: DownloadQueueItem): void => { void this.exportLocalBook(item); },
+      onUpdate: (item: DownloadQueueItem): void => { void this.checkDownloadUpdate(item); },
+      onLibraryAction: (action: string, keys: string[], value: string): void => {
+        this.performDownloadLibraryAction(action, keys, value);
+      },
+      contentWidth: downloadBodyWidth(this.pageViewportWidth),
+      contentTopInset: this.pageContentStartOffset() + DOWNLOAD_TOP_GAP,
+      contentBottomInset: this.pageContentEndOffset(),
+      largeCards: this.waterfallLargeCards,
+      onPinch: this.onWaterfallPinch,
+      items: this.downloadItemsSource(true),
+      viewMode: mode,
+      isCurrent: mode === this.effectiveDownloadViewMode(),
+      activeScroller: this.downloadTaskScroller,
+      downloadedScroller: this.libraryScroller,
+      activeLoading: this.shouldShowDownloadStateLoading(),
+      managerStatus: this.effectiveDownloadManagerStatus(),
+      downloadRootText: this.downloadDirectoryStatus,
+      revision: this.downloadQueueRevision + this.downloadRuntimeRevision,
+      imageUrlForCover: (value: string): string => this.galleryImageDisplayUrl(value),
+      siteDisplayNameForItem: (item: DownloadQueueItem): string => this.siteDisplayName(item.site),
+      statusLabelForItem: (item: DownloadQueueItem): string => this.downloadItemStatusLabel(item),
+      statusColorForItem: (item: DownloadQueueItem): string => this.downloadItemStatusColor(item),
+      progressRatioForItem: (item: DownloadQueueItem): number => this.downloadProgressRatio(item),
+      progressTextForItem: (item: DownloadQueueItem): string => this.downloadProgressText(item),
+      speedTextForItem: (item: DownloadQueueItem): string => formatBytesPerSecond(item.speedBytesPerSecond),
+      remainingTextForItem: (item: DownloadQueueItem): string => formatRemainingSeconds(item.remainingSeconds),
+      isItemRunning: (item: DownloadQueueItem): boolean => this.isDownloadItemRunning(item),
+      isItemQueued: (item: DownloadQueueItem): boolean => this.isDownloadItemQueued(item),
+      onViewModeChange: (value: string): void => { this.setDownloadViewMode(value); },
+      onStartItem: (item: DownloadQueueItem): void => { this.startDownloadItem(item); },
+      onPauseItem: (item: DownloadQueueItem): void => { this.pauseDownloadItem(item); },
+      onOpenItemDetail: (item: DownloadQueueItem): void => { void this.openStoredGalleryInNative(item); },
+      onOpenDownloadDirectory: (): void => { void this.openDownloadDirectoryInFileManager(); },
+      onRemoveItem: (item: DownloadQueueItem): void => { this.removeDownloadItem(item); }
+    });
   }
 
   @Builder
@@ -21732,7 +24718,7 @@ struct Index {
 
   @Builder
   private HistoryEmptyRow(): void {
-    Text('还没有历史记录。打开原生详情页后会自动记录。')
+    Text(this.privateBrowsing ? '私密浏览不记录历史' : '暂无历史记录')
       .width('100%')
       .fontSize(13)
       .fontColor('#6F5964')
@@ -21742,10 +24728,11 @@ struct Index {
   }
 
   private historyRowsEstimatedHeight(): number {
-    if (this.historyItems.length <= 0) {
+    const count = this.visibleHistoryItems().length;
+    if (count <= 0) {
       return 44;
     }
-    return this.historyItems.length * 106 + Math.max(0, this.historyItems.length - 1) * 10;
+    return count * 106 + Math.max(0, count - 1) * 10;
   }
 
   @Builder
@@ -21754,12 +24741,12 @@ struct Index {
       Column() {
         this.PageContentStartSpacer(0);
         List({ space: 10 }) {
-          if (this.historyItems.length === 0) {
+          if (this.visibleHistoryItems().length === 0) {
             ListItem() {
               this.HistoryEmptyRow();
             }
           } else {
-            ForEach(this.historyItems, (item: HistoryItem) => {
+            ForEach(this.visibleHistoryItems(), (item: HistoryItem) => {
               ListItem() {
                 this.HistoryRecordRow(item);
               }
@@ -21826,24 +24813,41 @@ struct Index {
     }
   }
 
+  private visibleBookmarks(): BookmarkItem[] {
+    if (!this.showcaseMode) return this.bookmarks;
+    // Older bookmarks only have a URL. Reuse a known classification for the
+    // exact same URL, without fetching anything or rewriting the bookmark.
+    const categories = new Map<string, string>();
+    for (const item of this.localFavorites) categories.set(item.detailUrl, item.categoryLabel);
+    for (const item of this.historyItems) categories.set(item.detailUrl, item.categoryLabel);
+    return this.bookmarks.filter((item: BookmarkItem): boolean => {
+      if (showcaseWebPageAllowed(item.url)) return true;
+      const match = /\/g\/(\d+)\//i.exec(item.url);
+      return !!match && !this.showcaseReclassified.includes(Number(match[1])) &&
+        isNonHCategory(item.categoryLabel || categories.get(item.url) || '');
+    });
+  }
+
   @Builder
   private BookmarkSection(): void {
     ListItemGroup({
-      header: this.MyPageGroupHeader('保存的书签', `${this.bookmarks.length} 个书签 · 左滑可移除`),
+      header: this.MyPageGroupHeader('保存的书签', this.visibleBookmarks().length > 0 ?
+        `${this.visibleBookmarks().length} 个书签 · 左滑可移除` : ''),
       style: ListItemGroupStyle.CARD
     }) {
-      if (this.bookmarks.length === 0) {
+      if (this.visibleBookmarks().length === 0) {
         ListItem({ style: ListItemStyle.CARD }) {
-          Text('还没有保存书签。打开页面后点书签即可保存。')
+          Text('暂无书签')
             .fontSize(14)
             .fontColor($r('sys.color.ohos_id_color_text_secondary'))
             .width('100%')
             .padding(16);
         }
+        .hitTestBehavior(HitTestMode.None)
         .height(undefined)
         .transition(feedbackTransition());
       } else {
-        ForEach(this.bookmarks, (item: BookmarkItem) => {
+        ForEach(this.visibleBookmarks(), (item: BookmarkItem) => {
           ListItem({ style: ListItemStyle.CARD }) {
             Row({ space: 12 }) {
               SymbolGlyph($r('sys.symbol.star_fill'))
@@ -21903,22 +24907,16 @@ struct Index {
       ForEach(this.buildQuickLinks(), (item: QuickLink) => {
         ListItem({ style: ListItemStyle.CARD }) {
           Row({ space: 12 }) {
-            Column({ space: 5 }) {
-              Text(item.title)
-                .fontSize(16)
-                .fontColor($r('sys.color.ohos_id_color_text_primary'));
-              Text(item.description)
-                .fontSize(13)
-                .fontColor($r('sys.color.ohos_id_color_text_secondary'));
-            }
-            .layoutWeight(1)
-            .alignItems(HorizontalAlign.Start);
+            Text(item.title)
+              .fontSize(16)
+              .fontColor($r('sys.color.ohos_id_color_text_primary'))
+              .layoutWeight(1);
             SymbolGlyph($r('sys.symbol.chevron_right'))
               .fontSize(14)
               .fontColor([$r('sys.color.ohos_id_color_text_secondary')]);
           }
           .width('100%')
-          .constraintSize({ minHeight: 72 })
+          .constraintSize({ minHeight: 56 })
           .padding(16);
         }
         .height(undefined)
@@ -22025,6 +25023,8 @@ struct Index {
         .alignItems(HorizontalAlign.Start)
         .padding({ left: PAGE_SIDE_GUTTER, right: PAGE_SIDE_GUTTER });
       }
+      .scrollBar(BarState.Off)
+      .align(Alignment.Top)
       .layoutWeight(1)
       .width('100%')
       .height('100%')
@@ -22042,6 +25042,7 @@ struct Index {
           .alignItems(HorizontalAlign.Start)
           .padding({ left: PAGE_SIDE_GUTTER, right: PAGE_SIDE_GUTTER });
         }
+        .scrollBar(BarState.Off)
         .onDidScroll((_xOffset: number, _yOffset: number, _scrollState: ScrollState) => {
           this.handleLibraryFavoritesScrollProgress();
         })
@@ -22063,41 +25064,44 @@ struct Index {
       .height('100%');
     } else if (this.libraryPanel === LIBRARY_HISTORY) {
       this.HistorySection();
-    } else if (this.effectiveDownloadViewMode() === DOWNLOAD_VIEW_ACTIVE ||
-      (!this.shouldShowDownloadStateLoading() &&
-        !this.downloadItemsSource().some((item: DownloadQueueItem): boolean => item.status === DOWNLOAD_STATUS_DONE))) {
-      Column() {
-        this.DownloadQueueSection();
-      }
-      .layoutWeight(1)
-      .width('100%')
-      .height('100%')
-      .backgroundColor($r('sys.color.ohos_id_color_sub_background'));
     } else {
-      Scroll(this.libraryScroller) {
-        Column({ space: 12 }) {
-          this.PageContentStartSpacer(12);
-          this.DownloadQueueSection();
-        }
-        .width('100%')
-        .constraintSize({ minHeight: this.downloadScrollContentMinHeight() })
-        .justifyContent(FlexAlign.Start)
-        .alignItems(HorizontalAlign.Start)
-        .padding({ left: PAGE_SIDE_GUTTER, right: PAGE_SIDE_GUTTER });
-      }
-      .layoutWeight(1)
-      .width('100%')
-      .height('100%')
-      .contentStartOffset(this.pageContentContainerStartOffset())
-      .contentEndOffset(this.pageContentEndOffset())
-      .scrollBar(BarState.Off)
-      .edgeEffect(EdgeEffect.Spring);
+      // Both pages are visible during a drag. Keep their filters and selection independent.
+      QueuePager({
+        active: this.effectiveDownloadViewMode() === DOWNLOAD_VIEW_ACTIVE,
+        onSwitch: (active: boolean): void => {
+          this.setDownloadViewMode(active ? DOWNLOAD_VIEW_ACTIVE : DOWNLOAD_VIEW_DOWNLOADED);
+        },
+        shelf: (): void => { this.DownloadQueueSection(DOWNLOAD_VIEW_DOWNLOADED); },
+        tasks: (): void => { this.DownloadQueueSection(DOWNLOAD_VIEW_ACTIVE); }
+      });
     }
   }
 
   @Builder
   private SettingsSection(): void {
-    this.SettingsSectionForPage(this.myPage);
+    if (this.myPage === MY_PAGE_FINE && this.hasVisibleNativeSubPage()) {
+      this.LibrarySection();
+    } else if (this.myPage === MY_PAGE_FINE) {
+      FineQueueView({
+        active: this.fineViewSelectedIndexes[0] === 1,
+        shelfScroller: this.fineShelfScroller,
+        activeScroller: this.fineTaskScroller,
+        onSwitch: (active: boolean): void => { this.fineViewSelectedIndexes = [active ? 1 : 0]; },
+        largeCards: this.waterfallLargeCards,
+        onPinch: this.onWaterfallPinch,
+        directoryForCover: (record: LocalGalleryRecord): string => {
+          const item = this.findDownloadItem(record.gid, record.site);
+          return item && item.token === record.token ? item.downloadDir : '';
+        },
+        contentWidth: downloadBodyWidth(this.pageViewportWidth),
+        contentTopInset: this.pageContentStartOffset() + DOWNLOAD_TOP_GAP,
+        contentBottomInset: this.pageContentEndOffset(),
+        onOpen: (record: LocalGalleryRecord): void => { void this.openStoredGalleryInNative(record); },
+        imageUrlForCover: (value: string): string => this.galleryImageDisplayUrl(value)
+      });
+    } else {
+      this.SettingsSectionForPage(this.myPage);
+    }
   }
 
   private profileSidePadding(): number {
@@ -22108,13 +25112,6 @@ struct Index {
   @Builder
   private SettingsSectionForPage(page: string): void {
     List({ space: 12, scroller: this.settingsScroller }) {
-      if (this.shouldUsePageContentStartSpacer()) {
-        ListItem() {
-          Column() {}
-            .height(this.pageContentStartSpacerHeight(12));
-        }
-        .height(this.pageContentStartSpacerHeight(12));
-      }
       if (page === MY_PAGE_MY_TAGS) {
         ListItem() {
           this.MyTagsSection();
@@ -22132,16 +25129,19 @@ struct Index {
           this.FilterManagementSection();
         }
       } else if (page === MY_PAGE_BLACKLIST) {
-        ListItem() {
-          this.BlacklistManagementSection();
-        }
+        this.BlacklistManagementSection();
+      } else if (page === MY_PAGE_TRANSLATION) {
+        this.MangaModelContent();
       } else {
         this.MyAccountCard();
         PrivacySettingsCard({
-          appLockEnabled: this.currentAppLockEnabled(),
+          revision: this.privacySettingsRevision,
+          appLockEnabled: this.appLockEnabled,
           appLockAuthInProgress: this.appLockAuthInProgress,
           appLockStatus: this.appLockStatus,
-          backgroundPreviewProtectionEnabled: this.currentBackgroundPreviewProtectionEnabled(),
+          backgroundPreviewProtectionEnabled: this.backgroundPreviewProtectionEnabled,
+          showcaseMode: this.showcaseMode,
+          onShowcaseModeChange: (isOn: boolean): void => this.setShowcaseMode(isOn),
           onAppLockChange: (isOn: boolean): void => {
             void this.setAppLockEnabled(isOn);
           },
@@ -22149,6 +25149,8 @@ struct Index {
             this.setBackgroundPreviewProtectionEnabled(isOn);
           }
         });
+        this.LibraryPreferences();
+        this.WorkspaceSettings();
         this.MyCacheSettingsCard();
         this.MyDownloadSettingsCard();
         this.MyLocalAccountCacheSettingsCard();
@@ -22159,11 +25161,11 @@ struct Index {
     .height('100%')
     .padding({ left: this.profileSidePadding(), right: this.profileSidePadding() })
     .backgroundColor($r('sys.color.ohos_id_color_sub_background'))
-    .contentStartOffset(this.pageContentContainerStartOffset())
+    .contentStartOffset(this.pageContentStartOffset())
     .contentEndOffset(this.pageContentEndOffset())
-    .scrollBar(BarState.Auto)
+    .scrollBar(BarState.Off)
     .listDirection(Axis.Vertical)
-    .edgeEffect(EdgeEffect.Spring);
+    .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true });
   }
 
   @Builder
@@ -22377,16 +25379,17 @@ struct Index {
         this.TopListStatusCard('还没有排行榜数据。');
       } else {
         if (this.shouldShowCurrentTopListGalleryWaterfall()) {
-          this.LocalFilterStatusCard(this.topListGalleryFilteredCount);
+          this.LocalFilterStatusCard((): number => this.topListGalleryFilteredCount);
           HomeGalleryPage({
             contentWidth: this.waterfallContentWidth(),
             largeCards: this.waterfallLargeCards,
             onPinch: this.onWaterfallPinch,
             items: this.topListGalleryResults,
+            badges: this.galleryBadges(this.topListGalleryResults),
             loading: this.topListGalleryLoading,
             loadingMessage: this.topListGalleryLoadingMessage,
             error: this.topListGalleryError,
-            emptyText: this.topListGalleryFilteredCount > 0 ? '当前排行榜画廊已被本地过滤规则隐藏。' : '当前排行榜没有画廊。',
+            emptyText: this.topListGalleryFilteredCount > 0 ? '' : '暂无画廊',
             itemKeyPrefix: this.currentTopListGalleryKeyPrefix(),
             loadingMinHeight: 48,
             firstEnabled: this.topListGalleryFirstUrl.length > 0 &&
@@ -22425,11 +25428,11 @@ struct Index {
         } else if ((this.topListGalleryLoading || this.topListEntryLoading) &&
           this.currentTopListPeriod().entries.length === 0) {
           this.TopListLoadingCard('正在加载排行榜...');
-        } else if (this.currentTopListPeriod().entries.length === 0) {
+        } else if (this.visibleTopListEntries(this.currentTopListPeriod().entries).length === 0) {
           this.TopListStatusCard('当前时间范围没有排行榜条目。');
         } else {
           Column({ space: 10 }) {
-            ForEach(this.currentTopListPeriod().entries, (entry: NativeTopListEntry, index: number) => {
+            ForEach(this.visibleTopListEntries(this.currentTopListPeriod().entries), (entry: NativeTopListEntry, index: number) => {
               this.TopListEntryRow(entry, index);
             }, (entry: NativeTopListEntry) => `${entry.rank}-${entry.url}`);
           }
@@ -22453,58 +25456,49 @@ struct Index {
   }
 
   @Builder
-  private ManagementSwitchSetting(
-    title: string,
-    description: string,
-    value: boolean,
-    onChange: (isOn: boolean) => void
-  ): void {
+  private ManagementSwitchSetting(title: string, description: string, value: () => boolean,
+    onChange: ReaderToggleChangeHandler, inCard: boolean = false): void {
     Row({ space: 16 }) {
       Column({ space: 4 }) {
         Text(title)
           .fontSize(16)
           .fontColor($r('sys.color.font_primary'));
-        Text(description)
-          .fontSize(13)
-          .lineHeight(19)
-          .fontColor($r('sys.color.font_secondary'));
+        if (description.length > 0) {
+          Text(description)
+            .fontSize(13)
+            .lineHeight(18)
+            .fontColor($r('sys.color.font_secondary'));
+        }
       }
       .layoutWeight(1)
       .alignItems(HorizontalAlign.Start);
-      Toggle({ type: ToggleType.Switch, isOn: value })
+      Toggle({ type: ToggleType.Switch, isOn: value() })
         .systemMaterial(IMMERSIVE_CONTROL_MATERIAL)
-        .height(48)
+        .responseRegion({ x: 0, y: -8, width: '100%', height: 48 })
         .accessibilityText(title)
         .onChange((isOn: boolean) => {
-          onChange(isOn);
+          if (isOn !== value()) onChange(isOn);
         });
     }
     .width('100%')
-    .constraintSize({ minHeight: 64 })
-    .padding({ top: 8, bottom: 8 });
+    .constraintSize({ minHeight: description.length > 0 ? 64 : 52 })
+    .padding(inCard ? { left: 12, right: 12, top: 12, bottom: 12 } : { top: 8, bottom: 8 })
+    .alignItems(VerticalAlign.Center);
   }
 
   @Builder
   private MyTagsSection(): void {
     Column({ space: 16 }) {
       Row({ space: 16 }) {
-        Column({ space: 6 }) {
-          Text('我的标签')
-            .fontSize(20)
-            .fontWeight(FontWeight.Bold)
-            .fontColor($r('sys.color.font_primary'));
-          Text('查看关注和隐藏状态，点按标签搜索相关画廊。')
-            .fontSize(14)
-            .lineHeight(20)
-            .fontColor($r('sys.color.font_secondary'));
-        }
-        .layoutWeight(1)
-        .alignItems(HorizontalAlign.Start);
+        Text('我的标签')
+          .fontSize(20)
+          .fontWeight(FontWeight.Bold)
+          .fontColor($r('sys.color.font_primary'))
+          .layoutWeight(1);
         Button('刷新')
           .height(48)
           .fontSize(14)
-          .fontColor('#A85474')
-          .backgroundColor($r('sys.color.comp_background_tertiary'))
+          .inlineAction(false)
           .enabled(!this.myTagsLoading)
           .onClick(() => {
             void this.loadMyTags();
@@ -22530,7 +25524,7 @@ struct Index {
           .backgroundColor($r('sys.color.comp_background_primary'))
           .borderRadius(12);
       } else if (this.myTags.length === 0) {
-        Text('暂无标签。关注或隐藏标签后，可在这里查看。')
+        Text('暂无标签')
           .width('100%')
           .fontSize(14)
           .lineHeight(22)
@@ -22583,77 +25577,207 @@ struct Index {
   }
 
   @Builder
-  private ImageSearchSection(): void {
-    Column({ space: 16 }) {
-      Column({ space: 16 }) {
-        Column({ space: 6 }) {
-          Text('图片搜索')
-            .fontSize(20)
-            .fontWeight(FontWeight.Bold)
-            .fontColor($r('sys.color.font_primary'));
-          Text('选择本地图片，搜索相同或相似的画廊。')
-            .fontSize(14)
-            .lineHeight(20)
-            .fontColor($r('sys.color.font_secondary'));
-        }
-        .width('100%')
-        .alignItems(HorizontalAlign.Start);
-
-        this.ManagementFieldLabel('搜索图片');
-        Column({ space: 6 }) {
-          Text(this.imageSearchPath.length > 0 ? '已选择图片' : '尚未选择图片')
-            .fontSize(15)
-            .fontWeight(FontWeight.Medium)
-            .fontColor($r('sys.color.font_primary'));
-          if (this.imageSearchPath.length > 0) {
-            Text(this.imageSearchPath)
-              .fontSize(12)
-              .lineHeight(18)
-              .fontColor($r('sys.color.font_secondary'))
-              .maxLines(2)
-              .textOverflow({ overflow: TextOverflow.Ellipsis });
-          } else {
-            Text('点按下方按钮，从系统图库选择一张图片。')
-              .fontSize(13)
-              .lineHeight(20)
-              .fontColor($r('sys.color.font_secondary'));
+  private LibraryPreferences(): void {
+    ListItemGroup({ style: ListItemGroupStyle.CARD,
+      header: (): void => { this.SettingsGroupHeader('画廊与下载'); }
+    }) {
+      this.SettingsSwitchItem('收藏与下载标记', '在瀑布流封面上显示收藏和下载状态', () => this.showLibraryBadges,
+        (on: boolean): void => {
+          if (this.writeValue('show_library_badges', on)) { this.showLibraryBadges = on; }
+        });
+      this.SettingsSwitchItem('阅读进度标记', '显示上次读到的页码或已读状态', () => this.showReadingBadges,
+        (on: boolean): void => {
+          if (this.writeValue('show_reading_badges', on)) { this.showReadingBadges = on; }
+        });
+      this.SettingsSwitchItem('隐藏下载通知详情', '通知仅显示状态与进度，隐藏画廊名和错误详情', () => this.privateDownloadNotice,
+        (on: boolean): void => {
+          if (this.writeValue('private_download_notice', on)) {
+            this.privateDownloadNotice = on;
+            downloadRuntime.privateNotice = this.showcaseMode || on;
+            void this.syncDownloadRuntimeState(true);
           }
-        }
-        .width('100%')
-        .padding(16)
-        .backgroundColor($r('sys.color.comp_background_tertiary'))
-        .borderRadius(12)
-        .alignItems(HorizontalAlign.Start);
+        });
+      this.SettingsActionItem('导入、备份与迁移', (): void => { this.openUtility('library'); });
+    }
+    .divider({ strokeWidth: 0.5, color: $r('sys.color.comp_divider'), startMargin: 20, endMargin: 20 });
+    ListItemGroup({ style: ListItemGroupStyle.CARD,
+      header: (): void => { this.SettingsGroupHeader('阅读偏好'); }
+    }) {
+      ListItem({ style: ListItemStyle.CARD }) {
+        Column() {
+          this.ReaderModeSetting('默认阅读模式', true);
+        }.width('100%').padding({ left: 12, right: 12, top: 5, bottom: 5 });
+      }.hitTestBehavior(HitTestMode.None).height(undefined);
+      this.ReaderLibraryPreferences();
+    }
+    .divider({ strokeWidth: 0.5, color: $r('sys.color.comp_divider'), startMargin: 20, endMargin: 20 });
+    ListItemGroup({ style: ListItemGroupStyle.CARD,
+      header: (): void => { this.SettingsGroupHeader('以图搜图'); }
+    }) {
+      this.SettingsSwitchItem('默认查找相似图片', '', () => this.defaultSimilarImages, (on: boolean): void => {
+        if (this.writeValue('search_similar', on)) { this.defaultSimilarImages = on; }
+      });
+      this.SettingsSwitchItem('默认仅匹配封面', '', () => this.defaultCoverSearch, (on: boolean): void => {
+        if (this.writeValue('search_covers', on)) { this.defaultCoverSearch = on; }
+      });
+    }
+    .divider({ strokeWidth: 0.5, color: $r('sys.color.comp_divider'), startMargin: 20, endMargin: 20 });
+  }
 
-        Button(this.imageSearchPath.length > 0 ? '更换图片' : '选择图片')
-          .width('100%')
-          .height(48)
-          .fontSize(16)
-          .fontColor('#A85474')
-          .backgroundColor($r('sys.color.comp_background_tertiary'))
-          .enabled(!this.imageSearchLoading)
-          .onClick(() => {
-            void this.pickImageForSearch();
-          });
-      }
+  @Builder
+  private UtilityButton(label: string, symbol: Resource, action: string): void {
+    Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.NORMAL, stateEffect: true }) {
+      Row({ space: 12 }) {
+        SymbolGlyph(symbol).fontSize(20).fontColor([$r('sys.color.font_secondary')]);
+        Text(label).layoutWeight(1).fontSize(16).fontColor($r('sys.color.font_primary'));
+        SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(14).fontColor([$r('sys.color.font_tertiary')]);
+      }.width('100%').padding({ left: 14, right: 14, top: 12, bottom: 12 });
+    }
+    .width('100%').constraintSize({ minHeight: 52 }).borderRadius(18)
+    .backgroundColor($r('sys.color.comp_background_tertiary'))
+    .shadow({ radius: 0 })
+    .enabled(!this.utilityBusy).accessibilityText(label)
+    .onClick((): void => {
+      if (action === 'nearby') {
+        this.changeUtility('nearby');
+      } else { void this.runLibraryTask(action); }
+    });
+  }
+
+  @Builder
+  private UtilitySectionTitle(label: string): void {
+    Text(label).width('100%').fontSize(14).fontWeight(FontWeight.Medium)
+      .fontColor($r('sys.color.font_secondary')).margin({ top: 8, bottom: 2, left: 6 });
+  }
+
+  @Builder
+  private LibraryTools(): void {
+    Column({ space: 8 }) {
+      this.UtilitySectionTitle('离线阅读');
+      this.UtilityButton('导入 ZIP 或 CBZ', $r('sys.symbol.archivebox_fill'), 'archive');
+      this.UtilityButton('导入图片文件夹', $r('sys.symbol.folder_badge_plus'), 'folder');
+      this.UtilityButton('扫描下载目录并恢复记录', $r('sys.symbol.arrow_clockwise'), 'scan');
+      this.UtilitySectionTitle('备份与迁移');
+      this.UtilityButton('保存 JSON 备份', $r('sys.symbol.square_and_arrow_down'), 'backup');
+      this.UtilityButton('从 JSON 恢复', $r('sys.symbol.doc_text_badge_clock'), 'json');
+      this.UtilityButton('导入 Android EhViewer 数据库', $r('sys.symbol.doc_text_on_doc_text'), 'android');
+      this.UtilityButton('Wi-Fi 直连迁移', $r('sys.symbol.wifi'), 'nearby');
+      Text('备份包含本地收藏、历史、书签、快速搜索、进度、批注、阅读预设、下载任务及分组标签。图片请单独导出为 CBZ。备份不含登录凭据，请妥善保管。')
+        .fontSize(13).lineHeight(20).fontColor($r('sys.color.font_secondary')).padding(6);
+    }.width('100%').transition(contentAppearTransition());
+  }
+
+  @Builder
+  private UtilitySheetTitle(): void {
+    Text(this.utilityTitle())
+      .fontWeight(FontWeight.Bold)
+      .fontSize(20)
+      .fontColor($r('sys.color.font_primary'))
       .width('100%')
-      .padding(16)
-      .backgroundColor($r('sys.color.comp_background_primary'))
-      .borderRadius(12)
-      .alignItems(HorizontalAlign.Start);
+      .padding(SHEET_TITLE_PADDING)
+      .transition(feedbackTransition());
+  }
+
+  @Builder
+  private UtilitySheet(): void {
+    Scroll() {
+      Column({ space: 14 }) {
+        if (this.utilityPage === 'image') {
+          this.ImageSearchSection();
+        } else if (this.utilityPage === 'comment') {
+          Text(this.nativeDetail.title).fontSize(14).fontColor($r('sys.color.font_secondary')).maxLines(2);
+          TextArea({ text: this.commentDraft, placeholder: '写下你的评论' })
+            .width('100%').height(168).padding(16).borderRadius(18)
+            .backgroundColor($r('sys.color.comp_background_tertiary'))
+            .enabled(!this.utilityBusy).onChange((value: string): void => { this.commentDraft = value; });
+          if (this.editingCommentId > 0) {
+            Text('编辑器使用纯文本，保存后原评论中的链接和排版会变为普通文字。')
+              .fontSize(13).fontColor($r('sys.color.font_secondary')).transition(feedbackTransition());
+            Button('在网页保留原格式编辑').height(36).fontSize(14).inlineAction(false)
+              .enabled(!this.utilityBusy).onClick((): void => {
+                this.utilityVisible = false;
+                this.openCommentWebFallback();
+              });
+          }
+          Button(this.editingCommentId > 0 ? '保存修改' : '公开发布')
+            .width('100%').height(46).inlineAction(true)
+            .enabled(!this.utilityBusy && this.commentDraft.trim().length > 0)
+            .onClick((): void => { void this.sendComment(); });
+        } else if (this.utilityPage === 'restore') {
+          Column({ space: 16 }) {
+            Text(this.pendingBackup?.summary() || '').fontSize(16).lineHeight(28).width('100%');
+            Text('重复记录保留本机内容。合并后不会自动启动下载。')
+              .width('100%').fontSize(14).fontColor($r('sys.color.font_secondary'));
+            Row({ space: 12 }) {
+              Button('取消').layoutWeight(1).inlineAction(false)
+                .enabled(!this.utilityBusy).onClick((): void => {
+                  this.pendingBackup = undefined;
+                  this.changeUtility('library');
+                });
+              Button('确认合并').layoutWeight(1).inlineAction(true)
+                .enabled(!this.utilityBusy).onClick((): void => { void this.runLibraryTask('merge'); });
+            }.width('100%');
+          }.width('100%').transition(contentAppearTransition());
+        } else if (this.utilityPage === 'nearby') {
+          NearbyTransfer({ data: this.libraryBackupText(),
+            onReceive: (json: string): void => { this.previewLibraryJson(json); }
+          });
+        } else if (!this.utilityBusy) {
+          this.LibraryTools();
+        }
+        if (this.utilityBusy || this.utilityMessage) {
+          Row({ space: 12 }) {
+            if (this.utilityBusy) {
+              LoadingProgress().width(24).height(24);
+            }
+            Text(this.utilityMessage || '正在提交…').layoutWeight(1).fontSize(14).lineHeight(21)
+              .fontColor($r('sys.color.font_secondary'));
+            if (this.canCancelImport) {
+              Button('取消').fontSize(14).height(36).inlineAction(false)
+                .onClick((): void => {
+                  this.importCancelled = true;
+                  this.canCancelImport = false;
+                  this.utilityMessage = '正在取消…';
+                });
+            }
+          }.padding(16).width('100%').borderRadius(18)
+          .backgroundColor($r('sys.color.comp_background_tertiary')).transition(feedbackTransition());
+        }
+      }.width('100%').padding({ left: 18, right: 18, top: 8, bottom: 32 })
+      .animation({ duration: 230, curve: Curve.EaseOut });
+    }.width('100%').height('100%').align(Alignment.Top)
+    .scrollBar(BarState.Off).edgeEffect(EdgeEffect.Spring);
+  }
+
+  @Builder
+  private ImageSearchSection(): void {
+    Column({ space: 14 }) {
+      Row({ space: 12 }) {
+        if (this.imageSearchPath) {
+          Image(this.fileUri(this.imageSearchPath)).width(88).height(100).objectFit(ImageFit.Contain)
+            .borderRadius(14).transition(contentAppearTransition());
+        }
+        Column({ space: 8 }) {
+          Text('点击开始搜索后，图片才会上传到当前站点。')
+            .fontSize(13).lineHeight(19).fontColor($r('sys.color.font_secondary'));
+          Button(this.imageSearchPath ? '更换图片' : '选择图片').height(40).width('100%')
+            .inlineAction(false)
+            .enabled(!this.imageSearchLoading).onClick((): void => { void this.pickImageForSearch(); });
+        }.layoutWeight(1);
+      }.width('100%').animation({ duration: 220, curve: Curve.EaseOut });
 
       Column() {
-        this.ManagementSwitchSetting('相似图片', '同时查找与所选图片相似的内容。', this.imageSearchSimilar,
+        this.ManagementSwitchSetting('相似图片', '', () => this.imageSearchSimilar,
           (isOn: boolean): void => {
             this.imageSearchSimilar = isOn;
           });
         Divider().color($r('sys.color.comp_divider'));
-        this.ManagementSwitchSetting('仅搜索封面', '仅匹配画廊的封面图片。', this.imageSearchCovers,
+        this.ManagementSwitchSetting('仅搜索封面', '', () => this.imageSearchCovers,
           (isOn: boolean): void => {
             this.imageSearchCovers = isOn;
           });
         Divider().color($r('sys.color.comp_divider'));
-        this.ManagementSwitchSetting('包含隐藏画廊', '搜索结果包含已被隐藏的画廊。', this.imageSearchExpunged,
+        this.ManagementSwitchSetting('包含隐藏画廊', '', () => this.imageSearchExpunged,
           (isOn: boolean): void => {
             this.imageSearchExpunged = isOn;
           });
@@ -22661,14 +25785,13 @@ struct Index {
       .width('100%')
       .padding({ left: 16, right: 16, top: 4, bottom: 4 })
       .backgroundColor($r('sys.color.comp_background_primary'))
-      .borderRadius(12);
+      .borderRadius(18);
 
       Button(this.imageSearchLoading ? '搜索中...' : '开始搜索')
         .width('100%')
         .height(48)
         .fontSize(16)
-        .fontColor('#FFFFFF')
-        .backgroundColor('#C86B8C')
+        .inlineAction(true)
         .enabled(!this.imageSearchLoading && this.imageSearchPath.length > 0)
         .onClick(() => {
           void this.runImageSearch();
@@ -22691,7 +25814,7 @@ struct Index {
 
   @Builder
   private MyQuickEntry(title: string, symbol: Resource, action: string): void {
-    Button({ type: ButtonType.Normal }) {
+    Button({ type: ButtonType.Normal, stateEffect: false }) {
       Column({ space: 10 }) {
         SymbolGlyph(symbol)
           .fontSize(26)
@@ -22709,6 +25832,7 @@ struct Index {
     .constraintSize({ minHeight: 88 })
     .padding(0)
     .backgroundColor(Color.Transparent)
+    .shadow({ radius: 0 })
     .borderRadius(16)
     .accessibilityText(title)
     .onClick(() => {
@@ -22720,8 +25844,8 @@ struct Index {
   private MyBrandHeader(): void {
     Row({ space: 16 }) {
       Image($r('app.media.eh_logo'))
-        .width(64)
-        .height(64)
+        .width(this.pageViewportWidth >= 600 ? 48 : 64)
+        .height(this.pageViewportWidth >= 600 ? 48 : 64)
         .objectFit(ImageFit.Cover)
         .borderRadius(16)
         .clip(true);
@@ -22738,7 +25862,8 @@ struct Index {
       .alignItems(HorizontalAlign.Start);
     }
     .width('100%')
-    .padding({ left: 20, right: 20, top: 12, bottom: 16 })
+    .padding({ left: 20, right: 20, top: this.pageViewportWidth >= 600 ? 6 : 12,
+      bottom: this.pageViewportWidth >= 600 ? 8 : 16 })
     .alignItems(VerticalAlign.Center);
   }
 
@@ -22748,6 +25873,7 @@ struct Index {
       this.MyQuickEntry('收藏夹', $r('sys.symbol.heart_fill'), 'favorites');
       this.MyQuickEntry('历史', $r('sys.symbol.clock_fill'), 'history');
       this.MyQuickEntry('下载', $r('sys.symbol.waveform_folder_fill'), 'downloads');
+      this.MyQuickEntry('精翻', $r('sys.symbol.translate'), 'fine');
     }
     .width('100%')
     .padding(4);
@@ -22788,6 +25914,7 @@ struct Index {
       ListItem({ style: ListItemStyle.CARD }) {
         this.MyQuickEntryCard();
       }
+      .hitTestBehavior(HitTestMode.None)
       .height(undefined);
       this.MyControlRow('书签', $r('sys.symbol.star_fill'), 'bookmarks');
     }
@@ -22795,6 +25922,7 @@ struct Index {
     ListItemGroup({ header: this.MyPageGroupHeader('偏好与管理'), style: ListItemGroupStyle.CARD }) {
       this.MyControlRow('屏蔽画廊', $r('sys.symbol.eye'), 'filters');
       this.MyControlRow('评论黑名单', $r('sys.symbol.person_crop_circle_fill'), 'blacklist');
+      this.MyControlRow('翻译服务', $r('sys.symbol.translate'), 'translation');
       this.MyControlRow('设置', $r('sys.symbol.gearshape_fill'), 'settings');
     }
     .divider({ strokeWidth: 0.5, color: $r('sys.color.ohos_id_color_list_separator'), startMargin: 52, endMargin: 16 });
@@ -22817,7 +25945,7 @@ struct Index {
       .fontSize(18)
       .fontWeight(FontWeight.Bold)
       .fontColor($r('sys.color.font_primary'))
-      .padding({ left: 16, right: 16, top: 8, bottom: 8 });
+      .padding(SHEET_TITLE_PADDING);
   }
 
   @Builder
@@ -22878,36 +26006,12 @@ struct Index {
   }
 
   @Builder
-  private SettingsSwitchItem(title: string, description: string, value: boolean,
+  private SettingsSwitchItem(title: string, description: string, value: () => boolean,
     onChange: ReaderToggleChangeHandler): void {
     ListItem({ style: ListItemStyle.CARD }) {
-      Row({ space: 16 }) {
-        Column({ space: 4 }) {
-          Text(title)
-            .fontSize(16)
-            .fontColor($r('sys.color.font_primary'));
-          if (description.length > 0) {
-            Text(description)
-              .fontSize(13)
-              .lineHeight(18)
-              .fontColor($r('sys.color.font_secondary'));
-          }
-        }
-        .layoutWeight(1)
-        .alignItems(HorizontalAlign.Start);
-        Toggle({ type: ToggleType.Switch, isOn: value })
-          .systemMaterial(IMMERSIVE_CONTROL_MATERIAL)
-          .responseRegion({ x: 0, y: -8, width: '100%', height: 48 })
-          .accessibilityText(title)
-          .onChange((isOn: boolean) => {
-            onChange(isOn);
-          });
-      }
-      .width('100%')
-      .constraintSize({ minHeight: 64 })
-      .padding({ left: 12, right: 12, top: 12, bottom: 12 })
-      .alignItems(VerticalAlign.Center);
+      this.ManagementSwitchSetting(title, description, value, onChange, true);
     }
+    .hitTestBehavior(HitTestMode.None)
     .height(undefined);
   }
 
@@ -22945,8 +26049,9 @@ struct Index {
         .width('100%')
         .padding({ left: 12, right: 12, top: 8, bottom: 8 });
       }
+      .hitTestBehavior(HitTestMode.None)
       .height(undefined);
-      this.SettingsSwitchItem('私密浏览', '', this.privateBrowsing,
+      this.SettingsSwitchItem('私密浏览', '暂停保存历史和进度，并关闭阅读接续', () => this.privateBrowsing,
         (isOn: boolean): void => {
           if (isOn !== this.privateBrowsing) {
             this.togglePrivateBrowsing();
@@ -22981,8 +26086,7 @@ struct Index {
             .width('100%')
             .height(48)
             .fontSize(14)
-            .fontColor('#A85474')
-            .backgroundColor($r('sys.color.comp_background_tertiary'))
+            .inlineAction(false)
             .borderRadius(12)
             .onClick(() => {
               this.copyCurrentCookie();
@@ -22992,6 +26096,7 @@ struct Index {
         .padding({ left: 12, right: 12, top: 12, bottom: 12 })
         .alignItems(HorizontalAlign.Start);
       }
+      .hitTestBehavior(HitTestMode.None)
       .height(undefined);
       this.SettingsActionItem('退出登录', (): void => {
         this.confirmClearLocalAccountCache();
@@ -23023,7 +26128,7 @@ struct Index {
         .alignItems(HorizontalAlign.Start);
         Toggle({ type: ToggleType.Switch, isOn: this.currentFilterRule(rule).enabled })
           .systemMaterial(IMMERSIVE_CONTROL_MATERIAL)
-          .height(48)
+          .responseRegion({ x: 0, y: -8, width: '100%', height: 48 })
           .accessibilityText(`启用过滤规则 ${this.currentFilterRule(rule).text}`)
           .enabled(!this.filterRulesSaving)
           .onChange((isOn: boolean) => {
@@ -23036,7 +26141,7 @@ struct Index {
       Button('删除规则')
         .height(44)
         .fontSize(14)
-        .backgroundColor($r('sys.color.comp_background_tertiary'))
+        .inlineAction(false)
         .fontColor('#B42318')
         .accessibilityText(`删除过滤规则 ${this.currentFilterRule(rule).text}`)
         .enabled(!this.filterRulesSaving)
@@ -23060,10 +26165,6 @@ struct Index {
             .fontSize(20)
             .fontWeight(FontWeight.Bold)
             .fontColor($r('sys.color.font_primary'));
-          Text('按标题、上传者、标签或标签命名空间过滤画廊。')
-            .fontSize(14)
-            .lineHeight(20)
-            .fontColor($r('sys.color.font_secondary'));
           Text(`已启用 ${this.activeGalleryFilters().length} 条，共 ${this.filterRules.length} 条`)
             .fontSize(13)
             .fontColor($r('sys.color.font_secondary'));
@@ -23129,8 +26230,7 @@ struct Index {
           .width('100%')
           .height(48)
           .fontSize(16)
-          .fontColor('#FFFFFF')
-          .backgroundColor('#C86B8C')
+          .inlineAction(true)
           .enabled(!this.filterRulesSaving && this.filterTextDraft.trim().length > 0)
           .onClick(() => {
             void this.addFilterRuleFromDraft();
@@ -23154,10 +26254,6 @@ struct Index {
             .fontColor($r('sys.color.font_secondary'));
         }
         .width('100%');
-        Text('隐藏包含所选语言标签的画廊。')
-          .fontSize(13)
-          .lineHeight(20)
-          .fontColor($r('sys.color.font_secondary'));
         Flex({ wrap: FlexWrap.Wrap }) {
           ForEach(EXCLUDED_LANGUAGE_OPTIONS, (option: LanguageFilterOption) => {
             Row({ space: 8 }) {
@@ -23196,7 +26292,7 @@ struct Index {
       .alignItems(HorizontalAlign.Start);
 
       if (this.filterRules.length === 0) {
-        Text('暂无过滤规则。修改规则后，返回或刷新列表即可生效。')
+        Text('暂无过滤规则')
           .width('100%')
           .fontSize(14)
           .lineHeight(22)
@@ -23256,7 +26352,7 @@ struct Index {
       Button('删除')
         .height(48)
         .fontSize(14)
-        .backgroundColor($r('sys.color.comp_background_tertiary'))
+        .inlineAction(false)
         .fontColor('#B42318')
         .accessibilityText(`从黑名单删除 ${item.name}`)
         .onClick(() => {
@@ -23265,17 +26361,17 @@ struct Index {
     }
     .width('100%')
     .constraintSize({ minHeight: 72 })
-    .padding({ top: 12, bottom: 12 })
+    .padding({ left: 16, right: 16, top: 12, bottom: 12 })
     .geometryTransition(`blacklist:${item.id}`)
     .transition(listItemTransition());
   }
 
   @Builder
   private BlacklistManagementSection(): void {
-    Column({ space: 16 }) {
+    ListItem() {
       Column({ space: 16 }) {
         Column({ space: 6 }) {
-          Text('评论黑名单')
+          Text('屏蔽用户')
             .fontSize(20)
             .fontWeight(FontWeight.Bold)
             .fontColor($r('sys.color.font_primary'));
@@ -23325,8 +26421,7 @@ struct Index {
           .width('100%')
           .height(48)
           .fontSize(16)
-          .fontColor('#FFFFFF')
-          .backgroundColor('#C86B8C')
+          .inlineAction(true)
           .enabled(this.blacklistNameDraft.trim().length > 0)
           .onClick(() => {
             void this.addBlacklistFromDraft();
@@ -23337,9 +26432,11 @@ struct Index {
       .backgroundColor($r('sys.color.comp_background_primary'))
       .borderRadius(12)
       .alignItems(HorizontalAlign.Start);
+    }
 
-      if (this.blacklistItems.length === 0) {
-        Text('暂无黑名单用户。也可以在评论页点按“拉黑”添加。')
+    if (this.blacklistItems.length === 0) {
+      ListItem() {
+        Text('暂无黑名单用户')
           .width('100%')
           .fontSize(14)
           .lineHeight(22)
@@ -23348,29 +26445,24 @@ struct Index {
           .backgroundColor($r('sys.color.comp_background_primary'))
           .borderRadius(12)
           .transition(feedbackTransition());
-      } else {
-        Column({ space: 4 }) {
-          Text(`已屏蔽 ${this.blacklistItems.length} 位用户`)
-            .fontSize(17)
-            .fontWeight(FontWeight.Medium)
-            .fontColor($r('sys.color.font_primary'));
-          ForEach(this.blacklistItems, (item: BlacklistItem) => {
-            if (this.blacklistItems[0]?.id !== item.id) {
-              Divider().color($r('sys.color.comp_divider'));
-            }
-            this.BlacklistRow(item);
-          }, (item: BlacklistItem) => `${item.id}`);
-        }
-        .width('100%')
-        .padding(16)
-        .backgroundColor($r('sys.color.comp_background_primary'))
-        .borderRadius(12)
-        .alignItems(HorizontalAlign.Start)
-        .transition(feedbackTransition());
       }
+    } else {
+      ListItemGroup({
+        style: ListItemGroupStyle.CARD,
+        header: (): void => {
+          this.SettingsGroupHeader(`已屏蔽 ${this.blacklistItems.length} 位用户`);
+        }
+      }) {
+        ForEach(this.blacklistItems, (item: BlacklistItem) => {
+          ListItem({ style: ListItemStyle.CARD }) {
+            this.BlacklistRow(item);
+          }
+          .height(undefined);
+        }, (item: BlacklistItem) => `${item.id}`);
+      }
+      .width('100%')
+      .divider({ strokeWidth: 0.5, color: $r('sys.color.comp_divider'), startMargin: 20, endMargin: 20 });
     }
-    .width('100%')
-    .alignItems(HorizontalAlign.Start);
   }
 
   @Builder
@@ -23403,6 +26495,7 @@ struct Index {
         .width('100%')
         .padding({ left: 12, right: 12, top: 8, bottom: 8 });
       }
+      .hitTestBehavior(HitTestMode.None)
       .height(undefined);
       ListItem({ style: ListItemStyle.CARD }) {
         Row({ space: 12 }) {
@@ -23426,12 +26519,16 @@ struct Index {
         .width('100%')
         .padding({ left: 12, right: 12, top: 8, bottom: 8 });
       }
+      .hitTestBehavior(HitTestMode.None)
       .height(undefined);
       this.SettingsActionItem('按策略清理缓存', (): void => {
         this.runCachePolicyCleanup(true);
       });
       this.SettingsActionItem('清理阅读器缓存', (): void => {
         this.clearReaderCaches();
+      });
+      this.SettingsActionItem('清理翻译缓存', (): void => {
+        this.clearManagedCacheCategory(CACHE_CATEGORY_TRANSLATION, '翻译缓存');
       });
       this.SettingsActionItem('清理封面图缓存', (): void => {
         this.clearGalleryImageCaches();
@@ -23460,9 +26557,19 @@ struct Index {
     ListItemGroup({
       style: ListItemGroupStyle.CARD,
       header: (): void => {
-        this.SettingsGroupHeader('下载', this.downloadManagerStatus);
+        this.SettingsGroupHeader('下载', this.effectiveDownloadManagerStatus());
       }
     }) {
+      this.SettingsSwitchItem('显示书架阅读进度', '显示未读、上次阅读页码或已读状态。', () => this.showDownloadReadingStatus,
+        (value: boolean): void => {
+          this.showDownloadReadingStatus = value;
+          this.writeValue('download_reading_status', value);
+        });
+      this.SettingsSwitchItem('新版复用相同页面', '仅复制同画质且图片标识一致的页面，保留旧版。', () => this.reuseDownloadPages,
+        (value: boolean): void => {
+          this.reuseDownloadPages = value;
+          this.writeValue('download_reuse_pages', value);
+        });
       ListItem({ style: ListItemStyle.CARD }) {
         Column({ space: 10 }) {
           Text('下载目录')
@@ -23489,6 +26596,7 @@ struct Index {
           if (this.downloadDirectoryPath.length === 0) {
             Button(this.downloadDirectoryPreparing ? '正在准备下载目录' : '重试准备下载目录')
               .enabled(!this.downloadDirectoryPreparing)
+              .inlineAction(false)
               .height(40)
               .onClick((): void => {
                 void this.preparePublicDownloadDirectory();
@@ -23499,6 +26607,7 @@ struct Index {
         .padding({ left: 12, right: 12, top: 12, bottom: 12 })
         .alignItems(HorizontalAlign.Start);
       }
+      .hitTestBehavior(HitTestMode.None)
       .height(undefined);
       ListItem({ style: ListItemStyle.CARD }) {
         Row({ space: 12 }) {
@@ -23527,6 +26636,7 @@ struct Index {
         .width('100%')
         .padding({ left: 12, right: 12, top: 8, bottom: 8 });
       }
+      .hitTestBehavior(HitTestMode.None)
       .height(undefined);
       ListItem({ style: ListItemStyle.CARD }) {
         Column({ space: 6 }) {
@@ -23541,14 +26651,15 @@ struct Index {
         .alignItems(HorizontalAlign.Start)
         .padding(12);
       }
+      .hitTestBehavior(HitTestMode.None)
       .height(undefined);
       ListItem({ style: ListItemStyle.CARD }) {
         Column({ space: 10 }) {
-          Text('下载队列 CSV')
+          Text(this.showcaseMode ? '下载队列 CSV（仅导出 Non-H）' : '下载队列 CSV')
             .fontSize(16)
             .fontColor($r('sys.color.font_primary'));
           TextArea({
-            text: this.downloadImportExportText,
+            text: this.showcaseMode ? this.showcaseDownloadCsv : this.downloadImportExportText,
             placeholder: '粘贴 Android CSV 导入，或导出当前下载队列'
           })
             .width('100%')
@@ -23562,15 +26673,14 @@ struct Index {
             .borderRadius(12)
             .accessibilityText('下载队列 CSV 内容')
             .onChange((value: string) => {
-              this.downloadImportExportText = value;
+              this.setDownloadCsvText(value);
             });
           Row({ space: 12 }) {
             Button('导入 CSV')
               .layoutWeight(1)
               .height(48)
               .fontSize(14)
-              .fontColor('#FFFFFF')
-              .backgroundColor('#C86B8C')
+              .inlineAction(true)
               .borderRadius(12)
               .onClick(() => {
                 this.importDownloadCsv();
@@ -23579,8 +26689,7 @@ struct Index {
               .layoutWeight(1)
               .height(48)
               .fontSize(14)
-              .fontColor('#A85474')
-              .backgroundColor($r('sys.color.comp_background_tertiary'))
+              .inlineAction(false)
               .borderRadius(12)
               .onClick(() => {
                 this.exportDownloadCsv();
@@ -23592,8 +26701,9 @@ struct Index {
         .padding({ left: 12, right: 12, top: 12, bottom: 12 })
         .alignItems(HorizontalAlign.Start);
       }
+      .hitTestBehavior(HitTestMode.None)
       .height(undefined);
-      this.SettingsActionItem('清空下载内容', (): void => {
+      this.SettingsActionItem(this.showcaseMode ? '清空 Non-H 下载内容' : '清空下载内容', (): void => {
         this.confirmClearAllDownloadContent();
       }, true);
     }
@@ -23622,7 +26732,7 @@ struct Index {
       if (this.shouldUsePageContentStartSpacer()) {
         ListItem() {
           Column() {}
-            .height(this.pageContentStartSpacerHeight(16));
+            .height(this.pageContentStartSpacerHeight(16) + TITLE_BAR_GRADIENT_MASK_EXTRA_HEIGHT);
         }
       }
       ListItem() {
@@ -23637,7 +26747,7 @@ struct Index {
     .backgroundColor($r('sys.color.ohos_id_color_sub_background'))
     .contentStartOffset(this.pageContentContainerStartOffset())
     .contentEndOffset(this.pageContentEndOffset())
-    .scrollBar(BarState.Auto)
+    .scrollBar(BarState.Off)
     .edgeEffect(EdgeEffect.Spring);
   }
 
@@ -23678,6 +26788,13 @@ struct Index {
         .cacheMode(CacheMode.Default)
         .onControllerAttached(() => {
           this.configureWebControllerForEh();
+        })
+        .onLoadIntercept((event: OnLoadInterceptEvent): boolean => {
+          if (!this.showcaseMode || !event.data.isMainFrame() || showcaseWebPageAllowed(event.data.getRequestUrl())) {
+            return false;
+          }
+          this.toast('展示模式下无法打开未筛选的网页');
+          return true;
         })
         .onPageBegin((event: OnPageBeginEvent) => {
           this.addressInput = event.url;
@@ -23736,8 +26853,297 @@ struct Index {
   }
 
   @Builder
+  private WorkspaceSettings(): void {
+    ListItemGroup({
+      header: this.SettingsGroupHeader('分栏与接续'),
+      style: ListItemGroupStyle.CARD
+    }) {
+      this.SettingsSwitchItem('宽屏分栏', '打开画廊时并排显示列表和详情，超宽窗口增加预览栏。双击分割线可复位。',
+        () => this.splitEnabled, (enabled: boolean): void => {
+          if (this.writeValue(WORKSPACE_ENABLED_KEY, enabled)) {
+            this.splitEnabled = enabled;
+          }
+        });
+      this.SettingsSwitchItem('独立阅读窗口', '关闭时在当前页面阅读。系统不支持新窗口时自动使用内嵌模式。',
+        () => this.separateReader, (enabled: boolean): void => {
+          if (this.writeValue(WINDOW_READER_KEY, enabled)) {
+            this.separateReader = enabled;
+          }
+        });
+      this.SettingsSwitchItem('跨设备阅读接续', '通过系统接续发送当前画廊链接和页码。私密浏览和本地阅读时停用。',
+        () => this.handoffEnabled, (enabled: boolean): void => {
+          if (this.writeValue(HANDOFF_KEY, enabled)) {
+            this.handoffEnabled = enabled;
+          }
+        });
+    }
+    .divider({ strokeWidth: 0.5, color: $r('sys.color.comp_divider'), startMargin: 20, endMargin: 20 });
+  }
+
+  private workspaceLibraryItems(): NativeGallerySummary[] {
+    if (this.libraryPanel === LIBRARY_HISTORY) {
+      return this.historyItems.filter((item: HistoryItem) => item.site === this.siteMode)
+        .map((item: HistoryItem) => this.toNativeSummary(item));
+    }
+    if (this.libraryPanel === LIBRARY_DOWNLOADS) {
+      return this.downloadItemsSource().filter((item: DownloadQueueItem) => item.site === this.siteMode)
+        .map((item: DownloadQueueItem) => this.toNativeSummary(item));
+    }
+    return [];
+  }
+
+  private workspaceItems(): NativeGallerySummary[] {
+    if (this.activeSection === NAV_HOME) {
+      return this.homePage === HOME_PAGE_TOP ? this.topListGalleryResults : this.homeResults;
+    }
+    if (this.activeSection === NAV_SEARCH) {
+      return this.searchResultsActive ? this.searchResults : [];
+    }
+    if (this.activeSection === NAV_LIBRARY) {
+      if (this.libraryPanel === LIBRARY_FAVORITES) return this.favoriteResults;
+      return this.showcaseMode ? this.workspaceLibrary.filter((item: NativeGallerySummary): boolean =>
+        this.isShowcaseGallery(item)) : this.workspaceLibrary;
+    }
+    return [];
+  }
+
+  private workspaceSourceTitle(): string {
+    if (this.activeSection === NAV_HOME) {
+      return this.currentHomeSectionTitle();
+    }
+    return this.activeSection === NAV_SEARCH ? '搜索结果' : this.currentLibraryTitle();
+  }
+
+  private workspacePagination(): WorkspacePagination {
+    if (this.nativeViewMode !== 'detail' || !this.canUseNativeSite(this.siteMode)) return new WorkspacePagination();
+    if (this.activeSection === NAV_HOME) {
+      if (this.homePage === HOME_PAGE_TOP) {
+        if (!this.topListGallerySupported || this.topListGalleryUnsupported) return new WorkspacePagination();
+        return new WorkspacePagination(this.topListGalleryListUrl, this.topListGalleryNextUrl,
+          this.topListGalleryLoading, this.topListGalleryError);
+      }
+      return new WorkspacePagination(this.homeListUrl, this.homeNextUrl, this.homeLoading, this.homeError);
+    }
+    if (this.activeSection === NAV_SEARCH && this.searchResultsActive) {
+      return new WorkspacePagination(this.searchListUrl, this.searchNextUrl,
+        this.searchLoading || this.imageSearchLoading, this.searchError);
+    }
+    if (this.activeSection === NAV_LIBRARY && this.libraryPanel === LIBRARY_FAVORITES &&
+      this.favoriteListFilter !== FAVORITE_FILTER_LOCAL) {
+      return new WorkspacePagination(this.favoriteListUrl, this.favoriteNextUrl, this.favoriteLoading, this.favoriteError);
+    }
+    return new WorkspacePagination();
+  }
+
+  private workspaceLoadMore(next: string): void {
+    const page = this.workspacePagination();
+    if (!next || next !== page.next || page.loading || !this.showingSplitDetail()) return;
+    if (this.activeSection === NAV_HOME) {
+      if (this.homePage === HOME_PAGE_TOP) {
+        void this.loadMoreTopListGalleryList(true);
+      } else {
+        void this.loadMoreHomeGalleryList(true);
+      }
+    } else if (this.activeSection === NAV_SEARCH) {
+      void this.loadMoreSearchGalleryList(true);
+    } else if (this.libraryPanel === LIBRARY_FAVORITES) {
+      void this.loadMoreFavoriteGalleryList(true);
+    }
+  }
+
+  private showingSplitDetail(): boolean {
+    return this.splitEnabled && !this.childRoute && this.splitWidths().columns >= 2 &&
+      (this.nativeViewMode === 'detail' || (this.nativeViewMode === 'reader' && !this.offlineReaderActive &&
+        this.readerReturnViewMode === 'detail')) && this.nativeDetail.gid > 0 && this.workspaceItems().length > 0;
+  }
+
+  private splitWidths(): WorkspaceWidths {
+    return workspaceWidths(this.pageViewportWidth, this.listRatio, this.previewRatio, this.activeGrip === 2, this.foldColumns);
+  }
+
+  private dragWorkspaceGrip(id: number, delta: number): void {
+    const current = this.splitWidths();
+    const usable = current.list + current.detail + current.previews;
+    const ratio = (this.gripStart + (id === 1 ? delta : -delta)) / Math.max(1, usable);
+    const next = workspaceWidths(this.pageViewportWidth, id === 1 ? ratio : current.list / usable,
+      id === 2 ? ratio : current.previews / usable, id === 2, this.foldColumns);
+    this.listRatio = next.list / usable;
+    if (next.columns === 3) {
+      this.previewRatio = next.previews / usable;
+    }
+  }
+
+  private saveWorkspaceGrip(): void {
+    this.writeValue(SPLIT_RATIO_KEY, this.listRatio);
+    this.writeValue(PREVIEW_RATIO_KEY, this.previewRatio);
+    this.activeGrip = 0;
+  }
+
+  @Builder
+  private WorkspaceGrip(id: number): void {
+    Stack() {
+      Divider().vertical(true).strokeWidth(0.5).height('99%').color($r('sys.color.comp_divider'));
+      Stack() {
+        Column().width(3).height(this.activeGrip === id ? 38 : 26).borderRadius(3)
+          .backgroundColor(this.activeGrip === id ? '#A85474' : 'rgba(124,100,112,0.6)');
+      }
+      .height(this.activeGrip === id ? 70 : 54).width(this.activeGrip === id ? 18 : 14)
+      .backgroundColor(this.activeGrip === id ? 'rgba(200,107,140,0.20)' : 'rgba(200,107,140,0.05)')
+      .borderRadius(12).systemMaterial(IMMERSIVE_CONTROL_MATERIAL)
+      .animation({ duration: 160, curve: Curve.EaseOut });
+    }
+    .height('100%').width(GRIP_WIDTH)
+    .padding({ top: this.pageContentStartOffset() })
+    .hitTestBehavior(HitTestMode.Block)
+    .accessibilityText(id === 1 ? '调整列表宽度' : '调整预览宽度')
+    .accessibilityDescription('左右拖动调整，双击恢复默认宽度')
+    .gesture(GestureGroup(GestureMode.Exclusive,
+      PanGesture({ direction: PanDirection.Horizontal, distance: 3 })
+        .onActionStart((): void => {
+          const widths = this.splitWidths();
+          this.gripStart = id === 1 ? widths.list : widths.previews;
+          this.activeGrip = id;
+        })
+        .onActionUpdate((event: GestureEvent): void => {
+          this.dragWorkspaceGrip(id, event.offsetX);
+        })
+        .onActionEnd((): void => this.saveWorkspaceGrip())
+        .onActionCancel((): void => this.saveWorkspaceGrip()),
+      TapGesture({ count: 2 })
+        .onAction((): void => {
+          this.runNativeRouteTransition((): void => {
+            this.listRatio = 0.32;
+            this.previewRatio = 0.25;
+          });
+          this.saveWorkspaceGrip();
+        })
+    ));
+  }
+
+  @Builder
+  private SplitDetail(): void {
+    Row() {
+      Column() {
+        WorkspaceRail({
+          scroller: this.workspaceRailScroller,
+          items: this.workspaceItems(),
+          selected: this.nativeDetail.gid,
+          imageVersion: this.galleryImageCacheVersion,
+          topInset: this.pageContentStartOffset(),
+          bottomInset: this.pageContentEndOffset(),
+          page: this.workspacePagination(),
+          resolveCover: (url: string): string => this.galleryImageDisplayUrl(url),
+          onOpen: (item: NativeGallerySummary): void => {
+            this.workspaceRequest++;
+            this.scrollNativeSubPageToTop(this.nativeDetailScroller);
+            if (this.splitWidths().columns === 3) {
+              this.scrollNativeSubPageToTop(this.workspacePreviewScroller);
+            }
+            void this.openNativeDetail(item);
+          },
+          onLoadMore: (next: string): void => this.workspaceLoadMore(next)
+        });
+      }
+      .width(this.splitWidths().list).height('100%').clip(true);
+      this.WorkspaceGrip(1);
+      Scroll(this.nativeDetailScroller) {
+        // As on phones, the leading space scrolls away under the HDS title bar.
+        Column() {
+          this.PageContentStartSpacer(0);
+          ContentTransition({
+            changeKey: this.nativeDetail.detailUrl,
+            content: (): void => {
+              this.NativeDetailCard();
+            }
+          });
+        }.width('100%');
+      }
+      .scrollBar(BarState.Off)
+      .align(Alignment.Top)
+      .height('100%').layoutWeight(1).edgeEffect(EdgeEffect.Spring)
+      .contentEndOffset(this.pageContentEndOffset()).clip(true);
+      if (this.splitWidths().columns === 3) {
+        this.WorkspaceGrip(2);
+        Scroll(this.workspacePreviewScroller) {
+          Column() {
+            this.PageContentStartSpacer(0);
+            ContentTransition({
+              changeKey: this.nativeDetail.detailUrl + ':' + String(this.nativePreviewPageIndex),
+              content: (): void => {
+                if (this.nativeLoading && this.nativePreviewItems.length === 0) {
+                  SystemLoadingBlock({ message: '正在加载预览', minHeight: 144 });
+                } else {
+                  this.NativePreviewStrip();
+                }
+              }
+            });
+          }.width('100%');
+        }
+        .scrollBar(BarState.Off)
+        .align(Alignment.Top)
+        .width(this.splitWidths().previews).height('100%').clip(true)
+        .contentEndOffset(this.pageContentEndOffset())
+        .edgeEffect(EdgeEffect.Spring)
+        .transition(this.nativeDetailPageTransition());
+      }
+    }
+    .height('100%').width('100%').layoutWeight(1)
+    .alignItems(VerticalAlign.Top)
+    .transition(this.nativeDetailPageTransition());
+  }
+
+  @Builder
+  private DropHint(): void {
+    Row({ space: 12 }) {
+      SymbolGlyph($r('sys.symbol.waveform_folder_fill')).fontSize(26).fontColor(['#C86B8C']);
+      Column({ space: 4 }) {
+        Text('松开以导入').fontSize(17).fontColor($r('sys.color.font_primary')).fontWeight(FontWeight.Bold);
+        Text('图片用于搜图，ZIP 或 CBZ 加入本地书库').fontSize(12)
+          .fontColor($r('sys.color.font_secondary')).maxLines(2);
+      }.alignItems(HorizontalAlign.Start);
+    }
+    .padding({ left: 20, right: 20, top: 16, bottom: 16 })
+    .backgroundColor('rgba(200,107,140,0.12)').borderRadius(26)
+    .systemMaterial(IMMERSIVE_DIALOG_MATERIAL)
+    .hitTestBehavior(HitTestMode.None)
+    .transition(TransitionEffect.opacity(0).combine(TransitionEffect.scale({ x: 0.92, y: 0.92 }))
+      .animation({ duration: 220, curve: Curve.EaseOut }));
+  }
+
+  @Builder
+  private FineCreationOverlay(): void {
+    Stack({ alignContent: Alignment.Center }) {
+      Column({ space: 14 }) {
+        Text(FINE_SERVICE_NAME)
+          .fontSize(19).fontWeight(FontWeight.Medium).fontColor($r('sys.color.font_primary'));
+        Row({ space: 10 }) {
+          Text(this.fineCreationPhase)
+            .layoutWeight(1).fontSize(14).fontColor($r('sys.color.font_secondary'));
+          Text(this.fineCreationPercent + '%').fontSize(14).fontWeight(FontWeight.Medium)
+            .fontColor('#C86B8C');
+        }.width('100%');
+        Progress({ value: this.fineCreationPercent, total: 100, type: ProgressType.Linear })
+          .width('100%').color('#C86B8C').backgroundColor('rgba(128,128,136,0.16)')
+          .style({ strokeWidth: 7 })
+          .accessibilityText(this.fineCreationPhase + '，' + this.fineCreationPercent + '%');
+        Text('正在创建精翻任务，请勿退出或最小化应用，否则可能导致创建失败。')
+          .width('100%').fontSize(14).lineHeight(21).fontColor($r('sys.color.font_secondary'));
+      }
+      .width('88%').constraintSize({ maxWidth: 420 }).padding(24)
+      .backgroundColor($r('sys.color.comp_background_primary')).borderRadius(24)
+      .systemMaterial(IMMERSIVE_DIALOG_MATERIAL);
+    }
+    .width('100%').height('100%').backgroundColor('rgba(0,0,0,0.42)')
+    .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
+    .hitTestBehavior(HitTestMode.Block)
+    .onClick((): void => {});
+  }
+
+  @Builder
   private CurrentPrimarySection(): void {
-    if (this.nativeViewMode === 'comments' && this.nativeDetail.gid > 0) {
+    if (this.showingSplitDetail()) {
+      this.SplitDetail();
+    } else if (this.nativeViewMode === 'comments' && this.nativeDetail.gid > 0) {
       this.NativeCommentsSection();
     } else if (this.nativeViewMode === 'previews' && this.nativeDetail.gid > 0) {
       this.NativeAllPreviewsSection();
@@ -23759,7 +27165,7 @@ struct Index {
     } else if (this.sectionForSubPage(this.myPage) === NAV_LIBRARY) {
       this.LibrarySection();
     } else {
-      this.SettingsSectionForPage(this.myPage);
+      this.SettingsSection();
     }
   }
 
@@ -23782,8 +27188,18 @@ struct Index {
     Stack({ alignContent: Alignment.Center }) {
       if (this.isReady && this.fullScreenWebUrl.length > 0) {
         this.FullScreenWebSection();
-      } else if (this.isReady && this.hasActiveReaderPage()) {
-        this.NativeReaderFullscreen();
+      } else if (this.childRoute) {
+        if (!this.hasActiveReaderPage()) {
+          Column({ space: 16 }) {
+            if (this.nativeError) {
+              Text(this.nativeError).fontSize(15).fontColor($r('sys.color.font_secondary'));
+            } else {
+              SystemLoadingBlock({ message: '正在打开阅读窗口', minHeight: 120 });
+            }
+            Button('关闭窗口').inlineAction(false)
+              .onClick((): void => this.dismissReaderWindow());
+          }.width('100%').height('100%').justifyContent(FlexAlign.Center).transition(feedbackTransition());
+        }
       } else {
         Column({ space: 12 }) {
           if (!this.isReady) {
@@ -23830,7 +27246,9 @@ struct Index {
                   this.setActiveSection(this.sectionForBottomTabIndex(index));
                 });
               } else {
-                this.CurrentPrimarySection();
+                if (!this.hasActiveReaderPage() || this.showingSplitDetail()) {
+                  this.CurrentPrimarySection();
+                }
               }
             }
             .layoutWeight(1)
@@ -23846,6 +27264,7 @@ struct Index {
               detents: [SheetSize.MEDIUM, SheetSize.LARGE],
               systemMaterial: IMMERSIVE_SHEET_MATERIAL,
               dragBar: true,
+              enableFloatingDragBar: true,
               showClose: true,
               preferType: SheetType.BOTTOM,
               title: (): void => {
@@ -23858,7 +27277,8 @@ struct Index {
         .width('100%')
         .height('100%')
         .padding({ left: 0, right: 0, top: 0, bottom: 0 })
-        .backgroundColor('#FFFFFF')
+        .visibility(this.hasActiveReaderPage() ? Visibility.Hidden : Visibility.Visible)
+        .backgroundColor(this.shouldShowDownloadTitleSegment() ? $r('sys.color.ohos_id_color_sub_background') : '#FFFFFF')
         .bindSheet($$this.updateDetailsVisible, this.AppUpdateSheetContent(), {
           mode: SheetMode.OVERLAY,
           width: this.bottomSheetWidth(),
@@ -23867,6 +27287,7 @@ struct Index {
           scrollSizeMode: ScrollSizeMode.CONTINUOUS,
           systemMaterial: IMMERSIVE_SHEET_MATERIAL,
           dragBar: true,
+          enableFloatingDragBar: true,
           showClose: true,
           preferType: SheetType.BOTTOM,
           title: (): void => {
@@ -23880,8 +27301,34 @@ struct Index {
         this.WatchedProbeWebSection();
       }
 
+      if (this.isReady && this.hasActiveReaderPage() && this.fullScreenWebUrl.length === 0) {
+        Stack() {
+          this.NativeReaderFullscreen();
+        }
+        .width('100%').height('100%')
+        .bindContentCover($$this.readerTranslationPageVisible, this.ReaderTranslationPage(), {
+          modalTransition: ModalTransition.DEFAULT,
+          backgroundColor: $r('sys.color.ohos_id_color_sub_background'),
+          onDisappear: () => {
+            this.readerTranslationPageVisible = false;
+            this.syncMangaModel();
+            this.refreshReaderInput();
+          }
+        })
+        .transition(TransitionEffect.opacity(0).combine(TransitionEffect.scale({ x: 0.985, y: 0.985 }))
+          .animation({ duration: 200, curve: Curve.EaseOut }));
+      }
+
+      if (this.dropVisible && this.canAcceptDrop()) {
+        this.DropHint();
+      }
+
       if (this.shouldShowLoginGate()) {
         this.LoginGateOverlay();
+      }
+
+      if (this.fineCreationId && !this.shouldShowAppLockOverlay()) {
+        this.FineCreationOverlay();
       }
 
       if (this.shouldShowAppLockOverlay()) {
@@ -23890,6 +27337,38 @@ struct Index {
     }
     .width('100%')
     .height('100%')
+    // HDS can leave focus on the host when the overlay opens or a sheet closes.
+    .onKeyEvent((event: KeyEvent): boolean => this.isReady && this.fullScreenWebUrl.length === 0 &&
+      !this.utilityVisible && !this.updateDetailsVisible && this.hasActiveReaderPage() && this.readerPhysicalKey(event))
+    .bindSheet($$this.utilityVisible, this.UtilitySheet(), {
+      mode: SheetMode.OVERLAY,
+      width: this.bottomSheetWidth(),
+      height: SheetSize.LARGE,
+      detents: [SheetSize.MEDIUM, SheetSize.LARGE],
+      scrollSizeMode: ScrollSizeMode.CONTINUOUS,
+      systemMaterial: IMMERSIVE_SHEET_MATERIAL,
+      dragBar: true,
+      enableFloatingDragBar: true,
+      showClose: true,
+      preferType: SheetType.BOTTOM,
+      onDisappear: (): void => {
+        if (this.canCancelImport) { this.importCancelled = true; }
+        if (!this.utilityBusy) { this.pendingBackup = undefined; }
+      },
+      title: (): void => {
+        this.UtilitySheetTitle();
+      }
+    })
+    .allowDrop(['general.image', 'general.file-uri', 'general.zip-archive', 'general.file'])
+    .onDragEnter((): void => {
+      this.dropVisible = this.canAcceptDrop();
+    })
+    .onDragLeave((): void => {
+      this.dropVisible = false;
+    })
+    .onDrop((event: DragEvent): void => {
+      this.receiveDrop(event);
+    })
     .onAreaChange((_oldValue: Area, newValue: Area): void => {
       this.updatePageViewportSize(newValue);
     });

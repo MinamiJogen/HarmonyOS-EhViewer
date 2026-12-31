@@ -138,6 +138,72 @@ function matchingGalleryIdentity(directory: string, item: GalleryDirectoryIdenti
   }
 }
 
+// Never remove a guessed directory or follow a symlink supplied by a restored record.
+export function ownsGalleryDirectory(path: string, item: GalleryDirectoryIdentity): boolean {
+  const directory = normalizedDirectory(path);
+  if (!directory || directory === '/' || directory !== path) return false;
+  try {
+    const stat = fileIo.lstatSync(directory);
+    const marker = fileIo.lstatSync(childDirectory(directory, GALLERY_DIRECTORY_IDENTITY_FILE));
+    return stat.isDirectory() && !stat.isSymbolicLink() && marker.isFile() &&
+      !marker.isSymbolicLink() && matchingGalleryIdentity(directory, item);
+  } catch (error) {
+    return false;
+  }
+}
+
+function managedGalleryFile(name: string, total: number): boolean {
+  if (['.ehviewer', '.e-harmony-book.json', '.e-harmony-pages.json'].includes(name)) return true;
+  const receipt = name.match(/^\.(\d{8})\.original\.json(?:\.tmp)?$/);
+  if (receipt) return Number(receipt[1]) > 0 && Number(receipt[1]) <= total;
+  const file = name.match(/^(\d+)(\.[a-zA-Z0-9]+)(?:\.reuse)?(?:\.tmp)?$/);
+  if (!file || !READER_IMAGE_EXTENSIONS.includes(file[2].toLowerCase())) return false;
+  const page = Number(file[1]);
+  const stem = page.toString();
+  return page > 0 && page <= total && [stem, stem.padStart(5, '0'), stem.padStart(8, '0')].includes(file[1]);
+}
+
+export function removeManagedGalleryFiles(directory: string, item: GalleryDirectoryIdentity, total: number): boolean {
+  if (!ownsGalleryDirectory(directory, item)) return false;
+  try {
+    for (const name of fileIo.listFileSync(directory)) {
+      if (!managedGalleryFile(name, total)) continue;
+      const path = childDirectory(directory, name);
+      const stat = fileIo.lstatSync(path);
+      if (stat.isFile() && !stat.isSymbolicLink()) fileIo.unlinkSync(path);
+    }
+    fileIo.unlinkSync(childDirectory(directory, GALLERY_DIRECTORY_IDENTITY_FILE));
+    if (fileIo.listFileSync(directory).length === 0) fileIo.rmdirSync(directory);
+    return true;
+  } catch (error) {
+    return false;
+  }
+}
+
+interface StoredGalleryQuality {
+  imageQuality?: string;
+}
+
+// A record-only removal may leave an older quality on disk. Resuming the
+// opposite quality must allocate a different directory and keep the old one.
+export function acceptsGalleryQuality(directory: string, quality: string): boolean {
+  if (quality !== 'original' && quality !== 'compressed') return true;
+  try {
+    for (const name of ['.e-harmony-book.json', '.e-harmony-pages.json']) {
+      const path = childDirectory(directory, name);
+      if (!fileIo.accessSync(path)) continue;
+      const stored = (JSON.parse(fileIo.readTextSync(path)) as StoredGalleryQuality).imageQuality;
+      if (stored === 'compressed' || stored === 'original') return quality === stored;
+    }
+    if (quality === 'compressed') {
+      return !fileIo.listFileSync(directory).some((name: string): boolean => /^\.\d{8}\.original\.json$/.test(name));
+    }
+    return true;
+  } catch (error) {
+    return false;
+  }
+}
+
 function reservedDirectory(path: string, reservedPaths: string[]): boolean {
   return reservedPaths.some((reserved: string): boolean => normalizedDirectory(reserved) === path);
 }
@@ -227,7 +293,8 @@ export function chooseGalleryDirectory(
 export function findGalleryDirectory(
   parentValue: string,
   item: GalleryDirectoryIdentity,
-  reservedPaths: string[] = []
+  reservedPaths: string[] = [],
+  imageQuality: string = ''
 ): string {
   const parent = normalizedDirectory(parentValue);
   if (!isGalleryDirectory(parent)) {
@@ -240,7 +307,7 @@ export function findGalleryDirectory(
       }
       const directory = childDirectory(parent, name);
       if (!reservedDirectory(directory, reservedPaths) && isGalleryDirectory(directory) &&
-        matchingGalleryIdentity(directory, item)) {
+        matchingGalleryIdentity(directory, item) && acceptsGalleryQuality(directory, imageQuality)) {
         return directory;
       }
     }

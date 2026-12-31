@@ -9,21 +9,56 @@ export class ReaderZoom {
 
   private width: number = 0;
   private height: number = 0;
-  aspect: number = 0;
+  private aspect: number = 0;
+  private naturalWidth: number = 0;
+  private scaling: string = '';
+  private origin: string = '4';
+  private fixed: number = 1.5;
   private fitContain: boolean = true;
   private baseScale: number = 1;
   private startScale: number = 1;
   private startX: number = 0;
   private startY: number = 0;
+  private panned: boolean = false;
 
   isZoomed(): boolean {
-    return this.scale > this.baseScale;
+    // The page should own the swipe only while a custom zoom can actually pan.
+    return this.scale !== this.baseScale && this.canPan();
   }
 
   reset(): void {
     this.scale = this.baseScale;
-    this.x = 0;
-    this.y = 0;
+    this.panned = false;
+    const dx = this.origin === '0' || this.origin === '2' ? 1 : -1;
+    const dy = this.origin === '0' || this.origin === '1' ? 1 : -1;
+    this.move(this.origin === '4' ? 0 : dx * 1000000, this.origin === '4' ? 0 : dy * 1000000);
+  }
+
+  configure(mode: string, origin: string, fixedPercent: number): void {
+    this.scaling = mode;
+    this.origin = origin;
+    this.fixed = fixedPercent / 100;
+    this.fit();
+  }
+
+  canPan(): boolean {
+    return this.scale > 1.001;
+  }
+
+  canPanAxis(vertical: boolean): boolean {
+    if (this.aspect <= 0) return false;
+    return vertical ? Math.min(this.height, this.width / this.aspect) * this.scale > this.height + 0.1 :
+      Math.min(this.width, this.height * this.aspect) * this.scale > this.width + 0.1;
+  }
+
+  edgeDrag(dx: number, dy: number, vertical: boolean): number {
+    // At a zoomed edge even a mostly perpendicular pan can overflow the page.
+    const along = vertical ? dy : dx;
+    const across = vertical ? dx : dy;
+    if (Math.abs(along) <= Math.abs(across)) return 0;
+    const distance = vertical ? this.height : this.width;
+    const excess = vertical ? this.startY + dy - this.y : this.startX + dx - this.x;
+    return Math.abs(excess) > Math.min(110, Math.max(48, distance * 0.17)) ? Math.sign(excess) : 0;
   }
 
   setViewport(width: number, height: number): void {
@@ -43,9 +78,27 @@ export class ReaderZoom {
   }
 
   setImage(width: number, height: number): void {
-    if (width > 0 && height > 0 && this.aspect !== width / height) {
+    if (width > 0 && height > 0 && (this.aspect !== width / height || this.naturalWidth !== width)) {
+      this.naturalWidth = width;
       this.aspect = width / height;
       this.fit();
+    }
+  }
+
+  // A filter can finish during a pinch, or after the reader has panned away
+  // from the configured corner. Only the visible image bounds have changed.
+  setRenderedSize(width: number, height: number): void {
+    if (width <= 0 || height <= 0 || (this.naturalWidth === width && this.aspect === width / height)) return;
+    const zoom = this.scale / this.baseScale;
+    const beforeX = this.x;
+    const beforeY = this.y;
+    const oldScale = this.scale;
+    const moved = this.panned;
+    this.setImage(width, height);
+    if (zoom !== 1 || moved) {
+      this.panned = moved;
+      this.scale = Math.max(Math.min(1, this.baseScale), this.baseScale * zoom);
+      this.move(beforeX * this.scale / oldScale, beforeY * this.scale / oldScale);
     }
   }
 
@@ -54,7 +107,19 @@ export class ReaderZoom {
     // permanently crop its outer edges before the reader could pan to them.
     const ratio = this.width > 0 && this.height > 0 && this.aspect > 0 ?
       this.aspect * this.height / this.width : 1;
-    this.baseScale = this.fitContain ? 1 : Math.max(ratio, 1 / ratio);
+    if (this.scaling === '0' || (this.scaling === '' && !this.fitContain)) {
+      // Mode 0 also covers existing saved layouts. Fill just the page's slot,
+      // independent of source resolution, screen density or the other page.
+      this.baseScale = Math.max(ratio, 1 / ratio);
+    } else if (this.scaling === '1') {
+      this.baseScale = Math.max(1, 1 / ratio);
+    } else if (this.scaling === '2') {
+      this.baseScale = Math.max(1, ratio);
+    } else if (this.scaling === '4') {
+      this.baseScale = this.fixed;
+    } else {
+      this.baseScale = 1;
+    }
     this.reset();
   }
 
@@ -75,8 +140,9 @@ export class ReaderZoom {
   }
 
   pinch(factor: number, x: number, y: number): void {
-    this.scale = Math.min(this.baseScale * MAX_ZOOM, Math.max(this.baseScale, this.startScale * factor));
-    if (!this.isZoomed()) {
+    if (!Number.isFinite(factor) || factor <= 0 || !Number.isFinite(x) || !Number.isFinite(y)) return;
+    this.scale = Math.min(Math.max(1, this.baseScale) * MAX_ZOOM, Math.max(Math.min(1, this.baseScale), this.startScale * factor));
+    if (this.scale === this.baseScale) {
       this.reset();
       return;
     }
@@ -84,7 +150,7 @@ export class ReaderZoom {
   }
 
   doubleTap(x: number, y: number): void {
-    if (this.isZoomed()) {
+    if (this.scale !== this.baseScale) {
       this.reset();
     } else {
       this.beginPinch(x, y);
@@ -98,7 +164,8 @@ export class ReaderZoom {
   }
 
   pan(dx: number, dy: number): void {
-    if (this.isZoomed()) {
+    if (this.canPan()) {
+      this.panned = true;
       this.move(this.startX + dx, this.startY + dy);
     }
   }

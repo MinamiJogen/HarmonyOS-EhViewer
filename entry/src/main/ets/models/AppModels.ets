@@ -1,12 +1,12 @@
 export interface QuickLink {
   title: string;
-  description: string;
   url: string;
 }
 
 export interface BookmarkItem {
   title: string;
   url: string;
+  categoryLabel?: string;
 }
 
 export interface QuickSearchItem {

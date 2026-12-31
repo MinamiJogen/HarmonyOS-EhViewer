@@ -27,11 +27,11 @@ export function parseBookmarks(raw: string): BookmarkItem[] {
       .map((item: Record<string, Object>) => {
         const url = readObjectString(item, 'url', '');
         const title = readObjectString(item, 'title', url);
-        const bookmark: BookmarkItem = { title, url };
+        const bookmark: BookmarkItem = { title, url, categoryLabel: readObjectString(item, 'categoryLabel') };
         return bookmark;
       })
       .filter((item: BookmarkItem) => item.url.length > 0)
-      .slice(0, 24);
+      .slice(0, 10000);
   } catch (error) {
     return [];
   }
@@ -62,7 +62,7 @@ export function parseQuickSearches(raw: string, defaultAdvancedFlags: number): Q
         return quickSearch;
       })
       .filter((item: QuickSearchItem) => item.id.length > 0 && item.query.length > 0)
-      .slice(0, 20);
+      .slice(0, 10000);
   } catch (error) {
     return [];
   }

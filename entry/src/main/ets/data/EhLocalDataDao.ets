@@ -75,7 +75,7 @@ export class EhLocalDataDao {
         'current_page INTEGER, current_page_label TEXT, speed_bps REAL, remaining_seconds INTEGER, ' +
         "download_dir TEXT, error TEXT, page_errors TEXT, image_quality TEXT DEFAULT '')"
     );
-    await this.ensureDownloadImageQualityColumn();
+    await this.ensureTextColumn(DOWNLOAD_TABLE, 'image_quality');
     await this.store.executeSql(
       `CREATE TABLE IF NOT EXISTS ${QUICK_SEARCH_TABLE} (` +
         'quick_key TEXT PRIMARY KEY, ' +
@@ -98,8 +98,10 @@ export class EhLocalDataDao {
     await this.store.executeSql(
       `CREATE TABLE IF NOT EXISTS ${BOOKMARKS_TABLE} (` +
         'bookmark_key TEXT PRIMARY KEY, ' +
-        'title TEXT NOT NULL, url TEXT NOT NULL, site TEXT, gid INTEGER, saved_at TEXT NOT NULL, time INTEGER NOT NULL)'
+        'title TEXT NOT NULL, url TEXT NOT NULL, site TEXT, gid INTEGER, saved_at TEXT NOT NULL, ' +
+        "time INTEGER NOT NULL, category_label TEXT DEFAULT '')"
     );
+    await this.ensureTextColumn(BOOKMARKS_TABLE, 'category_label');
     await this.store.executeSql(
       `CREATE TABLE IF NOT EXISTS ${LOCAL_FAVORITES_TABLE} (` +
         'favorite_key TEXT PRIMARY KEY, ' +
@@ -150,26 +152,29 @@ export class EhLocalDataDao {
     );
   }
 
-  private async ensureDownloadImageQualityColumn(): Promise<void> {
-    let resultSet: relationalStore.ResultSet | undefined = undefined;
-    let hasImageQuality = false;
+  private async hasColumn(table: string, column: string): Promise<boolean> {
+    const resultSet = await this.store.querySql(`PRAGMA table_info(${table})`);
     try {
-      resultSet = await this.store.querySql(`PRAGMA table_info(${DOWNLOAD_TABLE})`);
       if (resultSet.goToFirstRow()) {
         do {
-          if (this.resultString(resultSet, 'name') === 'image_quality') {
-            hasImageQuality = true;
-            break;
+          if (this.resultString(resultSet, 'name') === column) {
+            return true;
           }
         } while (resultSet.goToNextRow());
       }
+      return false;
     } finally {
-      if (resultSet) {
-        resultSet.close();
-      }
+      resultSet.close();
     }
-    if (!hasImageQuality) {
-      await this.store.executeSql(`ALTER TABLE ${DOWNLOAD_TABLE} ADD COLUMN image_quality TEXT DEFAULT ''`);
+  }
+
+  private async ensureTextColumn(table: string, column: string): Promise<void> {
+    if (await this.hasColumn(table, column)) return;
+    try {
+      await this.store.executeSql(`ALTER TABLE ${table} ADD COLUMN ${column} TEXT DEFAULT ''`);
+    } catch (error) {
+      // Another page may have opened the same database and added the column first.
+      if (!(await this.hasColumn(table, column))) throw error as Error;
     }
   }
 
@@ -383,6 +388,7 @@ export class EhLocalDataDao {
       bookmark_key: item.url,
       title: item.title.length > 0 ? item.title : item.url,
       url: item.url,
+      category_label: item.categoryLabel || '',
       site: '',
       gid: 0,
       saved_at: savedAt,
@@ -463,7 +469,7 @@ export class EhLocalDataDao {
     let resultSet: relationalStore.ResultSet | undefined = undefined;
     try {
       resultSet = await this.store.querySql(
-        `SELECT title, url FROM ${BOOKMARKS_TABLE} ORDER BY time DESC LIMIT ${limit}`
+        `SELECT title, url, category_label FROM ${BOOKMARKS_TABLE} ORDER BY time DESC LIMIT ${limit}`
       );
       const items: BookmarkItem[] = [];
       if (resultSet.goToFirstRow()) {
@@ -474,6 +480,7 @@ export class EhLocalDataDao {
           }
           items.push({
             title: this.resultString(resultSet, 'title', url),
+            categoryLabel: this.resultString(resultSet, 'category_label'),
             url
           });
         } while (resultSet.goToNextRow());
@@ -485,6 +492,30 @@ export class EhLocalDataDao {
       if (resultSet) {
         resultSet.close();
       }
+    }
+  }
+
+  async mergeLibraryRecords(favorites: LocalGalleryRecord[], history: HistoryItem[], bookmarks: BookmarkItem[],
+    searches: QuickSearchItem[]): Promise<void> {
+    const ignore = relationalStore.ConflictResolution.ON_CONFLICT_IGNORE;
+    this.store.beginTransaction();
+    try {
+      for (const item of favorites) {
+        await this.store.insert(LOCAL_FAVORITES_TABLE, this.favoriteToBucket(item), ignore);
+      }
+      for (const item of history) {
+        await this.store.insert(HISTORY_TABLE, this.historyToBucket(item), ignore);
+      }
+      for (const item of bookmarks) {
+        await this.store.insert(BOOKMARKS_TABLE, this.bookmarkToBucket(item), ignore);
+      }
+      for (const item of searches) {
+        await this.store.insert(QUICK_SEARCH_TABLE, this.quickSearchToBucket(item), ignore);
+      }
+      this.store.commit();
+    } catch (error) {
+      this.store.rollBack();
+      throw new Error('合并中止，已回滚数据库变更');
     }
   }
 
@@ -669,6 +700,16 @@ export class EhLocalDataDao {
     const predicates = new relationalStore.RdbPredicates(HISTORY_TABLE);
     predicates.equalTo('history_key', this.historyKey(item));
     await this.store.delete(predicates);
+  }
+
+  async deleteHistoryItems(items: HistoryItem[]): Promise<void> {
+    // Keep each statement within SQLite's parameter limit, even on a full history page.
+    for (let index = 0; index < items.length; index += 500) {
+      const keys = items.slice(index, index + 500).map((item: HistoryItem): string => this.historyKey(item));
+      const predicates = new relationalStore.RdbPredicates(HISTORY_TABLE);
+      predicates.in('history_key', keys);
+      await this.store.delete(predicates);
+    }
   }
 
   async clearHistory(): Promise<void> {
@@ -951,6 +992,15 @@ export class EhLocalDataDao {
       this.downloadLabelToBucket(label),
       relationalStore.ConflictResolution.ON_CONFLICT_IGNORE
     );
+  }
+
+  async deleteDownloadLabel(label: string): Promise<void> {
+    if (label === DOWNLOAD_DEFAULT_LABEL) {
+      return;
+    }
+    const predicates = new relationalStore.RdbPredicates(DOWNLOAD_LABEL_TABLE);
+    predicates.equalTo('label', label);
+    await this.store.delete(predicates);
   }
 
   private parseDownloadPageErrors(raw: string): DownloadPageError[] {

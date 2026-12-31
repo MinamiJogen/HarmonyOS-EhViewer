@@ -24,6 +24,17 @@ bool readString(napi_env env, napi_value value, std::string &dest) {
     return dest.find('\0') == std::string::npos;
 }
 
+bool readLines(napi_env env, napi_value array, uint32_t limit, std::vector<std::string> &lines) {
+    uint32_t count = 0;
+    if (napi_get_array_length(env, array, &count) != napi_ok || count > limit) return false;
+    lines.resize(count);
+    for (uint32_t i = 0; i < count; ++i) {
+        napi_value value;
+        if (napi_get_element(env, array, i, &value) != napi_ok || !readString(env, value, lines[i])) return false;
+    }
+    return true;
+}
+
 void execute(napi_env, void *data) {
     auto *job = static_cast<Job *>(data);
     job->success = job->page.run();
@@ -53,20 +64,22 @@ void finish(napi_env env, napi_status status, void *data) {
 
 napi_value translate(napi_env env, napi_callback_info info) {
     auto job = std::make_unique<Job>();
-    size_t argc = 2;
-    napi_value args[2];
-    uint32_t count = 0;
-    if (active || napi_get_cb_info(env, info, &argc, args, nullptr, nullptr) != napi_ok || argc != 2 ||
-        !readString(env, args[0], job->page.model) ||
-        napi_get_array_length(env, args[1], &count) != napi_ok || count == 0 || count > 32) {
+    size_t argc = 3;
+    napi_value args[3];
+    if (active || napi_get_cb_info(env, info, &argc, args, nullptr, nullptr) != napi_ok || argc < 2 ||
+        !readString(env, args[0], job->page.model)) {
         napi_throw_error(env, nullptr, "Invalid or overlapping translation job");
         return nullptr;
     }
-    job->page.lines.resize(count);
-    for (uint32_t i = 0; i < count; ++i) {
-        napi_value value;
-        if (napi_get_element(env, args[1], i, &value) != napi_ok || !readString(env, value, job->page.lines[i])) {
-            napi_throw_type_error(env, nullptr, "Invalid source text");
+    if (!readLines(env, args[1], manga::Page::maxLines, job->page.lines) || job->page.lines.empty()) {
+        napi_throw_type_error(env, nullptr, "Invalid source text");
+        return nullptr;
+    }
+    if (argc == 3) {
+        napi_valuetype type;
+        if (napi_typeof(env, args[2], &type) != napi_ok ||
+            (type != napi_undefined && !readLines(env, args[2], manga::Page::maxPrevious, job->page.previous))) {
+            napi_throw_type_error(env, nullptr, "Invalid translation context");
             return nullptr;
         }
     }

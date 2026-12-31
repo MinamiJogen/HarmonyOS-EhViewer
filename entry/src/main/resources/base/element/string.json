@@ -1,5 +1,10 @@
 {
   "string": [
+    { "name": "nearby_transfer_reason", "value": "查找附近设备并通过 Wi-Fi 直连迁移资料库" },
+    { "name": "shortcut_search", "value": "搜索" },
+    { "name": "shortcut_downloads", "value": "下载" },
+    { "name": "shortcut_favorites", "value": "收藏夹" },
+    { "name": "shortcut_history", "value": "历史" },
     {
       "name": "module_desc",
       "value": "EhViewer app module"

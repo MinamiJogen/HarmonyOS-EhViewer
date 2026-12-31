@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
-import { dirname, join, relative } from 'node:path';
+import { dirname, extname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 
@@ -87,41 +87,73 @@ const branches = [...modeObserver.matchAll(branchPattern)].map((match) => ({
 assert.equal(branches.length, 2, 'Download-mode If must have distinct active and downloaded branches');
 assert.deepEqual(branches.map((branch) => branch.index), [0, 1]);
 
-for (const [branchIndex, mode, page] of [
-  [0, 'DOWNLOAD_VIEW_ACTIVE', 'ActivePage'],
-  [1, 'DOWNLOAD_VIEW_DOWNLOADED', 'DownloadedPage']
-]) {
-  const branch = branches.find((current) => current.index === branchIndex);
-  const constructorMatch = /\bnew\s+ContentTransition\s*\(\s*this\s*,\s*\{/.exec(branch.body);
-  assert.ok(constructorMatch, `Missing ContentTransition in ${mode} branch`);
-  const parameters = blockAt(branch.body,
-    constructorMatch.index + constructorMatch[0].lastIndexOf('{'));
-  assert.match(parameters, new RegExp(`\\bchangeKey\\s*:\\s*${mode}\\b`),
-    `${mode} must use its own fixed transition key`);
-  const contentMatch = /\bcontent\s*:\s*\(\s*\)\s*(?::\s*void\s*)?=>\s*\{/.exec(parameters);
-  assert.ok(contentMatch, `Missing content callback in ${mode} branch`);
-  const content = blockAt(parameters, contentMatch.index + contentMatch[0].lastIndexOf('{'));
-  assert.match(content, new RegExp(`this\\.${page}(?:\\.bind\\(this\\))?\\s*\\(\\s*\\)`),
-    `${mode} transition must render ${page}`);
-  assert.doesNotMatch(content, /\bif\s*\(|\bviewMode\b/,
-    'Transition content must not retain a nonreactive download-mode condition');
-  const otherPage = page === 'ActivePage' ? 'DownloadedPage' : 'ActivePage';
-  assert.doesNotMatch(content, new RegExp(`this\\.${otherPage}\\b`),
-    `${mode} transition must not render the other download page`);
+for (const [index, page] of ['ActivePage', 'DownloadedPage'].entries()) {
+  const body = branches[index].body.replaceAll('.bind(this)', '');
+  assert.deepEqual(body.match(/this\.(?:ActivePage|DownloadedPage)\(\)/g), ['this.' + page + '()']);
+  assert.doesNotMatch(body, /new ContentTransition\(/, 'Only the native pager animates a page switch');
 }
 
-function compiledMethod(name) {
-  const match = new RegExp(`(?:private\\s+)?${name}\\s*\\(`).exec(compiled);
-  assert.ok(match, `Missing compiled ${name}()`);
-  const opening = compiled.indexOf('{', match.index);
-  const signature = compiled.slice(match.index, opening).replace(/^private\s+/, '');
-  return `${signature}{${blockAt(compiled, opening)}}`;
+function compiledMethod(name, source = compiled) {
+  const match = new RegExp('^\\s*(?:private\\s+)?' + name + '\\s*\\(', 'm').exec(source);
+  assert.ok(match, 'Missing compiled ' + name + '()');
+  const opening = source.indexOf('{', match.index);
+  const signature = source.slice(match.index, opening).trimStart().replace(/^private\s+/, '');
+  return signature + '{' + blockAt(source, opening) + '}';
 }
+
+// Use the same compiled module for each page, even when several build variants are cached.
+const readSibling = name => readFileSync(join(dirname(compiledPath), '..', name + extname(compiledPath)), 'utf8');
+const library = compiledMethod('LibrarySection', readSibling('pages/Index'));
+const fine = compiledMethod('initialRender', readSibling('reader/translation/FineQueueView'));
+for (const [owner, shelf, tasks] of [
+  [library, 'DownloadQueueSection(DOWNLOAD_VIEW_DOWNLOADED)', 'DownloadQueueSection(DOWNLOAD_VIEW_ACTIVE)'],
+  [fine, 'CompletedPage()', 'ActivePage()']
+]) {
+  // The ArkUI compiler can emit a source comment between "new" and the constructor.
+  const start = owner.indexOf('QueuePager(this, {');
+  assert.notEqual(start, -1, 'Both queues must mount the shared native pager');
+  const params = blockAt(owner, owner.indexOf('{', start)).replaceAll('.bind(this)', '');
+  assert.match(params, /\bactive:/);
+  assert.match(params, /\bonSwitch:/);
+  for (const [key, page] of [['shelf', shelf], ['tasks', tasks]]) {
+    const slot = params.indexOf(key + ':');
+    assert.notEqual(slot, -1, 'Missing pager slot ' + key);
+    const body = blockAt(params, params.indexOf('{', slot));
+    assert.ok(body.includes('this.' + page), key + ' should always render ' + page);
+  }
+}
+
+const pager = compiledMethod('initialRender', readSibling('components/QueuePager')).replaceAll('.bind(this)', '');
+assert.match(pager, /Swiper\.create\(this\.controller\)/);
+assert.match(pager, /Swiper\.vertical\(false\)/);
+assert.match(pager, /Swiper\.loop\(false\)/);
+assert.match(pager, /Swiper\.indicator\(false\)/);
+assert.match(pager, /Swiper\.onChange\(/);
+assert.match(pager, /Swiper\.duration\(/);
+assert.match(pager, /Swiper\.curve\(/);
+const parts = pager.slice(pager.indexOf('Swiper.create('), pager.indexOf('Swiper.pop()')).split('Column.create(');
+assert.equal(parts.length, 3, 'Each queue needs two full-size pages');
+for (const [i, part] of parts.entries()) {
+  const widget = i === 0 ? 'Swiper' : 'Column';
+  for (const size of ['width', 'height']) {
+    assert.ok(part.includes(widget + '.' + size + "('100%')"), widget + ' must fill the viewport');
+  }
+}
+assert.match(parts[1], /this\.shelf\(\)/);
+assert.match(parts[2], /this\.tasks\(\)/);
 
 const buttonMethod = compiledMethod('TextActionButton');
 const labelMethod = compiledMethod('ActionButtonLabel');
 assert.match(buttonMethod, /Button\.backgroundColor\(primary\(\)/,
-  'Button color must resolve current state in its observed update');
+  'A content-area button needs a visible fill on every device');
+assert.doesNotMatch(buttonMethod, /Button\.systemMaterial\(|isImmersiveMaterialSupported/,
+  'Ordinary list buttons cannot depend on title-bar material support');
+const toolbarMethod = compiledMethod('LibraryBar');
+assert.match(toolbarMethod.replace(/\/\/[^\n]*/g, ''), /new\s+ImmersiveTitleSurface\(/,
+  'The scrolling toolbar needs a native title surface for search and management controls');
+assert.match(toolbarMethod, /this\.LibraryToolbar(?:\.bind\(this\))?\(\)/);
+assert.match(compiledMethod('LibraryToolbar'), /Search\.systemMaterial\(IMMERSIVE_SEARCH_FIELD_MATERIAL\)/);
+assert.match(compiledMethod('LibraryControls'), /Button\.systemMaterial\(/);
 assert.match(buttonMethod, /Button\.enabled\(enabled\(\)\)/,
   'Bulk-button availability must resolve current state in its observed update');
 assert.match(buttonMethod, /Button\.accessibilityText\(label\(\)\)/,
@@ -149,7 +181,10 @@ function nativeComponent(name) {
     }
   });
 }
+let supportsImmersion = true;
 const context = {
+  uiMaterial: { isImmersiveMaterialSupported: () => supportsImmersion },
+  Color: { Transparent: 'transparent' },
   ButtonType: { Normal: 'normal' }, Curve: { EaseOut: 'easeOut' },
   FlexAlign: { Center: 'center' }, FontWeight: { Medium: 'medium' },
   TextAlign: { Center: 'center' }, TransitionEffect: { IDENTITY: 'identity' },
@@ -214,30 +249,41 @@ host.TextActionButton(() => host.readState().symbol, () => host.readState().labe
 const initialButton = [...nativeNodes.values()].find((node) => node.component === 'Button');
 assert.ok(initialButton);
 const buttonId = initialButton.id;
-for (const state of [
-  { label: '暂停', symbol: 'pause', primary: false, enabled: true },
-  { label: '暂停', symbol: 'pause', primary: false, enabled: true }, // Progress-only update.
-  { label: '继续', symbol: 'play', primary: true, enabled: true },
-  { label: '重试', symbol: 'play', primary: true, enabled: false }
-]) {
-  const previousGenerations = host.labelGenerations;
-  const previousLabel = host.state.label;
-  host.state = state;
-  for (const id of [...host.dependencies]) if (host.callbacks.has(id)) host.runObserved(id);
-  const button = [...nativeNodes.values()].find((node) => node.component === 'Button');
-  const glyph = [...nativeNodes.values()].find((node) => node.component === 'SymbolGlyph');
-  const text = [...nativeNodes.values()].find((node) => node.component === 'Text');
-  assert.equal(button.id, buttonId, 'Command changes must retain the native Button');
-  assert.equal(button.values.get('accessibilityText')[0], state.label);
-  assert.equal(button.values.get('enabled')[0], state.enabled);
-  assert.equal(button.values.get('backgroundColor')[0] === '#C86B8C', state.primary);
-  assert.equal(glyph.values.get('create')[0], state.symbol);
-  assert.equal(text.values.get('create')[0], state.label);
-  if (state.label === previousLabel) {
-    assert.equal(host.labelGenerations, previousGenerations, 'Progress must not recreate the command label');
+for (const supported of [true, false]) {
+  supportsImmersion = supported;
+  for (const state of [
+    { label: '暂停', symbol: 'pause', primary: false, enabled: true },
+    { label: '暂停', symbol: 'pause', primary: false, enabled: true }, // Progress-only update.
+    { label: '继续', symbol: 'play', primary: true, enabled: true },
+    { label: '重试', symbol: 'play', primary: true, enabled: false }
+  ]) {
+    const previousGenerations = host.labelGenerations;
+    const previousLabel = host.state.label;
+    host.state = state;
+    for (const id of [...host.dependencies]) if (host.callbacks.has(id)) host.runObserved(id);
+    const button = [...nativeNodes.values()].find((node) => node.component === 'Button');
+    const glyph = [...nativeNodes.values()].find((node) => node.component === 'SymbolGlyph');
+    const text = [...nativeNodes.values()].find((node) => node.component === 'Text');
+    assert.equal(button.id, buttonId, 'Command changes must retain the native Button');
+    assert.equal(button.values.get('accessibilityText')[0], state.label);
+    assert.equal(button.values.get('enabled')[0], state.enabled);
+    const fill = button.values.get('backgroundColor')[0];
+    assert.equal(button.values.get('shadow')[0].radius, 0);
+    assert.notEqual(fill, context.Color.Transparent, 'Content controls cannot lose their fill on supported devices');
+    if (state.primary) {
+      assert.equal(fill, '#A85474', 'White primary text needs the brand background in both modes');
+    } else {
+      assert.ok(fill && typeof fill === 'object' && Number.isInteger(fill.id),
+        'Secondary action should use the system background color resource');
+    }
+    assert.equal(glyph.values.get('create')[0], state.symbol);
+    assert.equal(text.values.get('create')[0], state.label);
+    if (state.label === previousLabel) {
+      assert.equal(host.labelGenerations, previousGenerations, 'Progress must not recreate the command label');
+    }
   }
 }
 
 console.log(`PASS: ${relative(projectRoot, compiledPath)}`);
-console.log('Download mode uses reactive ArkUI If branches; each transition renders its fixed page.');
-console.log('SDK-generated control updates refresh command, symbol, color and enabled state without remounting the Button.');
+console.log('Both queue views use the native horizontal pager with independent shelf and task content.');
+console.log('The native search toolbar uses material and list actions retain readable fills in both device modes.');

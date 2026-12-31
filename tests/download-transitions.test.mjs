@@ -113,7 +113,7 @@ const runtimeHarnessSource = stripTypeScriptTypes(`(() => {
     ${runtimeFields.join('\n')}
     ${['downloadKey', 'isRuntimeStringArrayMarked', 'isDownloadKeyCancelled', 'isDownloadKeyRemoved',
       'isDownloadKeyRunningInCurrentProcess', 'isDownloadItemRunning', 'isDownloadItemQueued',
-      'effectiveDownloadViewMode', 'emptyNavigationMenuContent', 'downloadNavigationMenuContent'].map(pageMethod).join('\n')}
+      'effectiveDownloadViewMode', 'downloadedTaskCount', 'emptyNavigationMenuContent', 'downloadNavigationMenuContent'].map(pageMethod).join('\n')}
     captureRunningResolver() { return ${runtimeResolverBinding('isItemRunning')}; }
     captureQueuedResolver() { return ${runtimeResolverBinding('isItemQueued')}; }
   };
@@ -408,7 +408,7 @@ test('bulk availability follows actual running/pending tasks while paused and fa
   assert.equal(canPauseAll(harness.runtime), false);
 });
 
-test('the HDS title menu dispatches the bulk controls only on the active downloads view', () => {
+test('one HDS title menu groups shelf actions and switches to the bulk controls only on active downloads', () => {
   const paused = item({ gid: 1, status: 'paused' });
   const running = item({ gid: 2, status: 'downloading' });
   const harness = createQueue([paused, running]);
@@ -418,7 +418,24 @@ test('the HDS title menu dispatches the bulk controls only on the active downloa
   runtime.pauseAllDownloads = () => actions.push('pause-all');
 
   runtime.downloadViewMode = 'downloaded';
-  assert.equal(runtime.downloadNavigationMenuContent().value.length, 0);
+  assert.deepEqual(Array.from(runtime.downloadNavigationMenuContent().value, item => item.content.isEnabled),
+    [false, false, undefined]);
+  harness.replaceItems([paused, running, item({ gid: 3, status: 'complete' })]);
+  const completed = runtime.downloadNavigationMenuContent();
+  assert.equal(completed.maxCount, 3);
+  assert.deepEqual(Array.from(completed.value, item => item.content.label), ['筛选与排序', '管理', '资料库工具']);
+  assert.match(pageMethod('DownloadQueueSection'), /filterSignal: this\.downloadFilterSignal/);
+  assert.match(pageMethod('DownloadQueueSection'), /manageSignal: this\.downloadManageSignal/);
+  runtime.openUtility = key => actions.push(key);
+  runtime.downloadFilterSignal = 0;
+  runtime.downloadManageSignal = 0;
+  for (const { content } of completed.value) {
+    assert.notEqual(content.isEnabled, false);
+    content.action();
+  }
+  assert.equal(runtime.downloadFilterSignal, 1);
+  assert.equal(runtime.downloadManageSignal, 1);
+  assert.equal(actions.pop(), 'library');
   runtime.downloadViewMode = 'active';
   const menu = runtime.downloadNavigationMenuContent();
   assert.equal(menu.maxCount, 2);

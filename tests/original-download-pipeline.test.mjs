@@ -23,7 +23,7 @@ const indexSource = readFileSync(new URL('../entry/src/main/ets/pages/Index.ets'
 const receiptSource = readFileSync(new URL('../entry/src/main/ets/download/OriginalDownloadPages.ets', import.meta.url), 'utf8');
 const modelSource = readFileSync(new URL('../entry/src/main/ets/download/DownloadModels.ets', import.meta.url), 'utf8');
 const constantsSource = readFileSync(new URL('../entry/src/main/ets/constants/AppConstants.ets', import.meta.url), 'utf8');
-const androidHtml = readFileSync(new URL('../EhviewerAndroid/app/src/test/resources/com/hippo/ehviewer/client/parser/GalleryPageParserTest.html', import.meta.url), 'utf8');
+const androidHtml = readFileSync(new URL('./fixtures/gallery-page.html', import.meta.url), 'utf8');
 const pageUrl = 'https://e-hentai.org/s/49c9e58c17/1363978-10';
 const legacyEntry = 'https://e-hentai.org/fullimg.php?gid=1363978&amp;page=10&amp;key=qt2hwrx98a4';
 const modernEntry = 'https://e-hentai.org/fullimg/1363978/10/qt2hwrx98a4/10.png';
@@ -309,7 +309,7 @@ function assertCommittedOriginal(harness, result, index = 9, extension = 'png') 
   assert.equal(harness.requests.every((request) => request.callbacks.size === 0), true);
 }
 
-test('Android HTML follows fullimg redirect and commits an original PNG plus a real resumable receipt', async (t) => {
+test('the gallery download follows a fullimg redirect and commits an original PNG plus a real resumable receipt', async (t) => {
   const harness = createPipeline(t, { originalCookies: 'hath_session=fixture-session; Path=/; HttpOnly' });
   const result = await harness.download();
   assertCommittedOriginal(harness, result);

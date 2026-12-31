@@ -18,16 +18,17 @@ export struct GalleryPagerBar {
   }
 
   @Builder
-  private PagerButton(title: string, enabled: boolean, action: PagerAction): void {
+  private PagerButton(title: string, enabled: () => boolean, action: PagerAction): void {
     Button(title)
+      .buttonStyle(ButtonStyleMode.NORMAL)
       .layoutWeight(1)
       .height(28)
       .fontSize(12)
-      .fontColor(enabled ? '#2B2027' : '#9A7D8A')
-      .backgroundColor(enabled ? '#F8E4ED' : '#EEEEEE')
+      .fontColor(enabled() ? '#693A4F' : '#786470')
+      .backgroundColor(enabled() ? '#F8E4ED' : '#EEEEEE')
+      .borderRadius(14)
+      .enabled(enabled())
       .animation({ duration: 160, curve: Curve.EaseOut })
-      .borderRadius(8)
-      .enabled(enabled)
       .onClick(() => {
         action();
       });
@@ -36,10 +37,10 @@ export struct GalleryPagerBar {
   build() {
     if (this.anyEnabled()) {
       Row({ space: 8 }) {
-        this.PagerButton('首页', this.firstEnabled, this.onFirst);
-        this.PagerButton('上页', this.prevEnabled, this.onPrev);
-        this.PagerButton('下页', this.nextEnabled, this.onNext);
-        this.PagerButton('末页', this.lastEnabled, this.onLast);
+        this.PagerButton('首页', () => this.firstEnabled, this.onFirst);
+        this.PagerButton('上页', () => this.prevEnabled, this.onPrev);
+        this.PagerButton('下页', () => this.nextEnabled, this.onNext);
+        this.PagerButton('末页', () => this.lastEnabled, this.onLast);
       }
       .width('100%')
       .padding(12)

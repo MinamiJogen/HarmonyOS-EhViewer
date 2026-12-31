@@ -75,6 +75,7 @@ const harnessSource = stripTypeScriptTypes(`(() => {
       downloadRuntime.activeKey = activeKey;
       downloadRuntime.waitKeys = waitKeys;
     },
+    showTitles(): void { downloadRuntime.privateNotice = false; },
     tracking(key: string): object {
       return { id: downloadRuntime.notificationIds.get(key), label: downloadRuntime.notificationLabels.get(key),
         state: downloadRuntime.notificationStates.get(key), lastAt: downloadRuntime.notificationLastAt.get(key) };
@@ -322,6 +323,7 @@ test('progress changed during WantAgent creation updates the system notification
   const page = runtime.page();
   await page.startDownloadBackgroundTask();
   const systemId = runtime.background().notificationId;
+  runtime.showTitles();
   runtime.plans.agent.push(gate.promise);
   const publish = page.publishDownloadNotificationForItem(item(), true);
   await settle();
@@ -539,6 +541,7 @@ test('switching galleries updates one live service ID without cancelling the sha
   await page.syncDownloadRuntimeState(true);
   const systemId = runtime.background().notificationId;
   const cancellationsBeforeSwitch = runtime.calls.cancel.length;
+  runtime.showTitles();
   runtime.seed([item({ status: 'complete', downloaded: 100 }),
     item({ gid: 456, title: 'Next gallery', downloaded: 25 })], true, 'e-456');
   await page.syncDownloadRuntimeState(true);
@@ -765,3 +768,17 @@ for (const status of ['complete', 'failed', 'paused', 'waiting', 'deleted']) {
     assert.equal(runtime.notifications.size, 0);
   });
 }
+
+test('default private notification strips gallery metadata from live view and template', async () => {
+  const runtime = createRuntime();
+  const current = item({ title: 'secret-title', lastAction: 'secret-action', currentPageLabel: 'secret-page',
+    error: 'secret-error' });
+  runtime.seed([current], true, 'e-123');
+  const page = runtime.page();
+  await page.startDownloadBackgroundTask();
+  await page.publishDownloadNotificationForItem(current, true);
+  const request = runtime.calls.publish.at(-1);
+  assert.equal(request.content.systemLiveView.title, '画廊下载');
+  assert.doesNotMatch(JSON.stringify(request), /secret-/);
+  assert.equal(request.content.systemLiveView.progress.currentValue, 12);
+});

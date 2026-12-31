@@ -10,7 +10,7 @@ const read = file => readFileSync(new URL('../entry/src/main/ets/' + file, impor
 const layout = read('components/WaterfallLayout.ets');
 const page = read('pages/Index.ets');
 const constants = read('constants/AppConstants.ets').split('\n')
-  .filter(line => /^export const (NAV_|HOME_PAGE_|LIBRARY_|PAGE_SIDE_GUTTER)/.test(line)).join('\n');
+  .filter(line => /^export const (NAV_|MY_PAGE_FINE|HOME_PAGE_|LIBRARY_|PAGE_SIDE_GUTTER)/.test(line)).join('\n');
 const restore = page.match(/^    this\.waterfallLargeCards = this\.readBoolean\(.+;$/m)?.[0];
 assert.ok(restore, 'Read the saved mode during startup');
 
@@ -21,7 +21,7 @@ function pageMethod(name) {
   return page.slice(start, end + 4);
 }
 
-const methods = ['waterfallContentWidth', 'handleWaterfallPinch', 'keepWaterfallAnchor',
+const methods = ['waterfallContentWidth', 'currentWaterfallScroller', 'handleWaterfallPinch', 'keepWaterfallAnchor',
   'shouldLoadWaterfallByRemainingContent', 'normalizeScrollOffset', 'currentScrollerOffsetY',
   'currentGalleryListScroller', 'currentHomeScroller', 'currentSearchScroller', 'currentLibraryScroller',
   'hasVisibleNativeSubPage', 'readBoolean', 'writeValue'].map(pageMethod).join('\n');
@@ -29,7 +29,7 @@ const program = [
   layout, constants, page.match(/^const WATERFALL_LOAD_REMAINING_RATIO.*;$/m)[0],
   'class Index { restoreMode() {', restore, '}', methods, '}',
   '({ Index, standardWaterfallColumns, waterfallTemplate, waterfallCoverHeight, waterfallLargeCardsAfterPinch,',
-  'NAV_HOME, NAV_LIBRARY, NAV_SEARCH, HOME_PAGE_TOP, LIBRARY_DOWNLOADS, LIBRARY_FAVORITES, WATERFALL_LARGE_CARDS_KEY })'
+  'NAV_HOME, NAV_LIBRARY, NAV_SEARCH, NAV_SETTINGS, MY_PAGE_FINE, HOME_PAGE_TOP, LIBRARY_DOWNLOADS, LIBRARY_FAVORITES, WATERFALL_LARGE_CARDS_KEY })'
 ].join('\n').replace(/^export /gm, '');
 const api = vm.runInNewContext(stripTypeScriptTypes(program));
 
@@ -49,7 +49,8 @@ function createPage(store = new Map(), width = 600) {
   }
   Object.assign(index, {
     activeSection: api.NAV_HOME, nativeViewMode: 'list', pageViewportWidth: width, pageViewportHeight: 800,
-    homeScroller: scroller(), searchScroller: scroller(), libraryScroller: scroller(),
+    fineViewSelectedIndexes: [0],
+    homeScroller: scroller(), searchScroller: scroller(), libraryScroller: scroller(), fineShelfScroller: scroller(),
     getUIContext: () => ({ getUIObserver: () => observer }),
     settingsStore: {
       getSync: (key, fallback) => store.get(key) ?? fallback,
@@ -103,17 +104,19 @@ test('only deliberate changes persist, folding preserves the preference and rest
   assert.equal(createPage(store).waterfallLargeCards, false);
 });
 
-test('ranking, search, favorites and downloaded galleries anchor the same card in their outer Scroll', () => {
+test('ranking, search, favorites, downloaded and translated galleries keep the same pinch anchor', () => {
   for (const [section, panel, controller] of [
     [api.NAV_HOME, undefined, 'currentHomeScroller'],
     [api.NAV_SEARCH, undefined, 'currentSearchScroller'],
     [api.NAV_LIBRARY, api.LIBRARY_FAVORITES, 'currentLibraryScroller'],
-    [api.NAV_LIBRARY, api.LIBRARY_DOWNLOADS, 'currentLibraryScroller']
+    [api.NAV_LIBRARY, api.LIBRARY_DOWNLOADS, 'currentLibraryScroller'],
+    [api.NAV_SETTINGS, undefined, 'fineShelfScroller']
   ]) {
     const index = createPage();
     Object.assign(index, { activeSection: section, libraryPanel: panel, homePage: api.HOME_PAGE_TOP });
-    const outer = index[controller]();
-    assert.equal(index.currentGalleryListScroller(), outer);
+    if (section === api.NAV_SETTINGS) index.myPage = api.MY_PAGE_FINE;
+    const outer = section === api.NAV_SETTINGS ? index[controller] : index[controller]();
+    assert.equal(index.currentWaterfallScroller(), outer);
     const flow = {
       getItemIndex(x, y) { assert.equal(x, 160); assert.equal(y, 1250); return 12; },
       getItemRect(i) {
@@ -162,17 +165,21 @@ test('pagination uses the measured Scroll height, waits during requests and tole
   assert.equal(shouldLoad(), false);
 });
 
-test('all five entry points use the same pinch setting and scroll the native footer with content', () => {
-  assert.equal((page.match(/onPinch: this\.onWaterfallPinch,/g) || []).length, 5);
+test('all six entry points share pinch settings and only galleries and downloads have footers', () => {
+  assert.equal((page.match(/onPinch: this\.onWaterfallPinch,/g) || []).length, 6);
   assert.match(page, /gradientMask: \{ maskColor: Color\.Transparent, maskHeight: 0 \}/);
   for (const name of ['HomeGalleryPage', 'SearchResultsPage', 'FavoriteGalleryPage']) {
     const source = read('pages/gallery/' + name + '.ets');
     assert.match(source, /GalleryWaterfallView\(\{[\s\S]*largeCards: this\.largeCards,[\s\S]*onPinch: this\.onPinch,/);
     assert.doesNotMatch(source, /GalleryPagerBar\(\{/);
   }
-  for (const name of ['components/GalleryWaterfallView.ets', 'download/DownloadQueueView.ets']) {
+  for (const name of ['components/GalleryWaterfallView.ets', 'download/DownloadQueueView.ets', 'reader/translation/FineQueueView.ets']) {
     const source = read(name);
-    assert.match(source, /WaterFlow\(\{ scroller: this\.flowScroller, footer: this\./);
+    if (name === 'reader/translation/FineQueueView.ets') {
+      assert.match(source, /WaterFlow\(\{ scroller: this\.flowScroller \}\)/);
+    } else {
+      assert.match(source, /WaterFlow\(\{ scroller: this\.flowScroller, footer: this\./);
+    }
     assert.match(source, /height\(LayoutPolicy\.fixAtIdealSize\)/);
     assert.match(source, /enableScrollInteraction\(false\)/);
     assert.match(source, /PinchGesture\(\{ fingers: 2 \}\)/);

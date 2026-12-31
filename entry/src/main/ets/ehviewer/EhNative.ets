@@ -153,6 +153,7 @@ interface NativeGalleryIdentity {
 }
 
 export interface NativeGallerySummary {
+  isFavorited?: boolean;
   gid: number;
   token: string;
   title: string;
@@ -179,7 +180,13 @@ export interface NativeGalleryListResult {
   favoriteSlots?: NativeFavoriteSlot[];
 }
 
+export interface NativeGalleryVersion {
+  gid: number;
+  token: string;
+}
+
 export interface NativeGalleryDetail {
+  newerVersion?: NativeGalleryVersion;
   gid: number;
   token: string;
   title: string;
@@ -246,6 +253,7 @@ export interface NativeTopListEntry {
   gid: number;
   token: string;
   thumb: string;
+  categoryLabel?: string;
 }
 
 export interface NativeTopListEntryPageResult {
@@ -1087,6 +1095,37 @@ function gallerySummaryKey(gid: number, token: string): string {
   return `${gid}:${token.toLowerCase()}`;
 }
 
+function galleryTileStart(html: string, index: number): number {
+  // In the thumbnail layout the label and cover can be siblings of the title.
+  // Prefer the enclosing tile, falling back to the closest containing div.
+  let nearest = -1;
+  let depth = 0;
+  for (let start = html.lastIndexOf('<', index); start >= 0; start = html.lastIndexOf('<', start - 1)) {
+    if (html.startsWith('</div', start)) {
+      depth++;
+    } else if (html.startsWith('<div', start)) {
+      if (depth > 0) {
+        depth--;
+      } else {
+        if (nearest < 0) {
+          nearest = start;
+        }
+        const classes = /\sclass=["']([^"']+)["']/.exec(html.substring(start, html.indexOf('>', start)));
+        if (classes && hasClassToken(classes[1], 'gl1t')) {
+          return start;
+        }
+        if (classes && hasClassToken(classes[1], 'itg')) {
+          break;
+        }
+      }
+    }
+    if (start === 0) {
+      break;
+    }
+  }
+  return nearest;
+}
+
 function findGalleryInlineSegment(html: string, identity: NativeGalleryIdentity): string {
   const marker = `/${identity.gid}/${identity.token}`;
   const lowerHtml = html.toLowerCase();
@@ -1094,14 +1133,30 @@ function findGalleryInlineSegment(html: string, identity: NativeGalleryIdentity)
   if (index < 0) {
     return '';
   }
-  const rowStart = html.lastIndexOf('<tr', index);
-  const rowEnd = html.indexOf('</tr>', index);
-  if (rowStart >= 0 && rowEnd > index) {
-    return html.substring(rowStart, rowEnd + 5);
+  // A fixed-length slice can pick up a neighbouring gallery's category or cover.
+  const rowStart = lowerHtml.lastIndexOf('<tr', index);
+  const inRow = rowStart > lowerHtml.lastIndexOf('</tr', index);
+  const start = inRow ? rowStart : galleryTileStart(lowerHtml, index);
+  if (start < 0) {
+    return '';
   }
-  const itemStart = Math.max(0, html.lastIndexOf('<div', index));
-  const itemEnd = Math.min(html.length, index + 5000);
-  return html.substring(itemStart, itemEnd);
+  const end = findMatchingElementEnd(html, inRow ? 'tr' : 'div', html.indexOf('>', start) + 1);
+  if (end < 0) {
+    return '';
+  }
+  const segment = html.substring(start, end);
+  const links = new RegExp(DETAIL_LINK_PATTERN.source, 'gi');
+  let link = links.exec(segment);
+  if (!link) {
+    return '';
+  }
+  while (link) {
+    if (Number(link[2]) !== identity.gid || link[3].toLowerCase() !== identity.token.toLowerCase()) {
+      return '';
+    }
+    link = links.exec(segment);
+  }
+  return segment;
 }
 
 function extractFirstGroup(segment: string, pattern: RegExp): string {
@@ -1135,20 +1190,9 @@ function extractInlineThumb(segment: string): string {
 }
 
 function extractInlineCategory(segment: string): string {
-  const category = extractFirstGroup(segment, /<div[^>]+class=["'][^"']*\bcn\b[^"']*["'][^>]*>([\s\S]*?)<\/div>/i);
-  if (category.length > 0) {
-    return stripTags(category);
-  }
-  const knownCategories: string[] = [
-    'Doujinshi', 'Manga', 'Artist CG', 'Game CG', 'Western',
-    'Non-H', 'Image Set', 'Cosplay', 'Asian Porn', 'Misc'
-  ];
-  for (const item of knownCategories) {
-    if (segment.indexOf(`>${item}<`) >= 0 || segment.indexOf(`\t${item}`) >= 0) {
-      return item;
-    }
-  }
-  return '';
+  // Titles, tags and usernames can themselves be exact category names.
+  return extractInnerText(segment,
+    /<div\b[^>]*\sclass\s*=\s*["'](?:[^"']*\s)?(?:cn|cs)(?:\s[^"']*)?["'][^>]*>([\s\S]*?)<\/div\s*>/i);
 }
 
 function extractInlinePosted(segment: string): string {
@@ -1201,6 +1245,11 @@ function extractInlineTags(segment: string): string[] {
   return tags;
 }
 
+function inlineFavorite(segment: string, gid: number): boolean {
+  const badge = new RegExp(`<[^>]+id=["']posted_${gid}["'][^>]*>`, 'i').exec(segment);
+  return !!badge && /background-color:\s*rgba?\(/i.test(badge[0]);
+}
+
 function createInlineSummary(site: string, identity: NativeGalleryIdentity, html: string): NativeGallerySummary {
   const segment = findGalleryInlineSegment(html, identity);
   if (segment.length === 0) {
@@ -1214,6 +1263,7 @@ function createInlineSummary(site: string, identity: NativeGalleryIdentity, html
     title,
     titleJpn: '',
     thumb: extractInlineThumb(segment),
+    isFavorited: inlineFavorite(segment, identity.gid),
     categoryLabel: extractInlineCategory(segment),
     posted: extractInlinePosted(segment),
     uploader: extractInlineUploader(segment),
@@ -1231,6 +1281,7 @@ function mergeSummaryWithInline(summary: NativeGallerySummary, fallback: NativeG
     token: summary.token.length > 0 ? summary.token : fallback.token,
     title: summary.title.length > 0 ? summary.title : fallback.title,
     titleJpn: summary.titleJpn.length > 0 ? summary.titleJpn : fallback.titleJpn,
+    isFavorited: fallback.isFavorited,
     thumb: summary.thumb.length > 0 ? summary.thumb : fallback.thumb,
     categoryLabel: summary.categoryLabel.length > 0 ? summary.categoryLabel : fallback.categoryLabel,
     posted: summary.posted.length > 0 ? summary.posted : fallback.posted,
@@ -1239,7 +1290,8 @@ function mergeSummaryWithInline(summary: NativeGallerySummary, fallback: NativeG
     pages: summary.pages > 0 ? summary.pages : fallback.pages,
     simpleTags: summary.simpleTags.length > 0 ? summary.simpleTags : fallback.simpleTags,
     simpleLanguage: summary.simpleLanguage.length > 0 ? summary.simpleLanguage : fallback.simpleLanguage,
-    detailUrl: summary.detailUrl.length > 0 ? summary.detailUrl : fallback.detailUrl
+    // The HTML identity remains authoritative if the API omits or reorders a result.
+    detailUrl: fallback.detailUrl
   };
 }
 
@@ -2022,6 +2074,23 @@ function parseReaderPage(html: string, pageUrl: string): NativeGalleryImagePage 
   return page;
 }
 
+// Only the site's version banner establishes a relationship between two galleries.
+export function newestGalleryVersion(html: string, currentGid: number): NativeGalleryVersion | undefined {
+  const banner = /<div\b[^>]*\sid\s*=\s*["']gnd["'][^>]*>([\s\S]*?)<\/div\s*>/i.exec(html);
+  if (!banner) return undefined;
+  const links = /<a\b[^>]*\shref\s*=\s*["'](?:(?:https?:)?\/\/(?:e-hentai\.org|exhentai\.org))?\/g\/([1-9]\d*)\/([a-f0-9]{10})\/?(?:[?#][^"']*)?["']/gi;
+  let best: NativeGalleryVersion | undefined = undefined;
+  let match = links.exec(banner[1]);
+  while (match) {
+    const gid = Number(match[1]);
+    if (Number.isSafeInteger(gid) && gid > currentGid && (!best || gid > best.gid)) {
+      best = { gid, token: match[2] };
+    }
+    match = links.exec(banner[1]);
+  }
+  return best;
+}
+
 function mergeDetailHtml(base: NativeGalleryDetail, html: string, site: string): NativeGalleryDetail {
   const detail: NativeGalleryDetail = {
     gid: base.gid,
@@ -2059,7 +2128,7 @@ function mergeDetailHtml(base: NativeGalleryDetail, html: string, site: string):
   const title = extractInnerText(html, /id="gn"[^>]*>([\s\S]*?)<\/h1>/i);
   const titleJpn = extractInnerText(html, /id="gj"[^>]*>([\s\S]*?)<\/h1>/i);
   const coverMatch = /id="gd1"[\s\S]*?url\(([^)]+)\)/i.exec(html);
-  const categoryLabel = extractInnerText(html, /id="gdc"[\s\S]*?<div[^>]*class="(?:cn|cs)"[^>]*>([\s\S]*?)<\/div>/i);
+  const categoryLabel = extractInlineCategory(extractElementSegmentById(html, 'gdc'));
   const uploader = extractInnerText(html, /id="gdn"[^>]*>([\s\S]*?)<\/div>/i);
   const ratingLabel = extractInnerText(html, /id="rating_label"[^>]*>([\s\S]*?)<\/td>/i);
   const ratingCount = extractInnerText(html, /id="rating_count"[^>]*>([\s\S]*?)<\/span>/i) ||
@@ -2091,7 +2160,7 @@ function mergeDetailHtml(base: NativeGalleryDetail, html: string, site: string):
   if (coverMatch && coverMatch[1]) {
     detail.cover = EhUrl.normalize(site, coverMatch[1].replace(/['"]/g, ''));
   }
-  if (categoryLabel.length > 0) {
+  if (categoryLabel.length > 0 || detail.gid !== base.gid || detail.token.toLowerCase() !== base.token.toLowerCase()) {
     detail.categoryLabel = categoryLabel;
   }
   if (uploader.length > 0) {
@@ -2127,6 +2196,7 @@ function mergeDetailHtml(base: NativeGalleryDetail, html: string, site: string):
     }
   }
 
+  detail.newerVersion = newestGalleryVersion(html, detail.gid);
   const parentUrl = extractDetailHref(html, 'Parent', site);
   if (parentUrl.length > 0) {
     detail.parentUrl = parentUrl;
@@ -2993,7 +3063,7 @@ export class NativeEhClient {
         throw new Error('请求已取消');
       }
       const message = nativeRequestErrorMessage(error, 'Network request failed');
-      hilog.error(DOMAIN, LOG_TAG, 'Native text request failed. Url=%{public}s Cause=%{public}s', url, message);
+      hilog.error(DOMAIN, LOG_TAG, 'Native text request failed. Url=%{private}s Cause=%{private}s', url, message);
       throw new Error(message);
     } finally {
       try {
@@ -3144,10 +3214,6 @@ export class NativeEhClient {
     return parseGDataResponse(body, site, identities);
   }
 
-  private static topListEntryKey(gid: number, token: string): string {
-    return `${gid}:${token}`;
-  }
-
   private static collectTopListIdentities(detail: NativeTopListDetail): NativeGalleryIdentity[] {
     const identities: NativeGalleryIdentity[] = [];
     const seenKeys: string[] = [];
@@ -3157,7 +3223,7 @@ export class NativeEhClient {
           if (entry.gid <= 0 || entry.token.length === 0) {
             continue;
           }
-          const key = NativeEhClient.topListEntryKey(entry.gid, entry.token);
+          const key = gallerySummaryKey(entry.gid, entry.token);
           if (seenKeys.indexOf(key) >= 0) {
             continue;
           }
@@ -3174,19 +3240,20 @@ export class NativeEhClient {
   }
 
   private static applyTopListSummaries(detail: NativeTopListDetail, summaries: NativeGallerySummary[]): void {
-    const thumbMap: Record<string, string> = {};
+    const summaryMap: Record<string, NativeGallerySummary> = {};
     for (const summary of summaries) {
-      if (summary.gid <= 0 || summary.token.length === 0 || summary.thumb.length === 0) {
+      if (summary.gid <= 0 || summary.token.length === 0) {
         continue;
       }
-      thumbMap[NativeEhClient.topListEntryKey(summary.gid, summary.token)] = summary.thumb;
+      summaryMap[gallerySummaryKey(summary.gid, summary.token)] = summary;
     }
     for (const group of detail.groups) {
       for (const period of group.periods) {
         for (const entry of period.entries) {
-          const thumb = thumbMap[NativeEhClient.topListEntryKey(entry.gid, entry.token)];
-          if (thumb && thumb.length > 0) {
-            entry.thumb = thumb;
+          const summary = summaryMap[gallerySummaryKey(entry.gid, entry.token)];
+          if (summary) {
+            entry.categoryLabel = summary.categoryLabel;
+            entry.thumb = summary.thumb || entry.thumb;
           }
         }
       }
@@ -3506,6 +3573,27 @@ export class NativeEhClient {
     nextDetail.comments = parseGalleryComments(html, 0);
     nextDetail.hasMoreComments = false;
     return nextDetail;
+  }
+
+  public static async submitGalleryComment(site: string, detail: NativeGalleryDetail,
+    text: string, editId: number): Promise<void> {
+    if (!text.trim() || detail.gid <= 0 || (editId > 0 && !detail.comments.some(
+      (item: NativeGalleryComment): boolean => item.id === editId && item.editable))) {
+      throw new Error('评论内容或编辑权限无效');
+    }
+    const form: NativeFormField[] = editId > 0 ?
+      [{ name: 'commenttext_edit', value: text }, { name: 'edit_comment', value: String(editId) }] :
+      [{ name: 'commenttext_new', value: text }];
+    const html = await NativeEhClient.requestFormUrlEncoded(EhUrl.galleryComments(site, detail.gid, detail.token),
+      site, detail.detailUrl, form);
+    const failure = /<div[^>]*class=["'](?:d|error)["'][^>]*>\s*(?:<p>)?(?:<strong>)?((?:Error|You (?:must|cannot|can only)|Your comment)[^<]+)/i.exec(html);
+    if (failure) { throw new Error(stripTags(failure[1])); }
+    const comments = parseGalleryComments(html, 0);
+    if (!comments.some((item: NativeGalleryComment): boolean => item.editable &&
+      (editId > 0 ? item.id === editId : !detail.comments.some((old: NativeGalleryComment): boolean => old.id === item.id)) &&
+      item.body.replace(/\s+/g, '') === text.replace(/\s+/g, ''))) {
+      throw new Error('未能确认提交结果，请先刷新评论，避免重复发布');
+    }
   }
 
   public static async modifyFavorite(

@@ -1,0 +1,64 @@
+{
+  "shortcuts": [
+    {
+      "shortcutId": "shortcut_search",
+      "label": "$string:shortcut_search",
+      "icon": "$media:shortcut_search",
+      "wants": [
+        {
+          "bundleName": "com.shuyuan.ehentai",
+          "moduleName": "entry",
+          "abilityName": "EntryAbility",
+          "parameters": {
+            "ehShortcut": "search"
+          }
+        }
+      ]
+    },
+    {
+      "shortcutId": "shortcut_downloads",
+      "label": "$string:shortcut_downloads",
+      "icon": "$media:shortcut_downloads",
+      "wants": [
+        {
+          "bundleName": "com.shuyuan.ehentai",
+          "moduleName": "entry",
+          "abilityName": "EntryAbility",
+          "parameters": {
+            "ehShortcut": "downloads"
+          }
+        }
+      ]
+    },
+    {
+      "shortcutId": "shortcut_favorites",
+      "label": "$string:shortcut_favorites",
+      "icon": "$media:shortcut_favorites",
+      "wants": [
+        {
+          "bundleName": "com.shuyuan.ehentai",
+          "moduleName": "entry",
+          "abilityName": "EntryAbility",
+          "parameters": {
+            "ehShortcut": "favorites"
+          }
+        }
+      ]
+    },
+    {
+      "shortcutId": "shortcut_history",
+      "label": "$string:shortcut_history",
+      "icon": "$media:shortcut_history",
+      "wants": [
+        {
+          "bundleName": "com.shuyuan.ehentai",
+          "moduleName": "entry",
+          "abilityName": "EntryAbility",
+          "parameters": {
+            "ehShortcut": "history"
+          }
+        }
+      ]
+    }
+  ]
+}

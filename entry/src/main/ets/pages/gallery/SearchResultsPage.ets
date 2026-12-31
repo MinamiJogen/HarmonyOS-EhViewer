@@ -20,7 +20,7 @@ export struct SearchResultsPage {
   @Prop error: string = '';
   @Prop resultCount: string = '';
   @Prop listUrl: string = '';
-  @Prop emptyText: string = '没有搜索结果。换一个关键词再试。';
+  @Prop emptyText: string = '没有搜索结果';
   @Prop firstEnabled: boolean = false;
   @Prop prevEnabled: boolean = false;
   @Prop nextEnabled: boolean = false;
@@ -28,6 +28,7 @@ export struct SearchResultsPage {
   @Prop imageVersion: number = 0;
   @Prop contentWidth: number = 0;
   @Prop largeCards: boolean = false;
+  @Prop badges: Record<string, string> = {};
   onPinch: WaterfallPinchHandler = (_event: GestureEvent, _flow: Scroller): void => {};
   imageUrlForItem: GalleryImageResolver = (item: NativeGallerySummary): string => item.thumb;
   categoryColorForItem: GalleryCategoryColorResolver = (_category: string): string => '#607D8B';
@@ -92,6 +93,7 @@ export struct SearchResultsPage {
           imageVersion: this.imageVersion,
           contentWidth: this.contentWidth,
           largeCards: this.largeCards,
+          badges: this.badges,
           onPinch: this.onPinch,
           loading: this.loading,
           loadingMessage: this.loadingMessage,

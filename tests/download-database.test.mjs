@@ -31,7 +31,8 @@ assert.ok(schemaExpression, 'Missing production download-table schema');
 const methods = [
   'loadDownloadItems', 'galleryRecordFromResult', 'resultString', 'resultNumber',
   'normalizeDownloadStatus', 'parseDownloadPageErrors', 'readObjectString', 'readObjectNumber',
-  'downloadItemToBucket', 'downloadKey', 'ensureSchema', 'ensureDownloadImageQualityColumn',
+  'downloadItemToBucket', 'downloadKey', 'ensureSchema', 'hasColumn', 'ensureTextColumn',
+  'loadBookmarks', 'replaceBookmarks', 'bookmarkToBucket',
   'nowLabel', 'downloadLabelToBucket', 'upsertDownloadItem'
 ];
 const harnessSource = stripTypeScriptTypes(`(() => {
@@ -212,9 +213,40 @@ test('a new schema already contains the quality column and repeated initializati
   await dao.ensureSchema();
   await dao.ensureSchema();
   assert.equal(executions.some((sql) => /^ALTER TABLE downloads /i.test(sql)), false);
+  assert.equal(executions.some((sql) => /^ALTER TABLE bookmarks /i.test(sql)), false);
+  assert.equal(database.prepare('PRAGMA table_info(bookmarks)').all().filter((column) => column.name === 'category_label').length, 1);
   assert.equal(database.prepare('PRAGMA table_info(downloads)').all().filter((column) => column.name === 'image_quality').length, 1);
   assert.equal(results.filter((result) => result.sql === 'PRAGMA table_info(downloads)').length, 2);
   for (const result of results) assert.equal(result.closeCount, 1);
+});
+
+test('legacy bookmarks keep their titles and order with unknown categories, and new labels survive reload', async (t) => {
+  const { dao, database, executions, results } = createDatabase(t, []);
+  database.exec(`CREATE TABLE bookmarks (
+    bookmark_key TEXT PRIMARY KEY, title TEXT NOT NULL, url TEXT NOT NULL, site TEXT, gid INTEGER,
+    saved_at TEXT NOT NULL, time INTEGER NOT NULL
+  );
+  INSERT INTO bookmarks VALUES ('a','First','a','',0,'old',1), ('b','Non-H','b','',0,'old',2)`);
+  await dao.ensureSchema();
+  await dao.ensureSchema();
+  assert.equal(executions.filter(sql => /^ALTER TABLE bookmarks /i.test(sql)).length, 1);
+  const legacy = await dao.loadBookmarks(10);
+  assert.deepEqual(Array.from(legacy, item => [item.title, item.url, item.categoryLabel]),
+    [['Non-H', 'b', ''], ['First', 'a', '']]);
+  await dao.replaceBookmarks([
+    { title: 'A', url: 'new-a', categoryLabel: 'Non-H' }, { title: 'B', url: 'new-b', categoryLabel: 'Manga' },
+    { title: 'C', url: 'new-c' }, ...legacy
+  ]);
+  const loaded = await dao.loadBookmarks(10);
+  assert.deepEqual(Array.from(loaded, item => item.categoryLabel), ['Non-H', 'Manga', '', '', '']);
+  for (const result of results) assert.equal(result.closeCount, 1);
+});
+
+test('two pages opening a legacy bookmark table can both finish migration', async (t) => {
+  const { dao, database } = createDatabase(t, []);
+  database.exec('CREATE TABLE bookmarks (bookmark_key TEXT PRIMARY KEY, title TEXT, url TEXT, time INTEGER)');
+  await Promise.all([dao.ensureSchema(), dao.ensureSchema()]);
+  assert.equal(await dao.hasColumn('bookmarks', 'category_label'), true);
 });
 
 test('production upsert and load restore original and compressed choices independently across tasks and sites', async (t) => {

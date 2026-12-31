@@ -58,6 +58,9 @@ function fixture(raw = '') {
     const page = Object.assign(new Page(), {
       routeSearchUrl: '', clearMyNavigationPath: noop, hideSearchSuggestionOverlay: noop,
       toggleSite: noop, setNativeQuery: noop, searchNative: noop, toast: assert.fail,
+      refreshSessionSettings: noop, loadReaderSettings: noop, applyPendingDownloadRouteEvent: noop,
+      refreshReaderInput: noop, refreshHandoff: noop, consumeWorkspaceAction: noop,
+      loadLibrarySettings: noop, loadDownloadLibrarySettings: noop,
       refreshPrivacySettingsFromStore: noop, loadReaderProgressSettings: noop, refreshPersistedCookieState: noop,
       applyReaderWindowState: noop, syncDownloadStateFromDatabase: noop, updateDownloadStatePolling: noop,
       requireAppUnlockIfNeeded: noop

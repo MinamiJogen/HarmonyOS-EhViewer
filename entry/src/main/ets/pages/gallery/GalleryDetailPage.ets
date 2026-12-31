@@ -15,11 +15,6 @@ export type GalleryMetaLineFormatter = (label: string, value: string) => string;
 export struct GalleryDetailPage {
   @Prop detail: NativeGalleryDetail = createEmptyNativeGalleryDetail();
   @Prop detailRevision: number = 0;
-  @Prop metaLanguage: string = '';
-  @Prop metaVisible: string = '';
-  @Prop metaFileSize: string = '';
-  @Prop metaFavoriteCount: number = 0;
-  @Prop metaTorrentCount: number = 0;
   @Prop tagSearchTransitionQuery: string = '';
   @Prop imageVersion: number = 0;
   @Prop coverTransitionId: string = '';
@@ -40,7 +35,7 @@ export struct GalleryDetailPage {
   @BuilderParam commentsContent: () => void = this.EmptySlot;
   @BuilderParam previewPagerContent: () => void = this.EmptySlot;
   @BuilderParam previewStripContent: () => void = this.EmptySlot;
-  @BuilderParam metadataContent: () => void = this.MetadataBlock;
+  @BuilderParam metadataContent: () => void = this.EmptySlot;
 
   @Builder
   private EmptySlot(): void {
@@ -137,40 +132,13 @@ export struct GalleryDetailPage {
   }
 
   @Builder
-  private MetadataLine(label: string, value: string): void {
-    Row({ space: 8 }) {
-      Text(label)
-        .width(48)
-        .fontSize(12)
-        .fontColor('#9A7D8A')
-        .maxLines(1);
-      Text(value.length > 0 ? value : '-')
-        .layoutWeight(1)
-        .fontSize(13)
-        .fontColor('#4E3A45')
-        .maxLines(1);
-    }
-    .width('100%')
-    .alignItems(VerticalAlign.Center);
-  }
-
-  @Builder
-  private MetadataBlock(): void {
-    Column({ space: 7 }) {
-      this.MetadataLine('语言', this.metaLanguage);
-      this.MetadataLine('可见性', this.metaVisible);
-      this.MetadataLine('大小', this.metaFileSize);
-      this.MetadataLine('收藏数', `${this.metaFavoriteCount}`);
-      this.MetadataLine('Torrent', this.metaTorrentCount > 0 ? `${this.metaTorrentCount}` : '0');
-    }
-    .layoutWeight(1)
-    .alignItems(HorizontalAlign.Start);
-  }
-
-  @Builder
   private InfoActionBlock(): void {
     Row({ space: 12 }) {
-      this.metadataContent();
+      Column() {
+        this.metadataContent();
+      }
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start);
       if (this.detailRevision % 2 === 0) {
         this.actionsContent();
       } else {
@@ -181,7 +149,7 @@ export struct GalleryDetailPage {
     .padding(12)
     .backgroundColor('#FFFFFF')
     .borderRadius(8)
-    .alignItems(VerticalAlign.Center);
+    .alignItems(VerticalAlign.Top);
   }
 
   @Builder

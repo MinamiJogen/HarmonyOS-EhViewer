@@ -1,3 +1,4 @@
+import { IMMERSIVE_CONTROL_MATERIAL } from '../styles/ImmersiveMaterials';
 import { NativeGallerySummary } from '../ehviewer/EhNative';
 import { feedbackTransition } from '../styles/Transitions';
 import { GalleryPagerBar, PagerAction } from './GalleryPagerBar';
@@ -25,6 +26,7 @@ export struct GalleryWaterfallView {
   @Prop imageVersion: number = 0;
   @Prop contentWidth: number = 0;
   @Prop largeCards: boolean = false;
+  @Prop badges: Record<string, string> = {};
   onPinch: WaterfallPinchHandler = (_event: GestureEvent, _flow: Scroller): void => {};
   private readonly flowScroller: Scroller = new Scroller();
   @Prop loading: boolean = false;
@@ -119,7 +121,17 @@ export struct GalleryWaterfallView {
   private GalleryCard(item: NativeGallerySummary, index: number): void {
     Stack({ alignContent: Alignment.TopStart }) {
       Column({ space: 8 }) {
-        this.GalleryCover(item);
+        Stack({ alignContent: Alignment.BottomEnd }) {
+          this.GalleryCover(item);
+          if (this.badges[String(item.gid)]) {
+            Text(this.badges[String(item.gid)])
+              .fontSize(11).fontWeight(FontWeight.Medium).fontColor(Color.White)
+              .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+              .backgroundColor('#B32B2027').borderRadius(12)
+              .systemMaterial(IMMERSIVE_CONTROL_MATERIAL)
+              .margin(6).maxLines(2).transition(feedbackTransition());
+          }
+        }.width('100%')
 
         Text(item.title.length > 0 ? item.title : `${item.gid}`)
           .fontSize(14)
@@ -189,14 +201,16 @@ export struct GalleryWaterfallView {
   build() {
     if (this.items.length === 0) {
       Column({ space: 12 }) {
-        Text(this.emptyText)
-          .width('100%')
-          .fontSize(13)
-          .fontColor('#6F5964')
-          .padding(12)
-          .backgroundColor('#FFFFFF')
-          .borderRadius(8)
-          .transition(feedbackTransition());
+        if (this.emptyText.length > 0) {
+          Text(this.emptyText)
+            .width('100%')
+            .fontSize(13)
+            .fontColor('#6F5964')
+            .padding(12)
+            .backgroundColor('#FFFFFF')
+            .borderRadius(8)
+            .transition(feedbackTransition());
+        }
         this.GalleryFooter();
       }
       .width('100%');

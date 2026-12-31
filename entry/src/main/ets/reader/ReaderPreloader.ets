@@ -94,6 +94,11 @@ export class ReaderPreloader {
     return this.jobs.get(index)?.ready;
   }
 
+  // Translation can join an existing preload, but must never start a download.
+  public existing(index: number): Promise<ReaderResolvedPage> | undefined {
+    return this.jobs.get(index)?.result;
+  }
+
   public invalidate(index: number, displayUrl: string): ReaderResolvedPage | undefined {
     const ready = this.ready(index);
     if (ready && ready.displayUrl === displayUrl) {

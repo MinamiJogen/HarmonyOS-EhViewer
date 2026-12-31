@@ -33,7 +33,7 @@ const indexMethods = [
   'loadReaderPageImage', 'resolveReaderVirtualPage', 'handleReaderVirtualPageImageReady',
   'handleReaderVirtualPageImageError', 'handleReaderSwiperChange', 'activateReaderPageIndex',
   'showReaderPageByOffset', 'jumpNativeReader', 'canShiftNativeReaderBackward', 'canShiftNativeReaderForward',
-  'hasActiveReaderPage', 'cancelReaderPrefetchWindow', 'scheduleReaderPreloadWindow',
+  'hasActiveReaderPage', 'cancelReaderPrefetchWindow', 'scheduleReaderPreloadWindow', 'readerAutoPartnerPage',
   'refreshCacheMemoryAfterCleanup', 'runCachePolicyCleanup', 'emptyCacheCleanupResult', 'cacheFilesSize'
 ];
 const pageSource = view.slice(view.indexOf('struct ReaderImagePage {'));
@@ -49,7 +49,8 @@ const harness = stripTypeScriptTypes(`(() => {
   ${view.split('\n').filter(line => /^const READER_IMAGE_RENDER_/.test(line)).join('\n')}
   return {
     Reader: class {
-      manga = { reset() {} };
+      resetMangaPage() {}
+      queueMangaTranslation() {}
       readerPageDataSource = new ReaderPageDataSource();
       readerPreloader = new ReaderPreloader(i => this.loadReaderPageImage(i), 2);
       ${methods(index, indexMethods)}
@@ -66,9 +67,10 @@ const preview = i => ({ position: i, pageUrl: url(i), pageLabel: String(i + 1) }
 const page = i => ({ ...preview(i), pageIndex: i, imageUrl: 'small/' + i, originImageUrl: 'large/' + i });
 const batch = i => ({ items: Array.from({ length: 20 }, (_, j) => preview(i * 20 + j)), pageIndex: i, pageCount: 3 });
 function fixture({ start = 19, direction = '0', getBatch = batch, delayImage } = {}) {
-  const calls = { previews: [], html: [], files: [], reloads: 0, timers: [] };
+  const calls = { previews: [], html: [], files: [], reloads: 0, timers: [], fineClears: 0 };
   const files = new Map();
   const { Reader, Slot } = vm.runInNewContext(harness, {
+    clearFinePages: () => { calls.fineClears++; },
     ROUTE_NATIVE_READER: 'reader', ROUTE_NATIVE_DETAIL: 'detail', READER_PRELOAD_SIDE_COUNT: 5, CACHE_CATEGORY_READER: 'reader', CACHE_CATEGORY_GALLERY: 'gallery',
     CACHE_CATEGORY_IMAGE_SEARCH: 'search', clampNumber: (n, min, max) => Math.max(min, Math.min(n, max)),
     setTimeout(fn) { calls.timers.push(fn); return calls.timers.length; }, clearTimeout() {},
@@ -86,6 +88,7 @@ function fixture({ start = 19, direction = '0', getBatch = batch, delayImage } =
   });
   const reader = Object.assign(new Reader(), {
     nativeViewMode: 'reader', readerDirection: direction, nativeReaderPage: page(start),
+    readerLayout: { dual: false, continuous: false },
     nativeDetail: { gid: 5, detailUrl: 'fixture', pages: 60, previewPageCount: 3 },
     nativePreviewItems: batch(0).items, nativeAllPreviewItems: [], nativePreviewPageIndex: 0,
     nativePreviewPageCount: 3, nativeAllPreviewPageCount: 0, nativeAllPreviewLoadedPages: 0,
@@ -151,6 +154,28 @@ for (const direction of ['0', '1', '2']) {
   });
 }
 
+test('jump rejects invalid or unchanged input without silently clamping or reloading', async () => {
+  const { reader } = fixture({ start: 1 });
+  const feedback = [];
+  reader.toast = message => feedback.push(message);
+  reader.readerLayout = { continuous: false };
+  reader.readerSeekSignal = 0;
+  for (const value of ['', '0', '61', '1.5', '-1', '2e1', '2']) {
+    reader.readerJumpInput = value;
+    await reader.jumpNativeReader();
+    assert.equal(reader.nativeReaderPage.pageIndex, 1);
+    assert.equal(reader.readerSeekSignal, 0);
+  }
+  assert.equal(feedback.length, 7);
+  assert.match(feedback[0], /1 至 60/);
+  assert.match(feedback.at(-1), /第 2 页/);
+  reader.readerJumpInput = ' 23 ';
+  await reader.jumpNativeReader();
+  assert.equal(reader.nativeReaderPage.pageIndex, 22);
+  assert.equal(reader.readerJumpInput, '');
+  assert.equal(reader.readerSeekSignal, 1);
+});
+
 test('late preview completion cannot move a reader back after a jump or start off-window HTML', async () => {
   const pending = Promise.withResolvers();
   const { reader, calls } = fixture({ getBatch: i => i === 1 ? pending.promise : batch(i) });
@@ -173,7 +198,9 @@ test('late preview completion cannot move a reader back after a jump or start of
 test('late preview completion after route exit has no effect on the next gallery', async () => {
   const pending = Promise.withResolvers();
   const { reader, calls } = fixture({ getBatch: () => pending.promise });
+  assert.equal(calls.fineClears, 1, 'a source reload clears the old fine page cache');
   reader.cancelReaderPrefetchWindow();
+  assert.equal(calls.fineClears, 2, 'leaving clears the warmed pages');
   reader.nativeViewMode = 'detail';
   reader.nativeDetail.detailUrl = 'other';
   pending.resolve(batch(1));

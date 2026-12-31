@@ -19,7 +19,7 @@ export struct HomeGalleryPage {
   @Prop loading: boolean = false;
   @Prop loadingMessage: string = '正在加载图库...';
   @Prop error: string = '';
-  @Prop emptyText: string = '暂无首页数据。点击刷新或切换站点后会加载站点首页画廊。';
+  @Prop emptyText: string = '暂无画廊';
   @Prop itemKeyPrefix: string = 'home';
   @Prop firstEnabled: boolean = false;
   @Prop prevEnabled: boolean = false;
@@ -29,6 +29,7 @@ export struct HomeGalleryPage {
   @Prop loadingMinHeight: number = 112;
   @Prop contentWidth: number = 0;
   @Prop largeCards: boolean = false;
+  @Prop badges: Record<string, string> = {};
   onPinch: WaterfallPinchHandler = (_event: GestureEvent, _flow: Scroller): void => {};
   imageUrlForItem: GalleryImageResolver = (item: NativeGallerySummary): string => item.thumb;
   categoryColorForItem: GalleryCategoryColorResolver = (_category: string): string => '#607D8B';
@@ -78,6 +79,7 @@ export struct HomeGalleryPage {
           imageVersion: this.imageVersion,
           contentWidth: this.contentWidth,
           largeCards: this.largeCards,
+          badges: this.badges,
           onPinch: this.onPinch,
           loading: this.loading,
           loadingMessage: this.loadingMessage,

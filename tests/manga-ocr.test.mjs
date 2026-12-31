@@ -39,6 +39,58 @@ test('vertical Japanese columns run right to left and retain kanji-only fragment
   assert.equal(regions([line('ね', 420, 140, 30, 30), line('よ', 420, 101, 30, 30)])[0].text, 'よね');
 });
 
+test('one vertical sentence survives a block split regardless of OCR order', () => {
+  const right = line('元気', 800, 100, 40, 140);
+  const left = line('ですか？', 750, 110, 40, 200);
+  const expected = [{ x: 0.75, y: 0.05, width: 0.09, height: 0.105, text: '元気ですか？' }];
+  assert.deepEqual(regions([left], [right]), expected);
+  assert.deepEqual(regions([right], [left]), expected);
+  // The final short column in a centred balloon starts well below the first.
+  assert.equal(regions([line('なんだ', 800, 100, 40, 260)], [line('よ！', 750, 180, 40, 100)])[0].text,
+    'なんだよ！');
+});
+
+test('cross-block joining respects gaps, separate balloons, font sizes and non-CJK text', () => {
+  for (const [right, left] of [
+    [line('また', 800, 100, 40, 160), line('ねえ', 720, 110, 40, 150)],
+    [line('また', 800, 100, 40, 160), line('ねえ', 750, 210, 40, 150)],
+    [line('また', 800, 100, 40, 160), line('ねえ', 775, 110, 18, 150)],
+    [line('また？', 800, 100, 40, 160), line('ねえ', 750, 110, 40, 150)],
+    [line('OK', 800, 100, 40, 160), line('GO', 750, 110, 40, 150)]
+  ]) assert.equal(regions([right], [left]).length, 2);
+});
+
+test('a tentative join wider than the mask budget retains the original columns', () => {
+  const result = regions([line('おはよう', 720, 200, 120, 900)], [line('ございます', 570, 200, 120, 900)]);
+  assert.deepEqual(result.map(r => r.text), ['おはよう', 'ございます']);
+  assert.ok(result.every(r => r.width * r.height <= 0.1));
+});
+
+test('an overlapping ruby annotation cannot displace the main dialogue when reported first', () => {
+  const main = line('本当ですか？', 100, 100, 300, 90);
+  const ruby = line('ほんとう', 115, 105, 115, 25);
+  const expected = [{ x: 0.1, y: 0.05, width: 0.3, height: 0.045, text: '本当ですか？' }];
+  assert.deepEqual(regions([ruby], [main]), expected);
+  assert.deepEqual(regions([main], [ruby]), expected);
+});
+
+test('keep isolated Japanese questions and kanji dialogue on Japanese pages, skip Chinese-only pages', () => {
+  assert.equal(regions([line('大丈夫？', 100, 100, 140, 30)])[0].text, '大丈夫？');
+  assert.deepEqual(regions([line('明日', 700, 100, 40, 120)], [line('どうする？', 800, 460, 40, 220)])
+    .map(r => r.text), ['明日', 'どうする？']);
+  const chinese = [line('男子汉大丈夫！', 50, 50, 300, 40), line('明天见！', 200, 400, 160, 40),
+    line('我很好', 150, 900, 150, 40)];
+  assert.deepEqual(regions(chinese), []);
+  assert.deepEqual(regions(chinese, [line('ドン', 600, 200, 35, 100)]).map(r => r.text), ['ドン']);
+});
+
+test('Japanese dialogue follows top-to-bottom rows and reads across each row from the right', () => {
+  const first = line('あのね', 800, 160, 40, 160);
+  const second = line('なに？', 150, 100, 40, 180);
+  const third = line('いいよ', 700, 540, 40, 170);
+  assert.deepEqual(regions([third], [second], [first]).map(r => r.text), ['あのね', 'なに？', 'いいよ']);
+});
+
 test('clip skewed bounds, discard oversized, duplicate, empty, nonfinite and target-language regions', () => {
   const tilted = line('ハイ', -10, 1900, 110, 150);
   tilted.cornerPoints[1].y = 1880;

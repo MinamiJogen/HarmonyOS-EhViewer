@@ -3,6 +3,10 @@
     {
       "name": "start_window_background",
       "value": "#000000"
+    },
+    {
+      "name": "fine_model_selected",
+      "value": "#FFA9CA"
     }
   ]
 }
