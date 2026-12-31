@@ -9,7 +9,6 @@ export type GalleryStringResolver = (value: string) => string;
 export type GalleryRatingFormatter = (rating: number) => string;
 export type GalleryAction = () => void;
 export type GalleryTagAction = (namespace: string, tag: string) => void;
-export type GalleryMetaLineFormatter = (label: string, value: string) => string;
 
 @Component
 export struct GalleryDetailPage {
@@ -23,15 +22,13 @@ export struct GalleryDetailPage {
   formatRatingValue: GalleryRatingFormatter = (rating: number): string => {
     return rating > 0 ? rating.toFixed(1) : '暂无';
   };
-  metaLineFor: GalleryMetaLineFormatter = (label: string, value: string): string => `${label}：${value}`;
   onRead: GalleryAction = (): void => {};
   onOpenUploader: GalleryAction = (): void => {};
-  onOpenParent: GalleryAction = (): void => {};
+  onRate: GalleryAction = (): void => {};
   onTagSearch: GalleryTagAction = (_namespace: string, _tag: string): void => {};
 
   @BuilderParam actionsContent: () => void = this.EmptySlot;
   @BuilderParam statusContent: () => void = this.EmptySlot;
-  @BuilderParam favoritePanelContent: () => void = this.EmptySlot;
   @BuilderParam commentsContent: () => void = this.EmptySlot;
   @BuilderParam previewPagerContent: () => void = this.EmptySlot;
   @BuilderParam previewStripContent: () => void = this.EmptySlot;
@@ -115,9 +112,17 @@ export struct GalleryDetailPage {
           .onClick(() => {
             this.onOpenUploader();
           });
-        Text(`评分 ${this.formatRatingValue(this.detail.rating)} (${this.detail.ratingCount})`)
-          .fontSize(12)
-          .fontColor('#7C6470');
+        if (this.detail.apiUid >= 0 && this.detail.apiKey.length > 0) {
+          Button(`评分 ${this.formatRatingValue(this.detail.rating)} (${this.detail.ratingCount}) ›`,
+            { type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL })
+            .fontSize(12).fontColor('#A85474').height(32).padding(0)
+            .accessibilityText('提交评分')
+            .onClick(() => { this.onRate(); });
+        } else {
+          Text(`评分 ${this.formatRatingValue(this.detail.rating)} (${this.detail.ratingCount})`)
+            .fontSize(12)
+            .fontColor('#7C6470');
+        }
         Text(this.detail.posted.length > 0 ? this.detail.posted : '未知日期')
           .fontSize(11)
           .fontColor('#9A7D8A');
@@ -212,7 +217,6 @@ export struct GalleryDetailPage {
       this.HeaderBlock();
       this.InfoActionBlock();
       this.statusContent();
-      this.favoritePanelContent();
       this.TagsBlock();
       this.commentsContent();
       this.previewStripContent();

@@ -1,7 +1,7 @@
 {
   "name": "entry",
-  "version": "1.0.6",
-  "description": "Please describe the basic information.",
+  "version": "1.2.0",
+  "description": "EhViewer application for HarmonyOS",
   "main": "",
   "author": "",
   "license": "Apache-2.0",

@@ -8,7 +8,7 @@ const source = ['MangaRegions', 'MangaOcr'].map(name =>
   readFileSync(new URL('../entry/src/main/ets/reader/translation/' + name + '.ets', import.meta.url), 'utf8')
     .replace(/^import .*;$/gm, '').replace(/^export /gm, '')).join('\n');
 const run = new vm.Script(stripTypeScriptTypes(source +
-  '\n;({ fineRegions, mangaRegions, recognizeFinePage, recognizeFineAnchors, recognizeMangaPage })'));
+  '\n;({ fineRegions, mangaRegions, recognizeFineAnchors, recognizeMangaPage })'));
 const { fineRegions, mangaRegions } = run.runInNewContext();
 const uri = 'file:///downloads/hidden-title/one.jpg';
 const tick = () => new Promise(resolve => setImmediate(resolve));
@@ -25,9 +25,9 @@ test('fine OCR retains entire Han-only passages, giant titles, tiny marks and nu
     line('？！', 550, 1550, 32, 25), line(' ', 200, 1600, 25, 25)];
   const rows = regions(lines);
   assert.deepEqual(rows, [
-    { text, x: 0.05, y: 0.01, width: 0.9, height: 0.5 },
-    { text: '123', x: 0.01, y: 0.6, width: 0.002, height: 0.001 },
-    { text: '？！', x: 0.55, y: 0.775, width: 0.032, height: 0.0125 }
+    { text, x: 0.05, y: 0.01, width: 0.9, height: 0.5, vertical: false },
+    { text: '123', x: 0.01, y: 0.6, width: 0.002, height: 0.001, vertical: false },
+    { text: '？！', x: 0.55, y: 0.775, width: 0.032, height: 0.0125, vertical: false }
   ]);
   assert.equal(mangaRegions(result(lines).blocks, 1000, 2000).length, 0);
   const many = Array.from({ length: 280 }, (_, i) => [line(String(i), 600, i * 6, 5, 3)]);
@@ -39,7 +39,7 @@ test('groups neighboring English and Korean rows without merging similar rows in
     [line('world!', 110, 140, 110, 30), line('Hello', 100, 100, 130, 30)],
     [line('next', 100, 179, 130, 30)]);
   assert.deepEqual(rows.map(r => r.text), ['Hello world!', '안녕 하세요', 'next']);
-  assert.deepEqual(rows[0], { text: 'Hello world!', x: 0.1, y: 0.05, width: 0.13, height: 0.035 });
+  assert.deepEqual(rows[0], { text: 'Hello world!', x: 0.1, y: 0.05, width: 0.13, height: 0.035, vertical: false });
 });
 
 test('Japanese columns and fragmented glyphs read top-to-bottom and right-to-left, with conservative cross-block joins', () => {
@@ -48,8 +48,8 @@ test('Japanese columns and fragmented glyphs read top-to-bottom and right-to-lef
     [line('次の台詞', 350, 80, 40, 190)], [line('待', 710, 550, 30, 30)], [line('て', 710, 587, 30, 30)],
     [line('違う？', 800, 980, 40, 145)], [line('うん', 750, 990, 40, 160)]);
   assert.deepEqual(rows.map(r => r.text), ['元気ですか？', '次の台詞', '待て', '違う？', 'うん']);
-  assert.deepEqual(rows[0], { text: '元気ですか？', x: 0.75, y: 0.05, width: 0.09, height: 0.105 });
-  assert.deepEqual(rows[2], { text: '待て', x: 0.71, y: 0.275, width: 0.03, height: 0.0335 });
+  assert.deepEqual(rows[0], { text: '元気ですか？', x: 0.75, y: 0.05, width: 0.09, height: 0.105, vertical: true });
+  assert.deepEqual(rows[2], { text: '待て', x: 0.71, y: 0.275, width: 0.03, height: 0.0335, vertical: true });
 });
 
 test('deduplication needs both nearly identical bounds and identical text, preserving ruby and repeated dialogue', () => {
@@ -65,22 +65,24 @@ test('a one-glyph final line stays attached to its horizontal or vertical balloo
   assert.deepEqual(rows.map(row => row.text), ['そうだね', '違うんだよ']);
 });
 
-test('word geometry recovers missing line bounds, while nonempty text with no usable location is an error', () => {
+test('anchors recover missing line bounds from words and skip unlocated text without inventing coordinates', () => {
   const words = [line('Hi', 100, 50, 25, 18), line('there', 129, 52, 55, 18)];
   const box = { value: 'Hi there', cornerPoints: [], words };
-  const expected = [{ text: 'Hi there', x: 0.1, y: 0.025, width: 0.084, height: 0.01 }];
+  const expected = [{ text: 'Hi there', x: 0.1, y: 0.025, width: 0.084, height: 0.01, vertical: false }];
   assert.deepEqual(regions([box]), expected);
   assert.deepEqual(regions([{ ...box, value: '' }]), expected);
-  assert.throws(() => regions([{ ...box, words: [] }]));
-  assert.throws(() => regions([line('text', NaN, 20, 30, 40)]));
-  assert.throws(() => fineRegions({ value: 'text', blocks: [] }, 1000, 2000));
-  assert.throws(() => fineRegions({ blocks: [{ value: 'text', lines: [] }] }, 1000, 2000));
+  assert.deepEqual(regions([{ ...box, words: [] }]), []);
+  assert.deepEqual(regions([line('text', NaN, 20, 30, 40)]), []);
+  assert.equal(fineRegions({ value: 'text', blocks: [] }, 1000, 2000).length, 0);
+  assert.equal(fineRegions({ blocks: [{ value: 'text', lines: [] }] }, 1000, 2000).length, 0);
+  assert.throws(() => fineRegions({ blocks: null }, 1000, 2000));
+  assert.throws(() => fineRegions(result([box]), 0, 2000));
   assert.deepEqual(regions(), []);
   assert.deepEqual(regions([line('  ', 50, 50, 20, 30)]), []);
 });
 
 function fixture() {
-  const state = { log: [], waits: [], result: result([line('繫', 100, 80, 60, 40)]) };
+  const state = { log: [], result: result([line('繫', 100, 80, 60, 40)]) };
   const fail = stage => {
     state.log.push(stage);
     if (state.fail === stage || (state.badCleanup && ['release', 'bitmap', 'source', 'close'].includes(stage))) {
@@ -119,10 +121,7 @@ function fixture() {
     },
     async release() { fail('release'); if (state.hold) await state.hold; }
   };
-  const api = run.runInNewContext({
-    fileIo, image, textRecognition, canIUse: () => true,
-    setTimeout: (resume, delay) => { state.waits.push(delay); if (state.auto) resume(); else state.resume = resume; }
-  });
+  const api = run.runInNewContext({ fileIo, image, textRecognition, canIUse: () => true });
   return { ...api, state };
 }
 
@@ -165,15 +164,14 @@ test('reader alignment keeps the source direction of square merged groups and no
   ]);
 });
 
-test('reader alignment ignores missing and corrupted lines while strict source extraction still rejects them', async () => {
-  const { recognizeFineAnchors, recognizeFinePage, state } = fixture();
+test('reader alignment keeps usable neighbours of missing and corrupted lines', async () => {
+  const { recognizeFineAnchors, state } = fixture();
   const good = line('続き', 700, 100, 40, 140);
   state.result = result([line('欠落', NaN, 50, 10, 30), good, line('\ufffd', 650, 100, 40, 140)],
     [{value:'bad', cornerPoints:[], words:[]}], [null],
     [{value:'原文', cornerPoints:[], words:[line('原文', 250, 300, 110, 30)]}]);
   state.result.blocks.push({value:'unlocated', lines:[]});
   assert.deepEqual(structuredClone(await recognizeFineAnchors(uri)).map(r => r.text), ['続き','原文']);
-  await assert.rejects(recognizeFinePage(uri), /不完整/);
   state.result = {value:'bad',blocks:[{value:'broken'}]};
   assert.equal((await recognizeFineAnchors(uri)).length, 0);
 });
@@ -197,71 +195,64 @@ test('background anchors never queue behind OCR and a local request can follow e
   const other = recognizeMangaPage(uri);
   await assert.rejects(recognizeFineAnchors(uri), /稍后再试/);
   await other;
-  assert.deepEqual(state.waits, []);
   assert.equal(state.log.filter(item => item === 'open').length, 3);
 });
 
-test('fine pages use local downloads and direction detection, normalize by actual bitmap and distinguish blank pages', async () => {
-  const { recognizeFinePage, state } = fixture();
-  for (const path of ['file://docs/path', 'https://example.org', '/downloads/test', 'file:///cache/../bad', 'file:///x\0']) {
-    await assert.rejects(recognizeFinePage(path));
-  }
-  assert.deepEqual(state.log, []);
-  assert.deepEqual(structuredClone(await recognizeFinePage(uri)), [
+test('fine anchors normalize by the decoded bitmap and distinguish empty results from malformed OCR', async () => {
+  const { recognizeFineAnchors, state } = fixture();
+  assert.deepEqual(structuredClone(await recognizeFineAnchors(uri)), [
     { text: '繫', x: 0.1, y: 0.04, width: 0.06, height: 0.02 }
   ]);
   assert.equal(state.path, '/downloads/hidden-title/one.jpg');
   assert.equal(state.mode, 6);
   assert.equal(state.direction, true);
-  assert.equal(state.size.height, 4096);
+  assert.deepEqual(structuredClone(state.size), { width: 1581, height: 3162 });
   state.result = { value: '', blocks: [] };
-  assert.equal((await recognizeFinePage(uri)).length, 0);
-  state.result = { value: 'private SDK text', blocks: [] };
-  await assert.rejects(recognizeFinePage(uri), e => /不完整/.test(e.message) && !e.message.includes('private'));
+  assert.equal((await recognizeFineAnchors(uri)).length, 0);
+  state.result = { value: 'private SDK text', blocks: null };
+  await assert.rejects(recognizeFineAnchors(uri), e => /不完整/.test(e.message) && !e.message.includes('private'));
 });
 
-test('a fine request waits for the reader to finish releasing, while offline requests still fail fast', async () => {
-  const { recognizeFinePage, recognizeMangaPage, state } = fixture();
+test('a local request waits for the active alignment to release the engine before taking ownership', async () => {
+  const { recognizeFineAnchors, recognizeMangaPage, state } = fixture();
   let release;
   state.hold = new Promise(resolve => { release = resolve; });
-  const reading = recognizeMangaPage(uri);
+  const anchors = recognizeFineAnchors(uri);
   await tick();
   assert.equal(state.log.at(-1), 'release');
-  const fine = recognizeFinePage(uri);
-  assert.deepEqual(state.waits, [100]);
-  await assert.rejects(recognizeMangaPage(uri), /稍后再试/);
+  const local = recognizeMangaPage(uri);
+  await tick();
+  assert.equal(state.log.filter(item => item === 'open').length, 1);
   release();
-  await reading;
-  state.resume();
-  await fine;
+  await anchors;
+  await local;
   const cycle = ['open', 'decode', 'init', 'ocr', 'release', 'bitmap', 'source', 'close'];
   assert.deepEqual(state.log, [...cycle, ...cycle]);
 });
 
-test('busy timeout leaves the engine owner untouched and a later page can still succeed', async () => {
-  const { recognizeFinePage, state } = fixture();
+test('a busy engine rejects competing anchors and local OCR until the reader releases it', async () => {
+  const { recognizeFineAnchors, recognizeMangaPage, state } = fixture();
   let release;
   state.hold = new Promise(resolve => { release = resolve; });
-  state.auto = true;
-  const first = recognizeFinePage(uri);
+  const first = recognizeMangaPage(uri);
   await tick();
-  await assert.rejects(recognizeFinePage(uri), /稍后再试/);
-  assert.equal(state.waits.reduce((a, b) => a + b, 0), 5000);
+  await assert.rejects(recognizeFineAnchors(uri), /稍后再试/);
+  await assert.rejects(recognizeMangaPage(uri), /稍后再试/);
   assert.equal(state.log.filter(x => x === 'open').length, 1);
   release();
   await first;
-  assert.equal((await recognizeFinePage(uri)).length, 1);
+  assert.equal((await recognizeFineAnchors(uri)).length, 1);
 });
 
 test('recognition exceptions cannot become blank pages or leak filenames, even if releases throw', async () => {
   for (const stage of ['open', 'decode', 'init', 'ocr']) {
-    const { recognizeFinePage, state } = fixture();
+    const { recognizeFineAnchors, state } = fixture();
     state.fail = stage;
     state.badCleanup = true;
-    await assert.rejects(recognizeFinePage(uri), e => !/private|hidden-title|jpg|SDK/.test(e.message));
+    await assert.rejects(recognizeFineAnchors(uri), e => !/private|hidden-title|jpg|SDK/.test(e.message));
     if (stage === 'ocr') assert.deepEqual(state.log.slice(-4), ['release', 'bitmap', 'source', 'close']);
     state.fail = '';
     state.badCleanup = false;
-    assert.equal((await recognizeFinePage(uri)).length, 1);
+    assert.equal((await recognizeFineAnchors(uri)).length, 1);
   }
 });

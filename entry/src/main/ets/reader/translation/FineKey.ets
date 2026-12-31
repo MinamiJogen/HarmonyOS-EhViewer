@@ -30,10 +30,10 @@ function validKey(value: string): boolean {
   return value.length <= 1024 && /^[!-~]+$/.test(value) && !/^(?:sk-|key-)/i.test(value);
 }
 
-async function queryFineKey(type: asset.ReturnType): Promise<asset.AssetMap | undefined> {
+async function queryFineKey(): Promise<asset.AssetMap | undefined> {
   try {
     const query = fineKeyRecord();
-    query.set(asset.Tag.RETURN_TYPE, type);
+    query.set(asset.Tag.RETURN_TYPE, asset.ReturnType.ALL);
     const rows = await asset.query(query);
     return rows[0];
   } catch (error) {
@@ -44,10 +44,6 @@ async function queryFineKey(type: asset.ReturnType): Promise<asset.AssetMap | un
   }
 }
 
-export async function hasFineKey(): Promise<boolean> {
-  return !!await queryFineKey(asset.ReturnType.ATTRIBUTES);
-}
-
 export async function readFineKey(): Promise<string> {
   return (await readFineService()).key;
 }
@@ -55,7 +51,7 @@ export async function readFineKey(): Promise<string> {
 // Fetch the selection and key from the same asset snapshot. Older keys
 // have no model tag and default to the first eligible model on discovery.
 export async function readFineService(): Promise<FineService> {
-  const row = await queryFineKey(asset.ReturnType.ALL);
+  const row = await queryFineKey();
   if (!row) return { key: '', model: '' };
   const secret = row.get(asset.Tag.SECRET);
   if (secret instanceof Uint8Array) {

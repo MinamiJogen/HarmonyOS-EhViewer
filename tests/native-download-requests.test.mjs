@@ -4,7 +4,7 @@ import { stripTypeScriptTypes } from 'node:module';
 import test from 'node:test';
 import vm from 'node:vm';
 
-// Run the real native text request and metadata wrapper methods. Only HarmonyOS
+// Run the real native request and metadata wrapper methods. Only HarmonyOS
 // HTTP, cookie, and parser adapters are mocked; these are lifecycle regressions,
 // not device HTTP timing or ArkUI validation.
 // Node.js 22.13+: node --test tests/native-download-requests.test.mjs
@@ -38,7 +38,8 @@ const harnessSource = stripTypeScriptTypes(`(() => {
   ${productionFunction('nativeRequestErrorMessage')}
   class NativeEhClient {
     ${source.slice(constantsStart, constantsEnd)}
-    ${['requestText', 'fetchGalleryDetail', 'fetchGalleryPreviewPage', 'fetchReaderPage'].map(productionMethod).join('\n')}
+    ${['requestText', 'requestRawFormUrlEncoded', 'requestBinary', 'requestMultipart',
+      'fetchGalleryDetail', 'fetchGalleryPreviewPage', 'fetchReaderPage'].map(productionMethod).join('\n')}
   }
   return NativeEhClient;
 })()`);
@@ -60,7 +61,7 @@ function createNative({ rejectOnDestroy = true, throwOnRepeatedDestroy = true } 
   const client = vm.runInNewContext(harnessSource, {
     http: {
       RequestMethod: { GET: 'GET', POST: 'POST' },
-      HttpDataType: { STRING: 'string' },
+      HttpDataType: { STRING: 'string', ARRAY_BUFFER: 'arrayBuffer' },
       createHttp() {
         const pending = deferred();
         const request = {
@@ -305,7 +306,7 @@ test('legacy body argument remains valid and ordinary HTTP failures log and clea
   native.requests[0].pending.resolve({ responseCode: 503, result: 'Unavailable' });
   await rejection;
   assert.equal(native.errors.length, 1);
-  assert.equal(native.errors[0].at(-1), 'HTTP 503');
+  assert.deepEqual(native.errors[0], [0, 'EhNative', 'Native text request failed']);
   assert.equal(native.requests[0].destroyCount, 1);
 });
 
@@ -317,10 +318,32 @@ test('a genuine network failure with a live control logs normally and deregister
   native.requests[0].pending.reject(new Error('Connection refused'));
   await rejection;
   assert.equal(native.errors.length, 1);
-  assert.equal(native.errors[0].at(-1), 'Connection refused');
+  assert.deepEqual(native.errors[0], [0, 'EhNative', 'Native text request failed']);
   assert.equal(tracker.finished.length, 1);
   assert.equal(tracker.active.size, 0);
   assert.equal(native.requests[0].destroyCount, 1);
+});
+
+test('native request logs omit URLs, credentials, submitted fields and raw transport errors', async () => {
+  const url = 'https://e.example/g/42/012345abcd/?f_search=sensitive-search';
+  const referer = 'https://e.example/s/referrer-token';
+  const failure = `Cannot fetch ${url}, session=native, private-comment, private-image.jpg`;
+  for (const [kind, method, args] of [
+    ['text', 'requestText', ['POST', referer, 'private-comment']],
+    ['form', 'requestRawFormUrlEncoded', [referer, 'comment=private-comment']],
+    ['binary', 'requestBinary', [referer]],
+    ['multipart', 'requestMultipart', [referer, [{ name: 'image', filePath: '/private-image.jpg' }]]]
+  ]) {
+    const native = createNative();
+    const result = native.client[method](url, 'e', ...args);
+    const rejected = assert.rejects(result, { message: failure });
+    const request = native.requests[0];
+    assert.equal(request.calls[0].url, url);
+    request.pending.reject(new Error(failure));
+    await rejected;
+    assert.deepEqual(native.errors, [[0, 'EhNative', `Native ${kind} request failed`]]);
+    assert.equal(request.destroyCount, 1);
+  }
 });
 
 test('independent cancellation settles and deregisters even when native HTTP never settles', { timeout: 1000 }, async () => {

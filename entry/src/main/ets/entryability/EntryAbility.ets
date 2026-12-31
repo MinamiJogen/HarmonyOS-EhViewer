@@ -21,6 +21,7 @@ import {
 } from '../privacy/PrivacySettings';
 
 const DOMAIN = 0x0000;
+const LOG_TAG = 'EhEntry';
 const SETTINGS_STORE_NAME: string = 'ehviewer_harmony';
 
 const EH_CLOUDFLARE_HOSTS: string[] = [
@@ -146,7 +147,7 @@ export default class EntryAbility extends UIAbility {
       AppStorage.setOrCreate<string>(DOWNLOAD_ROUTE_TARGET_STORAGE_KEY, DOWNLOAD_ROUTE_ACTION_ACTIVE);
       AppStorage.setOrCreate<number>(DOWNLOAD_ROUTE_EVENT_STORAGE_KEY, Math.min(2147483647, currentEventId + 1));
     } catch (error) {
-      hilog.warn(DOMAIN, 'testTag', 'Failed to publish download route want. Cause: %{public}s', `${error}`);
+      hilog.warn(DOMAIN, LOG_TAG, 'Failed to publish download route');
     }
   }
 
@@ -159,7 +160,7 @@ export default class EntryAbility extends UIAbility {
     try {
       this.context.getApplicationContext().setColorMode(ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET);
     } catch (err) {
-      hilog.error(DOMAIN, 'testTag', 'Failed to set colorMode. Cause: %{public}s', JSON.stringify(err));
+      hilog.error(DOMAIN, LOG_TAG, 'Failed to set color mode');
     }
     try {
       webview.WebviewController.initializeWebEngine();
@@ -169,15 +170,13 @@ export default class EntryAbility extends UIAbility {
       this.clearCloudflareHostOverrides();
       this.configureEhHosts();
     } catch (err) {
-      hilog.error(DOMAIN, 'testTag', 'Failed to initialize web engine. Cause: %{public}s', JSON.stringify(err));
+      hilog.error(DOMAIN, LOG_TAG, 'Failed to initialize web engine');
     }
-    hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onCreate');
   }
 
   onNewWant(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     this.publishDownloadRouteWant(want);
     void workspaceBridge.receive(want, launchParam.launchReason === AbilityConstant.LaunchReason.CONTINUATION);
-    hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onNewWant');
   }
 
   onContinue(wantParam: Record<string, Object>): AbilityConstant.OnContinueResult {
@@ -211,13 +210,11 @@ export default class EntryAbility extends UIAbility {
       }
       const shuffledAddresses = this.shuffleAddresses(addresses);
       try {
-        void connection.addCustomDnsRule(host, shuffledAddresses).catch((error: Error) => {
-          hilog.warn(DOMAIN, 'testTag', 'Failed to add DNS rule for %{public}s. Cause: %{public}s',
-            host, `${error}`);
+        void connection.addCustomDnsRule(host, shuffledAddresses).catch(() => {
+          hilog.warn(DOMAIN, LOG_TAG, 'Failed to add DNS rule');
         });
       } catch (error) {
-        hilog.warn(DOMAIN, 'testTag', 'Failed to add DNS rule for %{public}s. Cause: %{public}s',
-          host, `${error}`);
+        hilog.warn(DOMAIN, LOG_TAG, 'Failed to add DNS rule');
       }
       try {
         webview.WebviewController.setHostIP(host, shuffledAddresses[0], 60 * 60 * 24);
@@ -237,13 +234,11 @@ export default class EntryAbility extends UIAbility {
       } catch (error) {
       }
       try {
-        void connection.removeCustomDnsRule(host).catch((error: Error) => {
-          hilog.warn(DOMAIN, 'testTag', 'Failed to remove DNS rule for %{public}s. Cause: %{public}s',
-            host, `${error}`);
+        void connection.removeCustomDnsRule(host).catch(() => {
+          hilog.warn(DOMAIN, LOG_TAG, 'Failed to remove DNS rule');
         });
       } catch (error) {
-        hilog.warn(DOMAIN, 'testTag', 'Failed to remove DNS rule for %{public}s. Cause: %{public}s',
-          host, `${error}`);
+        hilog.warn(DOMAIN, LOG_TAG, 'Failed to remove DNS rule');
       }
     }
   }
@@ -257,10 +252,6 @@ export default class EntryAbility extends UIAbility {
       result[swapIndex] = value;
     }
     return result;
-  }
-
-  onDestroy(): void {
-    hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onDestroy');
   }
 
   private async configureImmersiveMainWindow(windowStage: window.WindowStage): Promise<void> {
@@ -281,15 +272,14 @@ export default class EntryAbility extends UIAbility {
   private loadMainContent(windowStage: window.WindowStage): void {
     windowStage.loadContent('pages/Index', (err) => {
       if (err.code) {
-        hilog.error(DOMAIN, 'testTag', 'Failed to load the content. Cause: %{public}s', JSON.stringify(err));
+        hilog.error(DOMAIN, LOG_TAG, 'Failed to load main content');
         return;
       }
       try {
         ThemeControl.setDefaultTheme(new EhViewerTheme());
       } catch (themeError) {
-        hilog.warn(DOMAIN, 'testTag', 'Failed to apply theme. Cause: %{public}s', JSON.stringify(themeError));
+        hilog.warn(DOMAIN, LOG_TAG, 'Failed to apply theme');
       }
-      hilog.info(DOMAIN, 'testTag', 'Succeeded in loading the content.');
     });
   }
 
@@ -305,7 +295,7 @@ export default class EntryAbility extends UIAbility {
       this.settingsStore = preferences.getPreferencesSync(this.context, { name: SETTINGS_STORE_NAME });
       return this.settingsStore;
     } catch (error) {
-      hilog.warn(DOMAIN, 'testTag', 'Failed to load preferences. Cause: %{public}s', `${error}`);
+      hilog.warn(DOMAIN, LOG_TAG, 'Failed to load preferences');
       return undefined;
     }
   }
@@ -330,8 +320,8 @@ export default class EntryAbility extends UIAbility {
       .then(() => {
         this.windowPrivacyModeApplied = isPrivacyMode;
       })
-      .catch((error: Error) => {
-        hilog.warn(DOMAIN, 'testTag', 'Failed to set window privacy mode. Cause: %{public}s', `${error}`);
+      .catch(() => {
+        hilog.warn(DOMAIN, LOG_TAG, 'Failed to set window privacy mode');
       });
   }
 
@@ -351,7 +341,7 @@ export default class EntryAbility extends UIAbility {
         this.handleWindowStageEvent(event);
       });
     } catch (error) {
-      hilog.warn(DOMAIN, 'testTag', 'Failed to register window stage event. Cause: %{public}s', `${error}`);
+      hilog.warn(DOMAIN, LOG_TAG, 'Failed to register window stage event');
     }
   }
 
@@ -365,16 +355,14 @@ export default class EntryAbility extends UIAbility {
     } catch (error) {
       // Width-based breakpoints remain available without fold sensor support.
     }
-    // Main window is created, set main page for this ability
-    hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onWindowStageCreate');
     this.registerWindowStageEvents(windowStage);
 
     void this.configureImmersiveMainWindow(windowStage)
       .then(() => {
         this.loadMainContent(windowStage);
       })
-      .catch((error: Error) => {
-        hilog.warn(DOMAIN, 'testTag', 'Failed to configure immersive window. Cause: %{public}s', `${error}`);
+      .catch(() => {
+        hilog.warn(DOMAIN, LOG_TAG, 'Failed to configure immersive window');
         this.loadMainContent(windowStage);
       });
   }
@@ -389,22 +377,16 @@ export default class EntryAbility extends UIAbility {
     }
     workspaceBridge.detach();
     this.mainWindow = undefined;
-    // Main window is destroyed, release UI related resources
-    hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onWindowStageDestroy');
   }
 
   onForeground(): void {
-    // Ability has brought to foreground
     AppStorage.setOrCreate<boolean>('ehInBackground', false);
     this.applyWindowPrivacyMode(false);
-    hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onForeground');
   }
 
   onBackground(): void {
-    // Ability has back to background
     AppStorage.setOrCreate<boolean>('ehInBackground', true);
     this.applyWindowPrivacyMode(this.isBackgroundPreviewProtectionEnabled());
     this.setAppLockForegroundRequired(true);
-    hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onBackground');
   }
 }

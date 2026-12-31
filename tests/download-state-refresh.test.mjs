@@ -40,9 +40,9 @@ const fieldNames = [
   'localDao', 'downloadItems', 'downloadLabels', 'downloadWorkerRunning', 'downloadActiveKey',
   'downloadWaitKeys', 'downloadCancelKeys', 'downloadRemovedKeys', 'downloadStartRequestedKeys',
   'downloadRunGenerations', 'downloadPageTransferFractions', 'downloadActiveRequests', 'downloadPersistVersions',
-  'downloadRuntimeHeartbeatLastWriteAt', 'downloadQueueRevision', 'downloadManagerStatus',
+  'downloadQueueRevision', 'downloadManagerStatus',
   'downloadStateLoadSerial', 'downloadStateLoading',
-  'downloadRuntimeItemsJson', 'downloadRuntimeActiveKey', 'downloadRuntimeWorkerRunning', 'downloadRuntimeRevision'
+  'downloadRuntimeItemsJson', 'downloadRuntimeWorkerRunning', 'downloadRuntimeRevision'
 ];
 const fields = fieldNames.map((name) => {
   const field = source.split('\n').find((line) =>
@@ -57,7 +57,7 @@ const methods = [
   'recoverInterruptedDownloads', 'refreshDownloadManagerStatusFromState',
   'downloadKey', 'toDownloadItem', 'cloneDownloadItem', 'normalizeDownloadStatus', 'downloadUsesOriginalImage',
   'ensureDownloadRuntimeStorageDefaults', 'runtimeStringArray', 'updateRuntimeStringArray', 'isRuntimeStringArrayMarked',
-  'publishDownloadRuntimeStorage', 'writeDownloadRuntimeHeartbeat', 'runtimeDownloadItemsSnapshot',
+  'publishDownloadRuntimeStorage', 'runtimeDownloadItemsSnapshot',
   'findDownloadItem', 'findDownloadItemByKey', 'sharedDownloadItemByKey', 'downloadItemsSource', 'downloadDisplayItem',
   'isDownloadKeyCancelled', 'isDownloadKeyRemoved', 'markDownloadKeyRemoved', 'filterRemovedDownloadItems',
   'isDownloadKeyRunningInCurrentProcess', 'activeDownloadRuntimeKey', 'isDownloadItemRunning', 'isDownloadItemQueued',
@@ -129,7 +129,6 @@ function createRuntime() {
   });
   const links = {
     downloadRuntimeItemsJson: 'download_runtime_items_snapshot',
-    downloadRuntimeActiveKey: 'download_runtime_active_key',
     downloadRuntimeWorkerRunning: 'download_runtime_worker_running',
     downloadRuntimeRevision: 'download_runtime_revision'
   };
@@ -387,6 +386,23 @@ test('bootstrap falls back to preference tasks without reviving removals or merg
   assert.equal(bootstrap.findDownloadItemByKey('e-321').downloaded, 9);
   assert.equal(bootstrap.findDownloadItemByKey('e-789'), undefined);
   assert.equal(runtime.persistence.some((current) => current.gid === 789), false);
+});
+
+test('cold recovery persists the queue without refreshing obsolete worker or migration preferences', async () => {
+  const runtime = createRuntime();
+  runtime.preferences.set('download_items', JSON.stringify([item({ status: 'downloading', downloaded: 41 })]));
+  const obsolete = new Map([
+    ['download_runtime_active_key', 'e-123'], ['download_runtime_worker_running', true],
+    ['download_runtime_heartbeat_at', Date.now()], ['download_items_migrated_to_rdb', false]
+  ]);
+  for (const [key, value] of obsolete) runtime.preferences.set(key, value);
+  const page = runtime.page();
+  await page.loadDownloadState();
+  await runtime.flushPersistence();
+  assert.equal(page.findDownloadItemByKey('e-123').status, 'paused');
+  assert.equal(runtime.persistence.at(-1).downloaded, 41);
+  assert.equal(JSON.parse(runtime.preferences.get('download_items'))[0].status, 'paused');
+  for (const [key, value] of obsolete) assert.equal(runtime.preferences.get(key), value);
 });
 
 for (const source of ['database', 'preferences']) {

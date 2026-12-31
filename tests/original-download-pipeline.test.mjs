@@ -68,7 +68,7 @@ const domains = nativeSource.split('\n').filter((line) => /^  static readonly DO
 const registryField = indexSource.split('\n').find((line) => /private (?:readonly )?downloadActiveRequests\s*:/.test(line));
 assert.ok(registryField);
 const methods = [
-  'downloadKey', 'findDownloadIndex', 'currentDownloadRunGeneration', 'runtimeStringArray',
+  'downloadKey', 'currentDownloadRunGeneration', 'runtimeStringArray',
   'isRuntimeStringArrayMarked', 'isDownloadKeyCancelled', 'isDownloadKeyRemoved',
   'shouldStopDownload', 'assertDownloadRunActive', 'registerDownloadActiveRequest',
   'unregisterDownloadActiveRequest', 'createDownloadRequestControl', 'ensureLocalDirectory',

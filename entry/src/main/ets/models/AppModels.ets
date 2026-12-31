@@ -67,15 +67,6 @@ export interface ReaderImageCacheEntry {
   cachedAt: number;
 }
 
-export interface ReaderAdjacentState {
-  pageUrl: string;
-  pageLabel: string;
-  pageIndex: number;
-  displayUrl: string;
-  loading: boolean;
-  error: string;
-}
-
 export interface GalleryImageCacheEntry {
   key: string;
   sourceUrl: string;
@@ -95,12 +86,6 @@ export interface CacheCleanupResult {
   scannedBytes: number;
   removedBytes: number;
   removedFiles: number;
-}
-
-export interface FavoriteFilterOption {
-  filter: number;
-  name: string;
-  count: number;
 }
 
 export interface SearchModeOption {

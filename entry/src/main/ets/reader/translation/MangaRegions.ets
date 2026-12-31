@@ -184,8 +184,8 @@ export function mangaRegions(blocks: textRecognition.TextBlock[], width: number,
   return selectRegions(result, verticalKana);
 }
 
-// Full-book translation has no image fallback. Preserve every script, isolated
-// number and punctuation mark, and use word coordinates if a line box is lost.
+// Alignment can use any script, isolated numbers and punctuation as anchors.
+// Fall back to word coordinates when a line box is missing.
 function fineLine(line: textRecognition.TextLine, block: number, width: number, height: number): LineBox | undefined {
   let text = line.value.trim();
   if (!text && line.words) {
@@ -204,9 +204,7 @@ function fineLine(line: textRecognition.TextLine, block: number, width: number, 
       for (const point of word.cornerPoints) points.push(point);
     }
   }
-  const fallback = pointBounds(text, points, block, width, height, 0);
-  if (!fallback) throw new Error('文字位置无效');
-  return fallback;
+  return pointBounds(text, points, block, width, height, 0);
 }
 
 function repeatedLine(a: LineBox, b: LineBox): boolean {
@@ -242,8 +240,7 @@ function fineRegion(box: LineBox, width: number, height: number): MangaRegion {
     height: (box.bottom - box.top) / height, text: box.text };
 }
 
-export function fineRegions(ocr: textRecognition.TextRecognitionResult, width: number, height: number,
-  joinSingles: boolean = true, anchors: boolean = false): MangaRegion[] {
+export function fineRegions(ocr: textRecognition.TextRecognitionResult, width: number, height: number): MangaRegion[] {
   if (!Array.isArray(ocr.blocks) || !Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
     throw new Error('文字识别结果无效');
   }
@@ -254,23 +251,18 @@ export function fineRegions(ocr: textRecognition.TextRecognitionResult, width: n
   let rightFirst = false;
   for (let i = 0; i < ocr.blocks.length; i++) {
     const block = ocr.blocks[i];
-    if (anchors && (!block || !Array.isArray(block.lines))) continue;
+    if (!block || !Array.isArray(block.lines)) continue;
     const horizontal: LineBox[] = [];
     const singles: LineBox[] = [];
-    let located = false;
     for (const line of block.lines) {
       let box: LineBox | undefined;
       try {
         box = fineLine(line, i, width, height);
-      } catch (error) {
-        // Reader alignment is best effort. A bad line cannot invalidate its
-        // neighbours. Source extraction for translation remains strict.
-        if (anchors) continue;
-        throw error as Error;
+      } catch (_) {
+        // A malformed OCR line cannot invalidate neighbouring anchors.
+        continue;
       }
-      if (!box) continue;
-      if (anchors && /[\ufffd\u0000-\u0008]/.test(box.text)) continue;
-      located = true;
+      if (!box || /[\ufffd\u0000-\u0008]/.test(box.text)) continue;
       const matches: LineBox[] = seen.get(box.text) ?? [];
       const locatedBox = box;
       if (matches.some((item: LineBox) => repeatedLine(item, locatedBox))) continue;
@@ -283,13 +275,11 @@ export function fineRegions(ocr: textRecognition.TextRecognitionResult, width: n
         if (HAN.test(box.text)) rightFirst = true;
         columns.push(columnBox(box));
       } else if (box.text.length === 1 && h >= w * 0.65 && (KANA.test(box.text) || HAN.test(box.text))) {
-        if (joinSingles) singles.push(box);
-        else characters.push(box);
+        singles.push(box);
       } else {
         horizontal.push(box);
       }
     }
-    if (!anchors && !located && block.value?.trim()) throw new Error('缺少文字位置');
     // A square glyph may also be the short final line of a longer balloon.
     for (const single of singles) {
       const column = columnBox(single);
@@ -303,7 +293,7 @@ export function fineRegions(ocr: textRecognition.TextRecognitionResult, width: n
     }
     for (const lines of groupLines(horizontal)) {
       const region = fineRegion(joinedBox(lines), width, height);
-      if (anchors && region.text.length > 1) region.vertical = false;
+      if (region.text.length > 1) region.vertical = false;
       result.push(region);
     }
   }
@@ -324,10 +314,9 @@ export function fineRegions(ocr: textRecognition.TextRecognitionResult, width: n
       height: (box.right - box.left) / height, text: box.text };
     // Preserve the direction of the individual columns. Their union can
     // become square or even wide when a balloon contains several columns.
-    if (anchors && region.text.length > 1) region.vertical = true;
+    if (region.text.length > 1) region.vertical = true;
     result.push(region);
   }
-  if (!anchors && !result.length && ocr.value?.trim()) throw new Error('缺少文字位置');
   result.sort((a: MangaRegion, b: MangaRegion) => a.y - b.y);
   const ordered: MangaRegion[] = [];
   for (let first = 0; first < result.length;) {

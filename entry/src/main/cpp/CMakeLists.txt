@@ -1,6 +1,13 @@
 cmake_minimum_required(VERSION 3.24)
 project(mangamt LANGUAGES C CXX)
 
+if(CMAKE_SYSTEM_NAME STREQUAL "OHOS")
+    # Keep __FILE__ and diagnostics in both the bridge and fetched dependencies
+    # independent of the build machine, including out-of-tree builds.
+    add_compile_options("-ffile-prefix-map=${CMAKE_CURRENT_BINARY_DIR}=build"
+                        "-ffile-prefix-map=${CMAKE_CURRENT_SOURCE_DIR}=src")
+endif()
+
 # Only the CPU inference library is needed. No servers, network tools or model
 # downloads are built into the reader. An archive can be pre-seeded for offline builds.
 include(FetchContent)

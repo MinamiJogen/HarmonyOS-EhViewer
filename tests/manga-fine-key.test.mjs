@@ -11,7 +11,7 @@ const manager = read('MangaModelManager');
 const card = manager.slice(manager.indexOf('struct FineServiceCard'));
 const handlers = card.slice(card.indexOf('  aboutToAppear('), card.indexOf('  @Builder'));
 const script = new vm.Script(stripTypeScriptTypes(keyModule +
-  '\n;({ hasFineKey, readFineKey, readFineService, fineModelLabel, saveFineModel, saveFineKey, removeFineKey, Card: class { ' + handlers + ' } })'));
+  '\n;({ readFineKey, readFineService, fineModelLabel, saveFineModel, saveFineKey, removeFineKey, Card: class { ' + handlers + ' } })'));
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
@@ -65,14 +65,14 @@ function fixture() {
   const error = code => Object.assign(new Error('do not display: platform detail'), { code });
   const asset = {
     Tag, Accessibility: { DEVICE_UNLOCKED: 2 }, SyncType: { NEVER: 0 }, ConflictResolution: { OVERWRITE: 0 },
-    ReturnType: { ALL: 0, ATTRIBUTES: 1 }, ErrorCode: { NOT_FOUND: 24000002, STATUS_MISMATCH: 24000005 },
+    ReturnType: { ALL: 0 }, ErrorCode: { NOT_FOUND: 24000002, STATUS_MISMATCH: 24000005 },
     async query(query) {
       const mode = query.get(Tag.RETURN_TYPE);
       state.queries.push(mode);
       if (state.waitRead) await state.waitRead;
       if (state.failure) throw error(state.failure);
       if (!records.has(keyOf(query))) throw error(24000002);
-      if (mode === this.ReturnType.ATTRIBUTES) return [new Map([[Tag.ALIAS, query.get(Tag.ALIAS)]])];
+      assert.equal(mode, this.ReturnType.ALL);
       if (state.corrupt) return [new Map()];
       const bytes = records.get(keyOf(query)).slice();
       state.buffers.push(bytes);
@@ -135,20 +135,19 @@ function fixture() {
   return { ...api, state, panel, restart, timers, run };
 }
 
-test('asset is device-only and unlocked-only; presence check reads metadata only; replacement never deletes first', async () => {
-  const { state, readFineKey, saveFineKey, removeFineKey, hasFineKey, restart } = fixture();
-  assert.equal(await readFineKey(), '');
-  await saveFineKey('  xai-fake-key-1\n');
+test('unlocked device reads key and model from the same record and replacement never deletes first', async () => {
+  const { state, readFineKey, readFineService, saveFineKey, removeFineKey, restart } = fixture();
+  assert.deepEqual(structuredClone(await readFineService()), { key: '', model: '' });
+  await saveFineKey('  xai-fake-key-1\n', fast.id);
   assert.deepEqual(state.policy, [2, 0, 0]);
-  assert.ok(await hasFineKey());
-  assert.equal(state.queries.at(-1), 1);
-  assert.equal(await restart().readFineKey(), 'xai-fake-key-1');
+  assert.deepEqual(structuredClone(await restart().readFineService()), { key: 'xai-fake-key-1', model: fast.id });
+  assert.deepEqual(state.queries, [0, 0]);
   await saveFineKey('xai-fake-key-2');
   assert.equal(state.removals, 0);
   assert.equal(await readFineKey(), 'xai-fake-key-2');
   await removeFineKey();
   await removeFineKey();
-  assert.equal(await hasFineKey(), false);
+  assert.deepEqual(structuredClone(await readFineService()), { key: '', model: '' });
   assert.equal(await readFineKey(), '');
   assert.ok(state.buffers.every(buffer => buffer.every(byte => byte === 0)));
 });

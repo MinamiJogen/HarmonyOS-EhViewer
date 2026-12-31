@@ -31,8 +31,8 @@ const fieldNames = [
   'downloadItems', 'downloadWorkerRunning', 'downloadActiveKey', 'downloadWaitKeys',
   'downloadCancelKeys', 'downloadRemovedKeys', 'downloadStartRequestedKeys', 'downloadRunGenerations',
   'downloadPageTransferFractions', 'downloadActiveRequests', 'downloadNotificationPermissionAsked',
-  'downloadRuntimeHeartbeatLastWriteAt', 'downloadQueueRevision', 'downloadManagerStatus',
-  'downloadRuntimeItemsJson', 'downloadRuntimeActiveKey', 'downloadRuntimeWorkerRunning', 'downloadRuntimeRevision'
+  'downloadQueueRevision', 'downloadManagerStatus',
+  'downloadRuntimeItemsJson', 'downloadRuntimeWorkerRunning', 'downloadRuntimeRevision'
 ];
 const fields = fieldNames.map((name) => {
   const field = source.split('\n').find((line) =>
@@ -43,7 +43,7 @@ const fields = fieldNames.map((name) => {
 const methods = [
   'downloadKey', 'toDownloadItem', 'cloneDownloadItem', 'normalizeDownloadStatus',
   'runtimeStringArray', 'updateRuntimeStringArray', 'isRuntimeStringArrayMarked',
-  'publishDownloadRuntimeStorage', 'writeDownloadRuntimeHeartbeat', 'runtimeDownloadItemsSnapshot',
+  'publishDownloadRuntimeStorage', 'runtimeDownloadItemsSnapshot',
   'findDownloadItem', 'findDownloadItemByKey', 'downloadItemsSource', 'downloadDisplayItem',
   'isDownloadKeyCancelled', 'isDownloadKeyRemoved', 'markDownloadKeyRemoved',
   'isDownloadKeyRunningInCurrentProcess', 'activeDownloadRuntimeKey', 'isDownloadItemRunning', 'isDownloadItemQueued',
@@ -76,6 +76,12 @@ const harnessSource = stripTypeScriptTypes(`(() => {
       downloadRuntime.waitKeys = waitKeys;
     },
     showTitles(): void { downloadRuntime.privateNotice = false; },
+    seedLegacyNotification(key: string, id: number): object {
+      const label = DOWNLOAD_NOTIFICATION_LABEL_PREFIX + key.replace(/-/g, '_');
+      downloadRuntime.notificationIds.set(key, id);
+      downloadRuntime.notificationLabels.set(key, label);
+      return { id, label, groupName: DOWNLOAD_NOTIFICATION_GROUP };
+    },
     tracking(key: string): object {
       return { id: downloadRuntime.notificationIds.get(key), label: downloadRuntime.notificationLabels.get(key),
         state: downloadRuntime.notificationStates.get(key), lastAt: downloadRuntime.notificationLastAt.get(key) };
@@ -243,7 +249,6 @@ function createRuntime(options = {}) {
   });
   const links = {
     downloadRuntimeItemsJson: 'download_runtime_items_snapshot',
-    downloadRuntimeActiveKey: 'download_runtime_active_key',
     downloadRuntimeWorkerRunning: 'download_runtime_worker_running',
     downloadRuntimeRevision: 'download_runtime_revision'
   };
@@ -421,10 +426,9 @@ for (const method of ['cancelAllDownloadNotifications', 'cancelStaleDownloadNoti
     const runtime = createRuntime({ cancelPlans: [gate.promise] });
     runtime.seed([item({ status: 'paused' }), item({ gid: 456, status: 'paused' })]);
     const page = runtime.page();
-    for (const key of ['e-123', 'e-456']) {
-      const id = page.downloadNotificationIdForKey(key);
-      const label = page.downloadNotificationLabelForKey(key);
-      runtime.notifications.set(runtime.notificationKey(id, label), { id, label, groupName: runtime.config.group });
+    for (const [key, id] of [['e-123', 240123], ['e-456', 240456]]) {
+      const entry = runtime.seedLegacyNotification(key, id);
+      runtime.notifications.set(runtime.notificationKey(id, entry.label), entry);
     }
     const cancel = page[method]();
     await settle();
@@ -444,8 +448,7 @@ test('recovery preserves the current live ID and unrelated notifications while r
   const page = runtime.page();
   await page.startDownloadBackgroundTask();
   const currentId = runtime.background().notificationId;
-  const legacyCurrent = { id: page.downloadNotificationIdForKey('e-123'),
-    label: page.downloadNotificationLabelForKey('e-123'), groupName: runtime.config.group };
+  const legacyCurrent = runtime.seedLegacyNotification('e-123', 240123);
   const entries = [
     legacyCurrent,
     { id: 20, label: `${runtime.config.prefix}old`, groupName: runtime.config.group },

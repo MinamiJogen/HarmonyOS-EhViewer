@@ -65,14 +65,12 @@ import {
   BlurStrategy,
   DividerShowType,
   HdsNavigation,
-  HdsNavigationAttribute,
   HdsNavigationBackButtonItemOptions,
   HdsNavigationIconItemStyle,
   HdsNavigationMenuContentOptions,
   HdsNavigationTitleBarOptions,
   HdsNavigationTitleMode,
   HdsTabs,
-  HdsTabsAttribute,
   IconStyleMode,
   ScrollEffectType as HdsScrollEffectType,
   TextStyleMode,
@@ -303,7 +301,6 @@ import {
   PAGE_BOTTOM_SPACING,
   PAGE_SIDE_GUTTER,
   READER_CACHE_DIR_NAME,
-  READER_DEFAULT_PRELOAD_IMAGE,
   READER_DIRECTION_VALUES,
   READER_DOWNLOAD_DIR_NAME,
   READER_IMAGE_EXTENSIONS,
@@ -314,7 +311,6 @@ import {
   READER_KEY_HIDE_TRANSLATION_BUTTONS,
   READER_KEY_KEEP_SCREEN_ON,
   READER_KEY_PAGE_SCALING,
-  READER_KEY_PRELOAD_IMAGE,
   READER_PROGRESS_KEY,
   READER_KEY_READING_DIRECTION,
   READER_KEY_REVERSE_VOLUME_PAGE,
@@ -327,7 +323,6 @@ import {
   READER_KEY_START_POSITION,
   READER_KEY_START_TRANSFER_TIME,
   READER_KEY_VOLUME_PAGE,
-  READER_MAX_PRELOAD_IMAGE,
   READER_PRELOAD_SIDE_COUNT,
   READER_ROTATION_VALUES,
   READER_SCALING_VALUES,
@@ -363,7 +358,6 @@ import {
   BookmarkItem,
   CacheCleanupResult,
   CacheFileEntry,
-  FavoriteFilterOption,
   FilterModeOption,
   FilterRule,
   GalleryImageCacheEntry,
@@ -371,7 +365,6 @@ import {
   ParsedTag,
   QuickLink,
   QuickSearchItem,
-  ReaderAdjacentState,
   ReaderCommandHandler,
   ReaderImageCacheEntry,
   ReaderSelectChangeHandler,
@@ -389,7 +382,7 @@ import {
   setAppLockAuthActive as setAppLockAuthActiveStorage,
   setAppLockForegroundRequired as setAppLockForegroundRequiredStorage
 } from '../privacy/PrivacySettings';
-import { formatByteSize, formatBytesPerSecond, formatRating, formatRemainingSeconds, compactTags, categoryColor, metaLine } from '../utils/FormatUtils';
+import { formatByteSize, formatBytesPerSecond, formatRating, formatRemainingSeconds, categoryColor } from '../utils/FormatUtils';
 import { clampNumber } from '../utils/NumberUtils';
 import { readObjectBoolean, readObjectNumber, readObjectString } from '../utils/RecordUtils';
 import { rawBytesToString, safeFileName } from '../utils/TextUtils';
@@ -431,9 +424,6 @@ const DOWNLOAD_RUNTIME_WORKER_RUNNING_KEY: string = 'download_runtime_worker_run
 const DOWNLOAD_RUNTIME_REVISION_KEY: string = 'download_runtime_revision';
 const DOWNLOAD_RUNTIME_CANCEL_KEYS_KEY: string = 'download_runtime_cancel_keys';
 const DOWNLOAD_RUNTIME_REMOVED_KEYS_KEY: string = 'download_runtime_removed_keys';
-const DOWNLOAD_RUNTIME_HEARTBEAT_KEY: string = 'download_runtime_heartbeat_at';
-const DOWNLOAD_RUNTIME_HEARTBEAT_INTERVAL_MS: number = 1000;
-const DOWNLOAD_RUNTIME_HEARTBEAT_TTL_MS: number = 12000;
 const DOWNLOAD_IMAGE_RESPONSE_MAX_BYTES: number = 100 * 1024 * 1024;
 const PROFILE_CONTENT_MAX_WIDTH: number = 840;
 const DIAG_DOMAIN = 0x0000;
@@ -623,6 +613,7 @@ struct Index {
   private tagSearchReturnToken: string = '';
   private keepNextSearchReturnDetail: boolean = false;
   private readerAutoTransferTimerId: number = -1;
+  private readerInteracting: boolean = false;
   private readerClockTimerId: number = -1;
   private readerTopInfoTimerId: number = -1;
   private readerLoadSerial: number = 0;
@@ -659,11 +650,9 @@ struct Index {
   private readonly downloadActiveRequests: Map<string, http.HttpRequest[]> = downloadRuntime.activeRequests;
   private downloadStatePollTimerId: number = -1;
   private downloadStateLoadSerial: number = 0;
-  private downloadRuntimeHeartbeatLastWriteAt: number = 0;
   private readonly homeScroller: Scroller = new Scroller();
   private readonly searchScroller: Scroller = new Scroller();
   private readonly searchFilterScroller: Scroller = new Scroller();
-  private readonly nativeScroller: Scroller = new Scroller();
   private readonly nativeDetailScroller: Scroller = new Scroller();
   private readonly nativeCommentsScroller: Scroller = new Scroller();
   private readonly nativePreviewsScroller: Scroller = new Scroller();
@@ -679,12 +668,10 @@ struct Index {
   private libraryHistoryScrollOffsetY: number = 0;
   private libraryDownloadsScrollOffsetY: number = 0;
   private nativeDetailScrollOffsetY: number = 0;
-  private restoringGalleryListScroll: boolean = false;
   private lastHomeTabClickAt: number = 0;
   private homeRawResults: NativeGallerySummary[] = [];
   private searchRawResults: NativeGallerySummary[] = [];
   private favoriteRawResults: NativeGallerySummary[] = [];
-  private nativeRawResults: NativeGallerySummary[] = [];
   private topListGalleryRawResults: NativeGallerySummary[] = [];
   private topListEntryRawResults: NativeTopListEntry[] = [];
   private homeListLoadSerial: number = 0;
@@ -780,10 +767,8 @@ struct Index {
   @State private libraryPanel: number = LIBRARY_FAVORITES;
   @State private homePage: string = HOME_PAGE_DEFAULT;
   @State private siteMode: string = GallerySite.E;
-  @State private warningAcknowledged: boolean = false;
   @StorageLink('private_browsing') @Watch('refreshHandoff') private privateBrowsing: boolean = false;
   @StorageLink('app_lock_enabled') private appLockEnabled: boolean = false;
-  @State private appLockVerified: boolean = false;
   @State private appLockAuthInProgress: boolean = false;
   @State private appLockStatus: string = '验证身份后进入应用';
   @StorageLink('background_preview_protection_enabled') private backgroundPreviewProtectionEnabled: boolean = true;
@@ -792,10 +777,8 @@ struct Index {
   @StorageLink('showcase_reclassified') @Watch('refreshShowcaseGalleries') private showcaseReclassified: number[] = [];
   @StorageLink('app_lock_foreground_required') @Watch('workspacePrivacyChanged')
   private appLockForegroundRequired: boolean = false;
-  @State private webSrc: string = EhUrl.home(GallerySite.E);
   @State private addressInput: string = EhUrl.home(GallerySite.E);
   @State private pageTitle: string = APP_DISPLAY_NAME;
-  @State private loadProgress: number = 0;
   @State private cookieDraft: string = '';
   @State private bookmarks: BookmarkItem[] = [];
   @State private quickSearches: QuickSearchItem[] = [];
@@ -813,7 +796,6 @@ struct Index {
   @State private homeFilteredCount: number = 0;
   @State private searchFilteredCount: number = 0;
   @State private favoriteFilteredCount: number = 0;
-  @State private nativeFilteredCount: number = 0;
   @State private topListGalleryFilteredCount: number = 0;
   @State private downloadItems: DownloadQueueItem[] = [];
   @State private downloadLabels: DownloadLabelItem[] = [];
@@ -842,7 +824,6 @@ struct Index {
   @State private fineViewSegmentOptions: SegmentButtonOptions = queueSegmentOptions(FINE_VIEW_SEGMENT_BUTTONS);
   @State private fineViewSelectedIndexes: number[] = [0];
   @StorageLink(DOWNLOAD_RUNTIME_ITEMS_KEY) private downloadRuntimeItemsJson: string = '[]';
-  @StorageLink(DOWNLOAD_RUNTIME_ACTIVE_KEY) private downloadRuntimeActiveKey: string = '';
   @StorageLink(DOWNLOAD_RUNTIME_WORKER_RUNNING_KEY) private downloadRuntimeWorkerRunning: boolean = false;
   @StorageLink(DOWNLOAD_RUNTIME_REVISION_KEY) private downloadRuntimeRevision: number = 0;
   @State private hasSignInCookie: boolean = false;
@@ -864,7 +845,6 @@ struct Index {
   private searchAdvancedSheetActive: boolean = false;
   private searchAdvancedAnimationGeneration: number = 0;
   private searchAdvancedInputFocused: boolean = false;
-  @State private searchFiltersExpanded: boolean = true;
   @State @Watch('syncSearchAdvancedVisibility') private searchFilterSheetVisible: boolean = false;
   @State private searchName: boolean = true;
   @State private searchTags: boolean = true;
@@ -880,7 +860,6 @@ struct Index {
   @State private searchPageFrom: string = '';
   @State private searchPageTo: string = '';
   private lastSearchFilterSettings: string = '';
-  @State private tagTranslationsLoaded: boolean = false;
   @State private searchHistoryQueries: string[] = [];
   @State private searchHistorySuggestions: string[] = [];
   @State private searchHistoryExpanded: boolean = false;
@@ -923,13 +902,6 @@ struct Index {
   @State private nativeLoading: boolean = false;
   @State private nativeLoadingMessage: string = '正在加载图库...';
   @State private nativeError: string = '';
-  @State private nativeResults: NativeGallerySummary[] = [];
-  @State private nativeListUrl: string = '';
-  @State private nativeResultCount: string = '';
-  @State private nativeFirstUrl: string = '';
-  @State private nativePrevUrl: string = '';
-  @State private nativeNextUrl: string = '';
-  @State private nativeLastUrl: string = '';
   @State @Watch('refreshHandoff') private nativeViewMode: string = 'list';
   @State private nativeDetail: NativeGalleryDetail = createEmptyNativeGalleryDetail();
   @State private nativeDetailRevision: number = 0;
@@ -943,7 +915,6 @@ struct Index {
   @State private nativeAllPreviewLoadedPages: number = 0;
   @State private nativeAllPreviewPageCount: number = 0;
   @State private nativeAllPreviewStatus: string = '';
-  @State private favoritePanelVisible: boolean = false;
   @State private detailActionSheetVisible: boolean = false;
   @State private detailActionSheetPanel: DetailActionSheetPanel = DetailActionSheetPanel.Rating;
   @State private detailActionLoading: boolean = false;
@@ -955,7 +926,6 @@ struct Index {
   @State private favoritePanelSlotDraft: number = FAVORITE_LOCAL_SLOT;
   @State private selectedRating: number = 0;
   @State private nativeCommentsLoading: boolean = false;
-  @State private nativeCommentsStatus: string = '';
   @State private torrentItems: NativeTorrentItem[] = [];
   @State private torrentLoading: boolean = false;
   @State private torrentStatus: string = '';
@@ -1012,56 +982,9 @@ struct Index {
   @State private readerCustomScreenLightness: boolean = false;
   @State private readerScreenLightness: number = 50;
   @State private readerAutoTransferring: boolean = false;
-  @State private readerDragOffset: number = 0;
-  @State private readerDragActive: boolean = false;
-  @State private readerPanPagingActive: boolean = false;
-  @State private readerPageSwitching: boolean = false;
-  @State private readerTargetLoading: boolean = false;
   @State private readerSwiperIndex: number = 0;
   @State private readerViewportWidth: number = 1;
   @State private readerViewportHeight: number = 1;
-  @State private readerTransitionSnapshotActive: boolean = false;
-  @State private readerTransitionCurrentSnapshot: ReaderAdjacentState = {
-    pageUrl: '',
-    pageLabel: '',
-    pageIndex: -1,
-    displayUrl: '',
-    loading: false,
-    error: ''
-  };
-  @State private readerTransitionNegativeSnapshot: ReaderAdjacentState = {
-    pageUrl: '',
-    pageLabel: '',
-    pageIndex: -1,
-    displayUrl: '',
-    loading: false,
-    error: ''
-  };
-  @State private readerTransitionPositiveSnapshot: ReaderAdjacentState = {
-    pageUrl: '',
-    pageLabel: '',
-    pageIndex: -1,
-    displayUrl: '',
-    loading: false,
-    error: ''
-  };
-  @State private readerPreviousAdjacent: ReaderAdjacentState = {
-    pageUrl: '',
-    pageLabel: '',
-    pageIndex: -1,
-    displayUrl: '',
-    loading: false,
-    error: ''
-  };
-  @State private readerNextAdjacent: ReaderAdjacentState = {
-    pageUrl: '',
-    pageLabel: '',
-    pageIndex: -1,
-    displayUrl: '',
-    loading: false,
-    error: ''
-  };
-  @State private readerPreloadImageCount: number = READER_DEFAULT_PRELOAD_IMAGE;
   @State private readerUseOriginImage: boolean = false;
   @State private readerDisplayImageUrl: string = '';
   @State private readerCurrentError: string = '';
@@ -1086,7 +1009,6 @@ struct Index {
   @State private topListGalleryError: string = '';
   @State private topListGalleryResults: NativeGallerySummary[] = [];
   @State private topListGalleryListUrl: string = '';
-  @State private topListGalleryResultCount: string = '';
   @State private topListGalleryFirstUrl: string = '';
   @State private topListGalleryPrevUrl: string = '';
   @State private topListGalleryNextUrl: string = '';
@@ -1099,10 +1021,7 @@ struct Index {
   @State private topListEntryError: string = '';
   @State private topListEntryResults: NativeTopListEntry[] = [];
   @State private topListEntryListUrl: string = '';
-  @State private topListEntryFirstUrl: string = '';
-  @State private topListEntryPrevUrl: string = '';
   @State private topListEntryNextUrl: string = '';
-  @State private topListEntryLastUrl: string = '';
   @State private topListEntryActiveKey: string = '';
   @State private topListEntrySupported: boolean = false;
   @State private topListPeriodSegmentOptions: SegmentButtonOptions = SegmentButtonOptions.capsule({
@@ -1128,7 +1047,6 @@ struct Index {
   @State private watchedTagSuggestions: TagTranslationSuggestion[] = [];
   @State private watchedTagPendingAdds: string[] = [];
   @State private watchedTagPendingDeletes: string[] = [];
-  @State private watchedTagCurrentNames: string[] = [];
   @State private watchedTagSubmitting: boolean = false;
   @State private watchedTagStatus: string = '';
   @State private offlineReaderActive: boolean = false;
@@ -1361,7 +1279,6 @@ struct Index {
     await this.ensureLocalDatabase();
     await this.configureTagTranslationCache();
     this.siteMode = hasPrimedRoute ? primedRouteSiteMode : this.readString('site_mode', GallerySite.E);
-    this.warningAcknowledged = this.readBoolean('warning_acknowledged', false);
     this.loadLibrarySettings();
     this.waterfallLargeCards = this.readBoolean(WATERFALL_LARGE_CARDS_KEY, false);
     this.appLockEnabled = this.readBoolean(APP_LOCK_ENABLED_KEY, false);
@@ -1402,7 +1319,6 @@ struct Index {
     if (!hasPrimedRoute) {
       this.syncSiteModeFromUrl(lastUrl);
     }
-    this.webSrc = lastUrl;
     this.addressInput = lastUrl;
     this.applyRouteParams(!this.isReady);
     if (!this.isReady) {
@@ -1467,7 +1383,6 @@ struct Index {
     this.clearMyNavigationPath();
     this.nativeViewMode = 'list';
     this.searchResultsActive = true;
-    this.searchFiltersExpanded = false;
     this.searchFilterSheetVisible = false;
     this.hideSearchSuggestionOverlay();
     this.searchMode = this.normalizeSearchMode(readRouteString(params, 'searchMode'));
@@ -1641,7 +1556,6 @@ struct Index {
       );
       this.writeValue(LOCAL_DATA_MIGRATION_KEY, true);
       this.writeValue(LOCAL_DATA_MIGRATION_TIME_KEY, this.nowLabel());
-      this.writeValue('download_items_migrated_to_rdb', true);
     } catch (error) {
       this.downloadManagerStatus = '本地数据库迁移失败，已使用 JSON 备份';
     }
@@ -1941,7 +1855,6 @@ struct Index {
     this.saveDownloadLabels();
     if (backupItems.length > 0) {
       this.saveDownloadItems();
-      this.writeValue('download_items_migrated_to_rdb', true);
     } else {
       this.publishSharedDownloadItems();
     }
@@ -2141,12 +2054,10 @@ struct Index {
     this.runInUiScope(() => {
       this.appLockAuthInProgress = false;
       if (unlocked) {
-        this.appLockVerified = true;
         this.setAppLockForegroundRequired(false);
         this.appLockStatus = '已解锁';
         return;
       }
-      this.appLockVerified = false;
       this.setAppLockForegroundRequired(true);
       this.appLockStatus = '未解锁，可重试面容、指纹或锁屏密码。';
     });
@@ -2168,7 +2079,6 @@ struct Index {
       this.setAppLockForegroundRequired(false);
       if (!unlocked) {
         this.appLockEnabled = currentEnabled;
-        this.appLockVerified = currentEnabled;
         this.appLockStatus = isOn ? '验证失败，未开启锁定 App。' : '验证失败，锁定 App 仍保持开启。';
         this.privacySettingsRevision++;
         this.toast(isOn ? '验证失败，未开启锁定 App' : '验证失败，锁定 App 未关闭');
@@ -2176,21 +2086,15 @@ struct Index {
       }
       if (!this.writeValue(APP_LOCK_ENABLED_KEY, isOn)) {
         this.appLockEnabled = currentEnabled;
-        this.appLockVerified = currentEnabled;
         this.appLockStatus = currentEnabled ? '锁定 App 仍保持开启。' : '锁定 App 仍保持关闭。';
         this.privacySettingsRevision++;
         return;
       }
       this.appLockEnabled = isOn;
-      this.appLockVerified = isOn;
       this.appLockStatus = isOn ? '已开启锁定 App' : '已关闭锁定 App';
       this.privacySettingsRevision++;
       this.toast(isOn ? '已开启锁定 App' : '已关闭锁定 App');
     });
-  }
-
-  private async toggleAppLockEnabledFromStore(): Promise<void> {
-    await this.setAppLockEnabled(!this.appLockEnabled);
   }
 
   private setBackgroundPreviewProtectionEnabled(isOn: boolean): void {
@@ -2632,7 +2536,7 @@ struct Index {
     return value.length > 0 && this.runtimeStringArray(key).indexOf(value) >= 0;
   }
 
-  private publishDownloadRuntimeStorage(snapshot: DownloadQueueItem[] = downloadRuntime.itemsSnapshot, force: boolean = false): void {
+  private publishDownloadRuntimeStorage(snapshot: DownloadQueueItem[] = downloadRuntime.itemsSnapshot): void {
     const workerRunning = downloadRuntime.workerRunning;
     const activeKey = workerRunning ? downloadRuntime.activeKey : '';
     AppStorage.setOrCreate<string>(DOWNLOAD_RUNTIME_ITEMS_KEY, JSON.stringify(snapshot));
@@ -2640,33 +2544,6 @@ struct Index {
     AppStorage.setOrCreate<boolean>(DOWNLOAD_RUNTIME_WORKER_RUNNING_KEY, workerRunning);
     const currentRevision = AppStorage.get<number>(DOWNLOAD_RUNTIME_REVISION_KEY) || 0;
     AppStorage.setOrCreate<number>(DOWNLOAD_RUNTIME_REVISION_KEY, Math.min(2147483647, currentRevision + 1));
-    this.writeDownloadRuntimeHeartbeat(activeKey, workerRunning, force);
-  }
-
-  private writeDownloadRuntimeHeartbeat(activeKey: string, workerRunning: boolean, force: boolean = false): void {
-    const now = Date.now();
-    if (!force && workerRunning && now - this.downloadRuntimeHeartbeatLastWriteAt < DOWNLOAD_RUNTIME_HEARTBEAT_INTERVAL_MS) {
-      return;
-    }
-    this.downloadRuntimeHeartbeatLastWriteAt = now;
-    this.writeValue(DOWNLOAD_RUNTIME_ACTIVE_KEY, activeKey);
-    this.writeValue(DOWNLOAD_RUNTIME_WORKER_RUNNING_KEY, workerRunning);
-    this.writeValue(DOWNLOAD_RUNTIME_HEARTBEAT_KEY, workerRunning ? now : 0);
-  }
-
-  private activeDownloadRuntimeKeyFromPreferences(): string {
-    if (!this.readBoolean(DOWNLOAD_RUNTIME_WORKER_RUNNING_KEY, false)) {
-      return '';
-    }
-    const heartbeatAt = this.readNumber(DOWNLOAD_RUNTIME_HEARTBEAT_KEY, 0);
-    if (heartbeatAt <= 0 || Date.now() - heartbeatAt > DOWNLOAD_RUNTIME_HEARTBEAT_TTL_MS) {
-      return '';
-    }
-    return this.readString(DOWNLOAD_RUNTIME_ACTIVE_KEY, '');
-  }
-
-  private isDownloadRuntimeHeartbeatActiveForKey(key: string): boolean {
-    return key.length > 0 && this.activeDownloadRuntimeKeyFromPreferences() === key;
   }
 
   private saveDownloadItems(snapshot: DownloadQueueItem[] = this.downloadItems): void {
@@ -3075,11 +2952,6 @@ struct Index {
     this.readerReadingFullscreen = this.readBoolean(READER_KEY_FULLSCREEN, true);
     this.readerCustomScreenLightness = this.readBoolean(READER_KEY_CUSTOM_LIGHTNESS, false);
     this.readerScreenLightness = clampNumber(Math.floor(this.readNumber(READER_KEY_SCREEN_LIGHTNESS, 50)), 0, 200);
-    this.readerPreloadImageCount = clampNumber(
-      Math.floor(this.readNumber(READER_KEY_PRELOAD_IMAGE, READER_DEFAULT_PRELOAD_IMAGE)),
-      0,
-      READER_MAX_PRELOAD_IMAGE
-    );
     this.readerUseOriginImage = this.readBoolean(READER_KEY_DOWNLOAD_ORIGIN_IMAGE, false);
     this.readerShowSeekPreview = this.readBoolean('reader_seek_preview', true);
     this.readerRememberBook = this.readBoolean('reader_layout_by_book', false);
@@ -3152,14 +3024,6 @@ struct Index {
     this.scheduleCacheMaintenance(true);
   }
 
-  private cycleReaderSetting(current: string, values: string[]): string {
-    const index = values.indexOf(current);
-    if (index < 0 || values.length === 0) {
-      return current;
-    }
-    return values[(index + 1) % values.length];
-  }
-
   private setReaderScreenRotation(value: string): void {
     this.changeLayout((layout: ReaderLayout) => {
       layout.rotation = this.normalizeReaderSettingValue(value, READER_ROTATION_VALUES, '0');
@@ -3186,30 +3050,10 @@ struct Index {
     });
   }
 
-  private cycleReaderScreenRotation(): void {
-    this.setReaderScreenRotation(this.cycleReaderSetting(this.readerScreenRotation, READER_ROTATION_VALUES));
-  }
-
-  private cycleReaderDirection(): void {
-    this.setReaderDirection(this.cycleReaderSetting(this.readerDirection, READER_DIRECTION_VALUES));
-  }
-
-  private cycleReaderPageScaling(): void {
-    this.setReaderPageScaling(this.cycleReaderSetting(this.readerPageScaling, READER_SCALING_VALUES));
-  }
-
-  private cycleReaderStartPosition(): void {
-    this.setReaderStartPosition(this.cycleReaderSetting(this.readerStartPosition, READER_START_POSITION_VALUES));
-  }
-
   private toggleReaderBoolean(key: string, current: boolean): boolean {
     const next = !current;
     this.writeValue(key, next);
     return next;
-  }
-
-  private adjustReaderAutoTransferSeconds(delta: number): void {
-    this.setReaderAutoTransferSeconds(this.readerAutoTransferSeconds + delta);
   }
 
   private setReaderAutoTransferSeconds(value: number): void {
@@ -3218,10 +3062,6 @@ struct Index {
     if (this.readerAutoTransferring) {
       this.startReaderAutoTransfer();
     }
-  }
-
-  private adjustReaderScreenLightness(delta: number): void {
-    this.setReaderScreenLightness(this.readerScreenLightness + delta);
   }
 
   private setReaderScreenLightness(value: number): void {
@@ -3262,20 +3102,6 @@ struct Index {
     return this.readerDirection === '2';
   }
 
-  private readerPreviousActionLabel(): string {
-    if (this.isReaderVerticalDirection()) {
-      return '上一页';
-    }
-    return this.readerDirection === '0' ? '左侧' : '右侧';
-  }
-
-  private readerNextActionLabel(): string {
-    if (this.isReaderVerticalDirection()) {
-      return '下一页';
-    }
-    return this.readerDirection === '0' ? '右侧' : '左侧';
-  }
-
   private readerOverlayMaskColor(): string {
     if (!this.readerCustomScreenLightness) {
       return '#00000000';
@@ -3286,22 +3112,6 @@ struct Index {
 
   private readerAutoTransferLabel(): string {
     return this.readerAutoTransferring ? `暂停 · ${this.readerAutoTransferSeconds} 秒` : '自动翻页';
-  }
-
-  private currentReaderVisualState(): ReaderAdjacentState {
-    const displayUrl = this.readerDisplayImageUrl.length > 0 ? this.readerDisplayImageUrl : this.nativeReaderPage.imageUrl;
-    const loading = this.readerCurrentError.length === 0 &&
-      displayUrl.length === 0 &&
-      this.nativeReaderPage.pageUrl.length > 0 &&
-      (this.nativeLoading || this.readerTargetLoading || this.readerPageSwitching);
-    return {
-      pageUrl: this.nativeReaderPage.pageUrl,
-      pageLabel: this.nativeReaderPage.pageLabel,
-      pageIndex: this.nativeReaderPage.pageIndex,
-      displayUrl,
-      loading,
-      error: this.readerCurrentError
-    };
   }
 
   private previewItemForPageUrl(pageUrl: string): NativeGalleryPreview | undefined {
@@ -3323,22 +3133,6 @@ struct Index {
       imageUrl: '',
       originImageUrl: ''
     };
-  }
-
-  private emptyReaderAdjacentState(): ReaderAdjacentState {
-    return {
-      pageUrl: '',
-      pageLabel: '',
-      pageIndex: -1,
-      displayUrl: '',
-      loading: false,
-      error: ''
-    };
-  }
-
-  private resetReaderAdjacentPages(): void {
-    this.readerPreviousAdjacent = this.emptyReaderAdjacentState();
-    this.readerNextAdjacent = this.emptyReaderAdjacentState();
   }
 
   private readerPreviewForAbsolutePosition(position: number): NativeGalleryPreview | undefined {
@@ -3651,103 +3445,8 @@ struct Index {
     this.showReaderTopInfo();
   }
 
-  private showReaderPageByOffset(offset: number): void {
-    this.activateReaderPageIndex(this.nativeReaderPage.pageIndex + offset);
-  }
-
-  private readerViewportPrimarySize(): number {
-    return Math.max(1, this.isReaderVerticalDirection() ? this.readerViewportHeight : this.readerViewportWidth);
-  }
-
   private readerPagerInterval(): number {
     return this.readerShowPageInterval ? 48 : 0;
-  }
-
-  private readerPagerSpan(): number {
-    return this.readerViewportPrimarySize() + this.readerPagerInterval();
-  }
-
-  private readerNegativeSideState(): ReaderAdjacentState {
-    if (this.isReaderVerticalDirection() || this.readerDirection === '0') {
-      return this.readerPreviousAdjacent;
-    }
-    return this.readerNextAdjacent;
-  }
-
-  private readerPositiveSideState(): ReaderAdjacentState {
-    if (this.isReaderVerticalDirection() || this.readerDirection === '0') {
-      return this.readerNextAdjacent;
-    }
-    return this.readerPreviousAdjacent;
-  }
-
-  private readerRenderCurrentState(): ReaderAdjacentState {
-    if (this.readerTransitionSnapshotActive) {
-      return this.readerTransitionCurrentSnapshot;
-    }
-    return this.currentReaderVisualState();
-  }
-
-  private readerRenderNegativeState(): ReaderAdjacentState {
-    if (this.readerTransitionSnapshotActive) {
-      return this.readerTransitionNegativeSnapshot;
-    }
-    return this.readerNegativeSideState();
-  }
-
-  private readerRenderPositiveState(): ReaderAdjacentState {
-    if (this.readerTransitionSnapshotActive) {
-      return this.readerTransitionPositiveSnapshot;
-    }
-    return this.readerPositiveSideState();
-  }
-
-  private clearReaderTransitionSnapshot(): void {
-    this.readerTransitionSnapshotActive = false;
-    this.readerTransitionCurrentSnapshot = this.emptyReaderAdjacentState();
-    this.readerTransitionNegativeSnapshot = this.emptyReaderAdjacentState();
-    this.readerTransitionPositiveSnapshot = this.emptyReaderAdjacentState();
-  }
-
-  private captureReaderTransitionSnapshot(): void {
-    this.readerTransitionCurrentSnapshot = this.currentReaderVisualState();
-    this.readerTransitionNegativeSnapshot = this.readerNegativeSideState();
-    this.readerTransitionPositiveSnapshot = this.readerPositiveSideState();
-    this.readerTransitionSnapshotActive = true;
-  }
-
-  private readerVisibleCurrentState(): ReaderAdjacentState {
-    return this.readerRenderCurrentState();
-  }
-
-  private readerLayerTranslateX(layer: 'negative' | 'current' | 'positive'): number {
-    if (this.isReaderVerticalDirection()) {
-      return 0;
-    }
-    const width = this.readerPagerSpan();
-    switch (layer) {
-      case 'negative':
-        return this.readerDragOffset - width;
-      case 'positive':
-        return this.readerDragOffset + width;
-      default:
-        return this.readerDragOffset;
-    }
-  }
-
-  private readerLayerTranslateY(layer: 'negative' | 'current' | 'positive'): number {
-    if (!this.isReaderVerticalDirection()) {
-      return 0;
-    }
-    const height = this.readerPagerSpan();
-    switch (layer) {
-      case 'negative':
-        return this.readerDragOffset - height;
-      case 'positive':
-        return this.readerDragOffset + height;
-      default:
-        return this.readerDragOffset;
-    }
   }
 
   private refreshReaderBatteryText(): void {
@@ -3973,6 +3672,14 @@ struct Index {
     return other < 0 || !!this.readerPreloader.ready(other);
   }
 
+  private readerInteractionChanged(active: boolean): void {
+    if (this.readerInteracting === active) return;
+    this.readerInteracting = active;
+    if (!this.readerAutoTransferring) return;
+    if (active) this.pauseReaderAutoTransfer();
+    else this.startReaderAutoTransfer();
+  }
+
   private startReaderAutoTransfer(): void {
     this.pauseReaderAutoTransfer();
     const intervalSeconds = clampNumber(this.readerAutoTransferSeconds, 1, 120);
@@ -3980,7 +3687,7 @@ struct Index {
     this.readerAutoTransferring = true;
     // The switch stays on while settings are open. Dismissing them starts a
     // fresh interval instead of flipping the page behind the sheet.
-    if (!this.readerCanTakeInput()) return;
+    if (!this.readerCanTakeInput() || this.readerInteracting) return;
     const handle = setInterval(() => {
       if (!this.readerAutoTransferring || this.readerAutoTransferTimerId !== Number(handle)) return;
       if (!this.readerCanTakeInput()) {
@@ -3988,8 +3695,7 @@ struct Index {
         return;
       }
       if (this.manga?.status || this.mangaPartner?.status || this.nativeLoading ||
-        this.readerBookLoading || this.readerPageSwitching || this.readerDragActive ||
-        !this.readerAutoPageReady()) return;
+        this.readerBookLoading || !this.readerAutoPageReady()) return;
       if (!this.canShiftNativeReaderForward() && !(this.readerAutoNextBook && this.offlineReaderActive)) {
         this.stopReaderAutoTransfer();
         return;
@@ -5716,14 +5422,6 @@ struct Index {
     await this.translateVisiblePages();
   }
 
-  private adjustReaderPreloadImageCount(delta: number): void {
-    this.readerPreloadImageCount = clampNumber(this.readerPreloadImageCount + delta, 0, READER_MAX_PRELOAD_IMAGE);
-    this.writeValue(READER_KEY_PRELOAD_IMAGE, this.readerPreloadImageCount);
-    if (this.nativeViewMode === 'reader') {
-      this.scheduleReaderPreloadWindow();
-    }
-  }
-
   private toggleReaderOriginImage(): void {
     this.readerUseOriginImage = this.toggleReaderBoolean(READER_KEY_DOWNLOAD_ORIGIN_IMAGE, this.readerUseOriginImage);
     if (this.nativeViewMode === 'reader') {
@@ -6061,22 +5759,6 @@ struct Index {
     this.rebuildReaderPageDataSource(true);
     this.readerCacheStatus = '阅读器缓存已清理';
     this.toast('阅读器缓存已清理');
-  }
-
-  private clearImageSearchTempFiles(): void {
-    const filesDir = this.abilityFilesDir();
-    if (filesDir.length === 0) {
-      return;
-    }
-    try {
-      const names = fileIo.listFileSync(filesDir);
-      for (const name of names) {
-        if (name.startsWith('image-search-')) {
-          this.removePathRecursive(`${filesDir}/${name}`);
-        }
-      }
-    } catch (error) {
-    }
   }
 
   private clearReaderCaches(): void {
@@ -6812,14 +6494,9 @@ struct Index {
     return `https://${trimmed}`;
   }
 
-  private openHome(): void {
-    this.openHomeRoute(EhUrl.galleryFront(this.siteMode));
-  }
-
   private openInternalWeb(url: string, title: string): void {
     const nextUrl = this.normalizeUrl(url);
     this.syncSiteModeFromUrl(nextUrl);
-    this.webSrc = nextUrl;
     this.addressInput = nextUrl;
     this.writeValue('last_url', nextUrl);
     this.openFullScreenWeb(nextUrl, title, '');
@@ -7061,7 +6738,6 @@ struct Index {
   private switchSiteAndRestart(nextSite: string): void {
     this.toggleSite(nextSite);
     const targetUrl = EhUrl.galleryFront(nextSite);
-    this.webSrc = targetUrl;
     this.addressInput = targetUrl;
     this.writeValue('last_url', targetUrl);
     this.fullScreenWebUrl = '';
@@ -7078,7 +6754,6 @@ struct Index {
     this.nativeViewMode = 'list';
     this.searchResultsActive = false;
     this.searchFilterSheetVisible = false;
-    this.searchFiltersExpanded = true;
     const params: PageRouteParams = createMyPageRouteParams(NAV_HOME, MY_PAGE_MAIN, '', nextSite);
     try {
       this.getUIContext().getRouter().clear();
@@ -7095,31 +6770,10 @@ struct Index {
     }
   }
 
-  private acknowledgeWarning(): void {
-    this.warningAcknowledged = true;
-    this.writeValue('warning_acknowledged', true);
-  }
-
   private togglePrivateBrowsing(): void {
     this.privateBrowsing = !this.privateBrowsing;
     this.writeValue('private_browsing', this.privateBrowsing);
     this.toast(this.privateBrowsing ? '已开启私密浏览' : '已关闭私密浏览');
-  }
-
-  private addCurrentPageToBookmarks(): void {
-    const nextUrl = this.addressInput.trim();
-    if (nextUrl.length === 0) {
-      this.toast('当前没有可加入书签的页面');
-      return;
-    }
-    const nextTitle = this.pageTitle.trim().length > 0 ? this.pageTitle.trim() : nextUrl;
-    const filtered = this.bookmarks.filter((item: BookmarkItem) => item.url !== nextUrl);
-    const nextBookmark: BookmarkItem = { title: nextTitle, url: nextUrl };
-    this.animateManagedListChange((): void => {
-      this.bookmarks = [nextBookmark, ...filtered].slice(0, 10000);
-    });
-    this.saveBookmarks();
-    this.toast('书签已保存');
   }
 
   private removeBookmark(url: string): void {
@@ -7131,54 +6785,6 @@ struct Index {
 
   private animateManagedListChange(action: () => void): void {
     this.getUIContext().animateTo({ duration: 200, curve: Curve.EaseOut }, action);
-  }
-
-  private importCookies(): void {
-    const pieces = this.splitCookiePieces(this.cookieDraft);
-    if (pieces.length === 0) {
-      this.toast('请先粘贴 Cookie header');
-      return;
-    }
-    const cookieHeader = pieces.join('; ');
-    if (!this.containsAuthCookie(cookieHeader)) {
-      this.toast('Cookie 需要包含 ipb_member_id 和 ipb_pass_hash');
-      return;
-    }
-    try {
-      webview.WebCookieManager.putAcceptCookieEnabled(true);
-      webview.WebCookieManager.putAcceptThirdPartyCookieEnabled(true);
-      this.clearWebCookieStore();
-      this.persistCookiesToTargets(pieces);
-      this.cookieDraft = cookieHeader;
-      this.writeValue('cookie_draft', cookieHeader);
-      NativeEhClient.configureCookieHeader(cookieHeader);
-      this.refreshSiteCookieState();
-      this.toast('Cookie 已导入');
-      this.resetNativeState();
-      this.ensureNativeLoaded();
-    } catch (error) {
-      this.toast('Cookie 导入失败');
-    }
-  }
-
-  private exportCookies(): void {
-    try {
-      const webPieces: string[] = [];
-      for (const target of EhUrl.cookieTargets()) {
-        for (const piece of this.splitCookiePieces(this.fetchCookie(target))) {
-          webPieces.push(piece);
-        }
-      }
-      const exported = this.mergeCookiePieces(this.splitCookiePieces(this.cookieDraft), webPieces)
-        .join('; ');
-      this.cookieDraft = exported;
-      this.writeValue('cookie_draft', exported);
-      NativeEhClient.configureCookieHeader(exported);
-      this.refreshSiteCookieState();
-      this.toast(exported.length > 0 ? 'Cookie 已加载到编辑器' : '未找到已保存的 Cookie');
-    } catch (error) {
-      this.toast('Cookie 读取失败');
-    }
   }
 
   private currentCookieHeader(): string {
@@ -7243,10 +6849,6 @@ struct Index {
     this.handleMyDrawerAction(action);
   }
 
-  private clearCookies(): void {
-    this.clearLocalAccountCache();
-  }
-
   private clearLocalAccountCache(): void {
     try {
       this.clearWebCookieStore();
@@ -7260,7 +6862,6 @@ struct Index {
         this.siteMode = GallerySite.E;
         this.writeValue('site_mode', GallerySite.E);
         const targetUrl = EhUrl.galleryFront(GallerySite.E);
-        this.webSrc = targetUrl;
         this.addressInput = targetUrl;
         this.writeValue('last_url', targetUrl);
       }
@@ -7298,34 +6899,6 @@ struct Index {
     }
   }
 
-  private goBackward(): void {
-    try {
-      if (this.controller.accessBackward()) {
-        this.controller.backward();
-      }
-    } catch (error) {
-      this.toast('没有后退历史');
-    }
-  }
-
-  private goForward(): void {
-    try {
-      if (this.controller.accessForward()) {
-        this.controller.forward();
-      }
-    } catch (error) {
-      this.toast('没有前进历史');
-    }
-  }
-
-  private refreshPage(): void {
-    try {
-      this.controller.refresh();
-    } catch (error) {
-      this.openEhRouteOrInternalWeb(this.addressInput, '内置网页');
-    }
-  }
-
   private setActiveSection(index: number): void {
     const wasSearchSection = this.activeSection === NAV_SEARCH;
     this.clearMyNavigationPath();
@@ -7353,7 +6926,6 @@ struct Index {
       this.myPageTitle = '';
       if (!wasSearchSection) {
         this.searchResultsActive = false;
-        this.searchFiltersExpanded = true;
       }
       if (!this.searchResultsActive && this.nativeViewMode !== 'detail' && this.nativeViewMode !== 'reader' &&
         this.nativeViewMode !== 'previews' && this.nativeViewMode !== 'comments') {
@@ -7444,7 +7016,6 @@ struct Index {
     this.invalidateSearchRequests();
     this.clearTagSearchReturnDetail();
     this.searchResultsActive = false;
-    this.searchFiltersExpanded = true;
     this.hideSearchSuggestionOverlay();
     this.nativeViewMode = 'list';
   }
@@ -7495,18 +7066,8 @@ struct Index {
     this.searchLastUrl = '';
     this.searchFilteredCount = 0;
     this.searchResultsActive = false;
-    this.searchFiltersExpanded = true;
     this.hideSearchSuggestionOverlay();
     this.nativeError = '';
-    this.nativeRawResults = [];
-    this.nativeResults = [];
-    this.nativeListUrl = '';
-    this.nativeResultCount = '';
-    this.nativeFirstUrl = '';
-    this.nativePrevUrl = '';
-    this.nativeNextUrl = '';
-    this.nativeLastUrl = '';
-    this.nativeFilteredCount = 0;
     this.nativeViewMode = 'list';
     this.nativeDetailScrollOffsetY = 0;
     this.nativeDetail = createEmptyNativeGalleryDetail();
@@ -7533,7 +7094,6 @@ struct Index {
     this.readerDisplayImageUrl = '';
     this.readerCurrentError = '';
     this.readerCacheStatus = '缓存空闲';
-    this.resetReaderAdjacentPages();
     this.readerPageCache.clear();
     this.readerPageRetrySkipKeys.clear();
     this.readerImageCache.clear();
@@ -7555,7 +7115,6 @@ struct Index {
     this.topListGalleryRawResults = [];
     this.topListGalleryResults = [];
     this.topListGalleryListUrl = '';
-    this.topListGalleryResultCount = '';
     this.topListGalleryFirstUrl = '';
     this.topListGalleryPrevUrl = '';
     this.topListGalleryNextUrl = '';
@@ -7572,10 +7131,7 @@ struct Index {
     this.topListEntryRawResults = [];
     this.topListEntryResults = [];
     this.topListEntryListUrl = '';
-    this.topListEntryFirstUrl = '';
-    this.topListEntryPrevUrl = '';
     this.topListEntryNextUrl = '';
-    this.topListEntryLastUrl = '';
     this.topListEntryActiveKey = '';
     this.topListEntrySupported = false;
     this.topListEntryEndToastKey = '';
@@ -7635,18 +7191,15 @@ struct Index {
     if (clearBeforeLoad) {
       this.myTags = [];
       this.myTagsLoaded = false;
-      this.watchedTagCurrentNames = [];
     }
     this.myTagsLoading = true;
     this.myTagsError = '';
     try {
       this.myTags = await NativeEhClient.fetchUserTags(this.siteMode);
       this.myTagsLoaded = true;
-      this.refreshWatchedTagCurrentNames();
     } catch (error) {
       this.myTags = [];
       this.myTagsLoaded = false;
-      this.watchedTagCurrentNames = [];
       const detail = `${error}`.replace('Error: ', '');
       this.myTagsError = detail.length > 0 ? detail : '我的标签加载失败';
     } finally {
@@ -7775,10 +7328,6 @@ struct Index {
     return names;
   }
 
-  private refreshWatchedTagCurrentNames(): void {
-    this.watchedTagCurrentNames = this.watchedCurrentTagNames();
-  }
-
   private watchedStoredTagNames(): string[] {
     const names: string[] = [];
     for (const item of this.myTags) {
@@ -7821,7 +7370,6 @@ struct Index {
     this.watchedTagPendingDeletes = [];
     this.watchedTagSubmitting = false;
     this.watchedTagStatus = '';
-    this.refreshWatchedTagCurrentNames();
   }
 
   private updateWatchedTagSuggestions(): void {
@@ -7850,13 +7398,6 @@ struct Index {
     this.clearWatchedTagDrafts();
     this.watchedTagSheetVisible = true;
     void this.loadMyTags(true);
-  }
-
-  private closeWatchedTagSheet(): void {
-    if (this.watchedTagSubmitting) {
-      return;
-    }
-    this.watchedTagSheetVisible = false;
   }
 
   private addWatchedTagDraft(rawName: string): void {
@@ -7908,7 +7449,6 @@ struct Index {
     }
     this.animateSearchCategoryChange(() => {
       this.watchedTagPendingDeletes = [...this.watchedTagPendingDeletes, tagName];
-      this.refreshWatchedTagCurrentNames();
     });
   }
 
@@ -7917,7 +7457,6 @@ struct Index {
     this.animateSearchCategoryChange(() => {
       this.watchedTagPendingDeletes = this.watchedTagPendingDeletes.filter((item: string): boolean =>
         this.watchedTagKey(item) !== key);
-      this.refreshWatchedTagCurrentNames();
     });
   }
 
@@ -7961,7 +7500,6 @@ struct Index {
         this.pendingDeleteUserTags()
       );
       this.myTagsLoaded = true;
-      this.refreshWatchedTagCurrentNames();
       const failedAdds = this.failedPendingWatchedAdds(pendingAdds);
       const failedDeletes = this.failedPendingWatchedDeletes(pendingDeletes);
       if (failedAdds.length > 0 || failedDeletes.length > 0) {
@@ -8049,7 +7587,6 @@ struct Index {
     this.topListGalleryRawResults = [];
     this.topListGalleryResults = [];
     this.topListGalleryListUrl = url;
-    this.topListGalleryResultCount = '';
     this.topListGalleryFirstUrl = '';
     this.topListGalleryPrevUrl = '';
     this.topListGalleryNextUrl = '';
@@ -8069,10 +7606,7 @@ struct Index {
     this.topListEntryRawResults = [];
     this.topListEntryResults = [];
     this.topListEntryListUrl = url;
-    this.topListEntryFirstUrl = '';
-    this.topListEntryPrevUrl = '';
     this.topListEntryNextUrl = '';
-    this.topListEntryLastUrl = '';
     this.topListEntryActiveKey = '';
     this.topListEntrySupported = false;
     this.topListEntryEndToastKey = '';
@@ -8082,7 +7616,6 @@ struct Index {
     this.topListGalleryRawResults = [];
     this.topListGalleryResults = [];
     this.topListGalleryListUrl = url;
-    this.topListGalleryResultCount = '';
     this.topListGalleryFirstUrl = '';
     this.topListGalleryPrevUrl = '';
     this.topListGalleryNextUrl = '';
@@ -8098,10 +7631,7 @@ struct Index {
     this.topListEntryRawResults = [];
     this.topListEntryResults = [];
     this.topListEntryListUrl = url;
-    this.topListEntryFirstUrl = '';
-    this.topListEntryPrevUrl = '';
     this.topListEntryNextUrl = '';
-    this.topListEntryLastUrl = '';
     this.topListEntryEndToastKey = '';
     this.topListEntryActiveKey = activeKey;
     this.topListEntrySupported = false;
@@ -8114,7 +7644,6 @@ struct Index {
     this.topListGalleryResults = this.applyLocalGalleryFilters(this.topListGalleryRawResults);
     this.topListGalleryFilteredCount = this.filterHiddenCount(this.topListGalleryRawResults, this.topListGalleryResults);
     this.topListGalleryListUrl = result.requestUrl;
-    this.topListGalleryResultCount = result.resultCount;
     this.topListGalleryFirstUrl = result.firstUrl;
     this.topListGalleryPrevUrl = result.prevUrl;
     this.topListGalleryNextUrl = result.nextUrl;
@@ -8161,10 +7690,7 @@ struct Index {
     this.topListEntryRawResults = result.items;
     this.topListEntryResults = this.visibleTopListEntries(result.items);
     this.topListEntryListUrl = result.requestUrl;
-    this.topListEntryFirstUrl = result.firstUrl;
-    this.topListEntryPrevUrl = result.prevUrl;
     this.topListEntryNextUrl = result.nextUrl;
-    this.topListEntryLastUrl = result.lastUrl;
     this.topListEntryEndToastKey = '';
   }
 
@@ -8174,7 +7700,6 @@ struct Index {
     this.topListEntryResults = this.visibleTopListEntries(this.topListEntryRawResults);
     this.topListEntryListUrl = result.requestUrl;
     this.topListEntryNextUrl = result.nextUrl;
-    this.topListEntryLastUrl = result.lastUrl;
     this.topListEntryEndToastKey = '';
   }
 
@@ -8185,9 +7710,6 @@ struct Index {
     this.topListGalleryResults = this.applyLocalGalleryFilters(this.topListGalleryRawResults);
     this.topListGalleryFilteredCount = this.filterHiddenCount(this.topListGalleryRawResults, this.topListGalleryResults);
     this.topListGalleryListUrl = result.requestUrl;
-    if (result.resultCount.length > 0) {
-      this.topListGalleryResultCount = result.resultCount;
-    }
     this.topListGalleryNextUrl = result.nextUrl;
     this.topListGalleryLastUrl = result.lastUrl;
     this.topListGalleryEndToastKey = '';
@@ -8370,17 +7892,6 @@ struct Index {
     }
   }
 
-  private openTopListFollow(period: NativeTopListPeriod): void {
-    if (period.follow.length > 0) {
-      this.openHomeRoute(`${EhUrl.topList()}?${period.follow}`);
-      return;
-    }
-    if (period.url.length === 0) {
-      return;
-    }
-    this.openHomeRoute(period.url);
-  }
-
   private currentTopListGroup(): NativeTopListGroup {
     if (this.topListGroupIndex >= 0 && this.topListGroupIndex < this.topListDetail.groups.length) {
       return this.topListDetail.groups[this.topListGroupIndex];
@@ -8455,21 +7966,6 @@ struct Index {
       return '清理排行榜';
     }
     return title;
-  }
-
-  private isTopListGroupSelected(title: string): boolean {
-    return this.currentTopListGroup().title === title;
-  }
-
-  private selectTopListGroup(title: string): void {
-    for (let index = 0; index < this.topListDetail.groups.length; index++) {
-      if (this.topListDetail.groups[index].title === title) {
-        this.topListGroupIndex = index;
-        this.syncTopListPeriodSelectedIndex();
-        this.loadCurrentTopListGalleryPeriod();
-        return;
-      }
-    }
   }
 
   private selectTopListGroupByIndex(index: number): void {
@@ -9174,7 +8670,6 @@ struct Index {
   }
 
   private refreshTagTranslationState(): void {
-    this.tagTranslationsLoaded = EhTagTranslator.isLoaded();
     this.updateSearchSuggestions();
     this.updateFilterTagSuggestions();
   }
@@ -9379,10 +8874,6 @@ struct Index {
     this.filterTagSuggestions = [];
   }
 
-  private siteLabel(): string {
-    return this.siteMode === GallerySite.EX ? 'EXHENTAI' : 'E-HENTAI';
-  }
-
   private siteDisplayName(site: string): string {
     return site === GallerySite.EX ? 'EXHentai' : 'E-Hentai';
   }
@@ -9495,12 +8986,10 @@ struct Index {
     }
     this.hideSearchSuggestionOverlay();
     this.searchFilterSheetVisible = !this.searchFilterSheetVisible;
-    this.searchFiltersExpanded = this.searchFilterSheetVisible;
   }
 
   private closeSearchFilterSheet(): void {
     this.searchFilterSheetVisible = false;
-    this.searchFiltersExpanded = false;
   }
 
   private applySearchFiltersFromSheet(): void {
@@ -9673,22 +9162,6 @@ struct Index {
     }
   }
 
-  private searchFilterSummary(): string {
-    const details: string[] = [this.searchModeLabel(this.searchMode)];
-    if (this.nativeQuery.trim().length > 0) {
-      details.push(this.nativeQuery.trim());
-    }
-    if (this.showcaseMode) {
-      details.push('Non-H');
-    } else if (this.searchCategoryMask !== CATEGORY_ALL) {
-      details.push('自定义分类');
-    }
-    if (this.searchAdvancedEnabled) {
-      details.push('高级搜索');
-    }
-    return details.join('  ·  ');
-  }
-
   private quickSearchSummary(item: QuickSearchItem): string {
     const details: string[] = [this.siteDisplayName(item.site), this.searchModeLabel(item.mode)];
     if (item.category !== CATEGORY_ALL) {
@@ -9710,32 +9183,6 @@ struct Index {
 
   private canUseNativeSite(site: string): boolean {
     return site !== GallerySite.EX || this.hasExCookie;
-  }
-
-  private siteAccessHeadline(): string {
-    if (this.siteMode === GallerySite.E) {
-      return '外站可直接访问';
-    }
-    if (this.hasExCookie) {
-      return '里站 Cookie 已就绪';
-    }
-    if (this.hasSignInCookie) {
-      return '已检测到登录态';
-    }
-    return '里站需要登录或 Cookie';
-  }
-
-  private siteAccessDescription(): string {
-    if (this.siteMode === GallerySite.E) {
-      return '登录后可使用云端收藏、关注和账户页。';
-    }
-    if (this.hasExCookie) {
-      return '';
-    }
-    if (this.hasSignInCookie) {
-      return '已经检测到登录 Cookie，但 EX 的 igneous 可能还没同步。若里站仍不可用，请在可通过 EX 的节点打开一次 EX 首页，或导入安卓版导出的完整 Cookie。';
-    }
-    return '未登录时暂停访问里站。';
   }
 
   private ensureNativeSiteReady(): boolean {
@@ -10204,17 +9651,14 @@ struct Index {
 
   private async fetchGalleryListWithTimeout(url: string, site: string = this.siteMode): Promise<NativeGalleryListResult> {
     url = showcaseListUrl(url, this.showcaseMode);
-    hilog.info(DIAG_DOMAIN, DIAG_TAG, 'Fetch gallery list start. Site=%{public}s Url=%{public}s', site, url);
     const result = await Promise.race<NativeGalleryListResult | undefined>([
       NativeEhClient.fetchGalleryList(site, url),
       this.delay(GALLERY_LIST_TIMEOUT_MS).then((): undefined => undefined)
     ]);
     if (result === undefined) {
-      hilog.error(DIAG_DOMAIN, DIAG_TAG, 'Fetch gallery list timeout. Site=%{public}s Url=%{public}s TimeoutMs=%{public}d',
-        site, url, GALLERY_LIST_TIMEOUT_MS);
+      hilog.error(DIAG_DOMAIN, DIAG_TAG, 'Gallery list request timed out');
       throw new Error('列表请求超时，请检查网络或 Cookie 状态。');
     }
-    hilog.info(DIAG_DOMAIN, DIAG_TAG, 'Fetch gallery list success. Site=%{public}s Url=%{public}s', site, url);
     return result;
   }
 
@@ -10227,9 +9671,7 @@ struct Index {
         const retryResult = await this.fetchGalleryListWithTimeout(url, site);
         return retryResult.items.length > 0 ? retryResult : result;
       } catch (error) {
-        const detail = this.readableErrorMessage(error, 'WebView watched fetch failed');
-        hilog.warn(DIAG_DOMAIN, DIAG_TAG,
-          'Watched session prime failed. Url=%{public}s Cause=%{public}s', url, detail);
+        hilog.warn(DIAG_DOMAIN, DIAG_TAG, 'Watched session initialization failed');
       }
     }
     return result;
@@ -10561,56 +10003,6 @@ struct Index {
     }
   }
 
-  private async loadNativeList(url: string): Promise<void> {
-    if (this.isWatchedGalleryUrl(url)) {
-      this.refreshSiteCookieState();
-    }
-    if (!this.ensureNativeSiteReady()) {
-      return;
-    }
-    if (this.isWatchedGalleryUrl(url) && !this.canUseWatchedPage()) {
-      return;
-    }
-    this.nativeLoading = true;
-    this.nativeLoadingMessage = '正在加载图库...';
-    this.nativeError = '';
-    this.nativeViewMode = 'list';
-    try {
-      await this.reloadLocalGalleryFilters();
-      const result = await NativeEhClient.fetchGalleryList(this.siteMode, showcaseListUrl(url, this.showcaseMode));
-      this.nativeRawResults = result.items;
-      this.nativeResults = this.applyLocalGalleryFilters(this.nativeRawResults);
-      this.nativeFilteredCount = this.filterHiddenCount(this.nativeRawResults, this.nativeResults);
-      this.nativeListUrl = result.requestUrl;
-      this.nativeResultCount = result.resultCount;
-      this.nativeFirstUrl = result.firstUrl;
-      this.nativePrevUrl = result.prevUrl;
-      this.nativeNextUrl = result.nextUrl;
-      this.nativeLastUrl = result.lastUrl;
-      this.prefetchGalleryImages(result.items, result.requestUrl);
-    } catch (error) {
-      this.nativeRawResults = [];
-      this.nativeResults = [];
-      this.nativeListUrl = url;
-      this.nativeResultCount = '';
-      this.nativeFirstUrl = '';
-      this.nativePrevUrl = '';
-      this.nativeNextUrl = '';
-      this.nativeLastUrl = '';
-      this.nativeFilteredCount = 0;
-      const detail = `${error}`.replace('Error: ', '');
-      this.nativeError = detail.length > 0 ? detail : (this.siteMode === GallerySite.EX ?
-        '里站原生列表加载失败。请确认已经同步有效 EX Cookie。' :
-        '原生列表加载失败。若该页面需要登录，请先完成网页登录。');
-    } finally {
-      this.nativeLoading = false;
-      if (!this.readerPageSwitching) {
-        this.readerTargetLoading = false;
-      }
-      this.nativeLoadingMessage = '正在加载图库...';
-    }
-  }
-
   private async refreshHomeWaterfall(): Promise<void> {
     if (!this.canUseNativeSite(this.siteMode)) {
       this.isHomeRefreshing = false;
@@ -10666,7 +10058,6 @@ struct Index {
     this.activeSection = NAV_SEARCH;
     this.searchResultsActive = true;
     this.nativeViewMode = 'list';
-    this.searchFiltersExpanded = false;
     this.searchFilterSheetVisible = false;
     this.addSearchHistoryQuery(this.nativeQuery);
     const nextUrl = this.buildAdvancedSearchUrl();
@@ -10846,19 +10237,6 @@ struct Index {
     return (this.searchCategoryMask & bit) !== 0;
   }
 
-  private toggleSearchCategory(bit: number): void {
-    if (this.showcaseMode) return;
-    if (this.categorySelected(bit)) {
-      this.searchCategoryMask = this.searchCategoryMask & (~bit);
-    } else {
-      this.searchCategoryMask = this.searchCategoryMask | bit;
-    }
-    if (this.searchCategoryMask === 0) {
-      this.searchCategoryMask = bit;
-    }
-    this.saveSearchFilterSetting('category', this.searchCategoryMask);
-  }
-
   private parseSearchFilterSettings(raw: string): Record<string, Object> {
     if (raw.length > 0) {
       try {
@@ -10988,47 +10366,6 @@ struct Index {
     this.searchFileName = (flags & SEARCH_ADV_FLAG_FILE_NAME) !== 0;
     this.searchUploader = (flags & SEARCH_ADV_FLAG_UPLOADER) !== 0;
     this.searchTorrentFile = (flags & SEARCH_ADV_FLAG_TORRENT_FILE) !== 0;
-  }
-
-  private toggleSearchFlag(flag: string): void {
-    switch (flag) {
-      case 'advanced':
-        this.setSearchAdvancedEnabled(!this.searchAdvancedEnabled);
-        return;
-      case 'name':
-        this.searchName = !this.searchName;
-        break;
-      case 'tags':
-        this.searchTags = !this.searchTags;
-        break;
-      case 'desc':
-        this.searchDescription = !this.searchDescription;
-        break;
-      case 'torrent':
-        this.searchTorrent = !this.searchTorrent;
-        break;
-      case 'low':
-        this.searchLowPowerTags = !this.searchLowPowerTags;
-        break;
-      case 'expunged':
-        this.searchExpunged = !this.searchExpunged;
-        break;
-      case 'downvoted':
-        this.searchDownvoted = !this.searchDownvoted;
-        break;
-      case 'filename':
-        this.searchFileName = !this.searchFileName;
-        break;
-      case 'uploader':
-        this.searchUploader = !this.searchUploader;
-        break;
-      case 'torrentfile':
-        this.searchTorrentFile = !this.searchTorrentFile;
-        break;
-      default:
-        return;
-    }
-    this.saveSearchFilterSetting('advancedFlags', this.currentSearchAdvancedFlags());
   }
 
   private createRecordFromSummary(item: NativeGallerySummary): LocalGalleryRecord {
@@ -11176,10 +10513,6 @@ struct Index {
       item.error,
       item.pageErrors
     );
-  }
-
-  private cloneSharedDownloadItems(): DownloadQueueItem[] {
-    return downloadRuntime.itemsSnapshot.map((item: DownloadQueueItem) => this.cloneDownloadItem(item));
   }
 
   private runtimeDownloadItemsSnapshot(): DownloadQueueItem[] {
@@ -11426,8 +10759,6 @@ struct Index {
     this.favoriteFilteredCount = this.filterHiddenCount(this.favoriteRawResults, this.favoriteResults);
     this.searchResults = this.applyLocalGalleryFilters(this.searchRawResults);
     this.searchFilteredCount = this.filterHiddenCount(this.searchRawResults, this.searchResults);
-    this.nativeResults = this.applyLocalGalleryFilters(this.nativeRawResults);
-    this.nativeFilteredCount = this.filterHiddenCount(this.nativeRawResults, this.nativeResults);
     this.topListGalleryResults = this.applyLocalGalleryFilters(this.topListGalleryRawResults);
     this.topListGalleryFilteredCount = this.filterHiddenCount(this.topListGalleryRawResults, this.topListGalleryResults);
   }
@@ -11468,16 +10799,6 @@ struct Index {
 
   private hiddenNativeCommentCount(): number {
     return Math.max(0, this.nativeDetail.comments.length - this.visibleNativeComments().length);
-  }
-
-  private commentsActionSubtitle(): string {
-    const hidden = this.hiddenNativeCommentCount();
-    if (this.nativeDetail.hasMoreComments) {
-      return hidden > 0 ? `查看全部 · 已隐藏 ${hidden}` : '查看全部';
-    }
-    const total = this.nativeDetail.comments.length;
-    const visible = total - hidden;
-    return hidden > 0 ? `${visible}/${total}` : `${total}`;
   }
 
   private historyKey(record: LocalGalleryRecord): string {
@@ -11863,7 +11184,9 @@ struct Index {
       this.nativeDetail.fileSize,
       this.nativeDetail.favoriteCount,
       this.nativeDetail.torrentCount,
-      this.nativeDetail.torrentUrl
+      this.nativeDetail.torrentUrl,
+      this.nativeDetail.archiveUrl,
+      this.hasDetailAccountCredential()
     ].join(':');
   }
 
@@ -11908,6 +11231,19 @@ struct Index {
   }
 
   @Builder
+  private NativeDetailArchiveRow(): void {
+    if (this.nativeDetail.archiveUrl.length > 0 && this.hasDetailAccountCredential()) {
+      Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.NORMAL }) {
+        this.NativeDetailMetadataLine('Archive', 'H@H', true);
+      }
+      .width('100%').height(44).padding(0).margin({ top: -7 })
+      .backgroundColor(Color.Transparent).shadow({ radius: 0 })
+      .accessibilityText('查看 Archive / H@H 下载选项')
+      .onClick(() => { void this.openArchivePanel(); });
+    }
+  }
+
+  @Builder
   private NativeDetailMetadata(): void {
     ForEach([this.nativeDetailMetadataKey()], (_key: string) => {
       Column({ space: 7 }) {
@@ -11916,6 +11252,7 @@ struct Index {
         this.NativeDetailMetadataLine('大小', this.nativeDetail.fileSize);
         this.NativeDetailMetadataLine('收藏数', `${this.nativeDetail.favoriteCount}`);
         this.NativeDetailTorrentRow();
+        this.NativeDetailArchiveRow();
       }
       .width('100%')
       .alignItems(HorizontalAlign.Start);
@@ -11998,7 +11335,6 @@ struct Index {
     this.nativeAllPreviewLoadSerial++;
     this.nativeLoading = false;
     this.stopReaderRuntimeState();
-    this.clearReaderTransitionSnapshot();
     this.clearTagSearchReturnDetail();
     this.clearPushedNativeRouteState();
     if (this.utilityPage === 'comment') this.utilityVisible = false;
@@ -12139,13 +11475,11 @@ struct Index {
     this.previewRequest++;
     this.commentsRequest++;
     this.nativePreviewLoading = false;
-    this.favoritePanelVisible = false;
     this.detailActionSheetVisible = false;
     this.detailActionLoading = false;
     this.detailActionStatus = '';
     this.selectedRating = this.nativeDetail.rating > 0 ? this.nativeDetail.rating : 0;
     this.nativeCommentsLoading = false;
-    this.nativeCommentsStatus = '';
     this.torrentItems = [];
     this.torrentLoading = false;
     this.torrentStatus = '';
@@ -12542,7 +11876,7 @@ struct Index {
   }
 
   private readerPageInfoText(): string {
-    const state = this.readerVisibleCurrentState();
+    const state = this.nativeReaderPage;
     const pageLabel = state.pageLabel.length > 0 ? state.pageLabel : `${state.pageIndex + 1}`;
     return `第 ${pageLabel} 页`;
   }
@@ -12552,7 +11886,7 @@ struct Index {
     if (totalPages <= 0) {
       return '';
     }
-    const currentPage = this.readerVisibleCurrentState().pageIndex + 1;
+    const currentPage = this.nativeReaderPage.pageIndex + 1;
     return `${currentPage}/${totalPages}`;
   }
 
@@ -12570,83 +11904,8 @@ struct Index {
     return this.readerPageInfoText();
   }
 
-  private readerRubberBandOffset(offset: number): number {
-    const primarySize = this.readerPagerSpan();
-    const limit = Math.max(96, primarySize * 0.45);
-    const maximum = Math.max(limit + 32, primarySize * 0.72);
-    const absoluteOffset = Math.abs(offset);
-    const direction = offset < 0 ? -1 : 1;
-    if (absoluteOffset <= limit) {
-      return offset;
-    }
-    return direction * Math.min(maximum, limit + (absoluteOffset - limit) * 0.28);
-  }
-
-  private readerPrimaryGestureOffset(event: GestureEvent): number {
-    return this.isReaderVerticalDirection() ? event.offsetY : event.offsetX;
-  }
-
-  private readerShiftFromGesture(): number {
-    const primaryOffset = this.readerDragOffset;
-    const threshold = Math.max(48, this.readerViewportPrimarySize() * 0.5);
-    if (Math.abs(primaryOffset) < threshold) {
-      return 0;
-    }
-
-    if (this.isReaderVerticalDirection()) {
-      return primaryOffset < 0 ? 1 : -1;
-    }
-    if (this.readerDirection === '1') {
-      return primaryOffset > 0 ? 1 : -1;
-    }
-    return primaryOffset < 0 ? 1 : -1;
-  }
-
-  private readerExitOffsetForShift(offset: number): number {
-    const distance = this.readerPagerSpan();
-    if (this.isReaderVerticalDirection()) {
-      return offset > 0 ? -distance : distance;
-    }
-    if (this.readerDirection === '1') {
-      return offset > 0 ? distance : -distance;
-    }
-    return offset > 0 ? -distance : distance;
-  }
-
-  private readerLoadingText(): string {
-    if (this.nativeLoadingMessage.length > 0 && this.nativeLoadingMessage !== '正在加载图库...') {
-      return this.nativeLoadingMessage;
-    }
-    if (this.readerPageSwitching || this.readerTargetLoading) {
-      return '正在加载阅读页...';
-    }
-    return this.nativeLoadingMessage;
-  }
-
   private shouldShowReaderGlobalLoading(): boolean {
-    return this.nativeReaderPage.pageUrl.length === 0 &&
-      (this.nativeLoading || this.readerTargetLoading || this.readerPageSwitching);
-  }
-
-  private resetReaderDragOffset(): void {
-    this.readerDragActive = false;
-    this.readerPanPagingActive = false;
-    this.readerDragOffset = 0;
-  }
-
-  private readerTransitionDuration(): number {
-    return 180;
-  }
-
-  private isPushedNativeReaderRoute(): boolean {
-    return this.routeNativeSummary !== undefined && this.routeNativeMode === ROUTE_NATIVE_READER;
-  }
-
-  private tryBackToPushedNativeDetail(): boolean {
-    if (!this.isPushedNativeReaderRoute()) {
-      return false;
-    }
-    return this.tryRouterBack();
+    return this.nativeReaderPage.pageUrl.length === 0 && this.nativeLoading;
   }
 
   private isRouterBackAvailable(): boolean {
@@ -12702,54 +11961,6 @@ struct Index {
     return false;
   }
 
-  private async waitReaderTransitionDuration(): Promise<void> {
-    await new Promise<void>((resolve: () => void): void => {
-      setTimeout(() => {
-        resolve();
-      }, this.readerTransitionDuration());
-    });
-  }
-
-  private async shiftReaderWithFeedback(offset: number, releaseOffset: number = 0): Promise<void> {
-    if (this.readerPageSwitching) {
-      this.readerTargetLoading = true;
-      return;
-    }
-    if (this.nativeLoading) {
-      this.readerTargetLoading = true;
-      return;
-    }
-    if (offset < 0 && !this.canShiftNativeReaderBackward()) {
-      this.resetReaderDragOffset();
-      this.toast('没有更多页面');
-      return;
-    }
-    if (offset > 0 && !this.canShiftNativeReaderForward()) {
-      this.resetReaderDragOffset();
-      this.toast('没有更多页面');
-      return;
-    }
-
-    this.readerPageSwitching = true;
-    this.readerTargetLoading = true;
-    this.readerDragActive = false;
-    this.captureReaderTransitionSnapshot();
-    this.nativeLoadingMessage = offset > 0 ? '正在加载下一页...' : '正在加载上一页...';
-    if (releaseOffset !== 0) {
-      this.readerDragOffset = releaseOffset;
-    }
-    this.readerDragOffset = this.readerExitOffsetForShift(offset);
-    try {
-      await this.waitReaderTransitionDuration();
-      this.showReaderPageByOffset(offset);
-    } finally {
-      this.clearReaderTransitionSnapshot();
-      this.readerPageSwitching = false;
-      this.readerTargetLoading = false;
-      this.resetReaderDragOffset();
-    }
-  }
-
   private goReaderPrevious(): void {
     const target = this.readerPageDataSource.adjacentPage(this.nativeReaderPage.pageIndex, false);
     if (target >= 0) this.seekReaderPage(target);
@@ -12778,65 +11989,6 @@ struct Index {
       return;
     }
     this.goReaderNext();
-  }
-
-  private handleReaderPanStart(): void {
-    if (this.nativeLoading || this.readerPageSwitching) {
-      this.readerTargetLoading = true;
-      return;
-    }
-    this.readerDragActive = true;
-    this.readerPanPagingActive = false;
-    this.readerTargetLoading = false;
-  }
-
-  private handleReaderPanUpdate(event: GestureEvent): void {
-    if (this.nativeLoading || this.readerPageSwitching) {
-      this.readerTargetLoading = true;
-      return;
-    }
-    const horizontal = Math.abs(event.offsetX);
-    const vertical = Math.abs(event.offsetY);
-    if (!this.readerPanPagingActive) {
-      if (this.isReaderVerticalDirection()) {
-        this.readerPanPagingActive = vertical > horizontal * 1.5;
-      } else {
-        this.readerPanPagingActive = horizontal > vertical * 1.5;
-      }
-    }
-    if (!this.readerPanPagingActive) {
-      return;
-    }
-    this.readerDragActive = true;
-    this.readerDragOffset = this.readerRubberBandOffset(this.readerPrimaryGestureOffset(event));
-  }
-
-  private handleReaderPanEnd(_event: GestureEvent): void {
-    if (!this.readerPanPagingActive) {
-      this.resetReaderDragOffset();
-      return;
-    }
-    const shiftOffset = this.readerShiftFromGesture();
-    this.readerDragActive = false;
-    if (shiftOffset === 0) {
-      this.readerDragOffset = 0;
-      return;
-    }
-    if (shiftOffset < 0 && !this.canShiftNativeReaderBackward()) {
-      this.readerDragOffset = 0;
-      this.toast('没有更多页面');
-      return;
-    }
-    if (shiftOffset > 0 && !this.canShiftNativeReaderForward()) {
-      this.readerDragOffset = 0;
-      this.toast('没有更多页面');
-      return;
-    }
-    void this.shiftReaderWithFeedback(shiftOffset, this.readerDragOffset);
-  }
-
-  private handleReaderPanCancel(): void {
-    this.resetReaderDragOffset();
   }
 
   private handleReaderTap(x: number, y: number): void {
@@ -12926,10 +12078,6 @@ struct Index {
     this.readerCustomScreenLightness = this.toggleReaderBoolean(READER_KEY_CUSTOM_LIGHTNESS, this.readerCustomScreenLightness);
   }
 
-  private readerStateTag(enabled: boolean): string {
-    return enabled ? '开' : '关';
-  }
-
   private galleryBookmarkLabel(): string {
     if (this.nativeDetail.detailUrl.length === 0) {
       return '书签';
@@ -12995,60 +12143,6 @@ struct Index {
     }
   }
 
-  private async openNativeCategoryList(): Promise<void> {
-    const bit = this.categoryBitFromLabel(this.nativeDetail.categoryLabel);
-    const searchUrl = `${EhUrl.host(this.siteMode)}?f_cats=${(~bit) & CATEGORY_ALL}`;
-    const fallback = (): void => {
-      this.clearTagSearchReturnDetail();
-      this.tagSearchTransitionQuery = '';
-      this.clearMyNavigationPath();
-      this.activeSection = NAV_SEARCH;
-      this.searchMode = SEARCH_MODE_NORMAL;
-      this.searchCategoryMask = bit;
-      this.searchResultsActive = true;
-      this.nativeViewMode = 'list';
-      void this.loadSearchGalleryList(searchUrl);
-    };
-    this.pushSearchRoute(SEARCH_MODE_NORMAL, '', bit, searchUrl, '', fallback);
-  }
-
-  private extractSimilarKeyword(): string {
-    const title = this.nativeDetail.title.length > 0 ? this.nativeDetail.title : this.nativeDetail.titleJpn;
-    const cleaned = title
-      .replace(/\[[^\]]*]/g, ' ')
-      .replace(/\([^)]*\)/g, ' ')
-      .replace(/【[^】]*】/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim();
-    if (cleaned.length > 0) {
-      return cleaned.length > 56 ? cleaned.substring(0, 56) : cleaned;
-    }
-    for (const group of this.nativeDetail.tagGroups) {
-      if (group.name === 'artist' && group.tags.length > 0) {
-        return `artist:"${group.tags[0]}$"`;
-      }
-    }
-    return this.nativeDetail.uploader;
-  }
-
-  private async openNativeSimilarList(): Promise<void> {
-    const keyword = this.extractSimilarKeyword();
-    if (keyword.length === 0) {
-      this.toast('没有可用的相似搜索关键词');
-      return;
-    }
-    const query = keyword.startsWith('artist:') ? keyword : `"${keyword}"`;
-    const searchUrl = `${EhUrl.host(this.siteMode)}?f_search=${encodeURIComponent(query)}`;
-    const fallback = (): void => {
-      this.activeSection = NAV_SEARCH;
-      this.searchMode = SEARCH_MODE_NORMAL;
-      this.setNativeQuery(query);
-      this.nativeViewMode = 'list';
-      void this.searchNative();
-    };
-    this.pushSearchRoute(SEARCH_MODE_NORMAL, query, CATEGORY_ALL, searchUrl, '', fallback);
-  }
-
   private async openNativeUploaderList(): Promise<void> {
     if (this.nativeDetail.uploader.length === 0) {
       this.toast('没有可用的上传者');
@@ -13064,32 +12158,6 @@ struct Index {
       void this.searchNative();
     };
     this.pushSearchRoute(SEARCH_MODE_UPLOADER, query, CATEGORY_ALL, searchUrl, '', fallback);
-  }
-
-  private async openNativeParentGallery(): Promise<void> {
-    const match = /\/g\/(\d+)\/([0-9a-f]{10})/i.exec(this.nativeDetail.parentUrl);
-    if (!match || !match[1] || !match[2]) {
-      this.toast('父画廊不可用');
-      return;
-    }
-    const gid = Number(match[1]);
-    const token = match[2];
-    const item: NativeGallerySummary = {
-      gid,
-      token,
-      title: `父画廊 ${gid}`,
-      titleJpn: '',
-      thumb: '',
-      categoryLabel: '',
-      posted: '',
-      uploader: '',
-      rating: -1,
-      pages: 0,
-      simpleTags: [],
-      simpleLanguage: '',
-      detailUrl: EhUrl.galleryDetail(this.siteMode, gid, token)
-    };
-    await this.openNativeDetail(item);
   }
 
   private hasDetailAccountCredential(): boolean {
@@ -13142,34 +12210,7 @@ struct Index {
     this.nativeDetailRevision++;
   }
 
-  private animateDetailPanels(action: () => void): void {
-    this.getUIContext().animateTo({ duration: 180, curve: Curve.EaseOut }, action);
-  }
-
-  private openFavoritePanel(): void {
-    this.animateDetailPanels((): void => {
-      this.favoritePanelVisible = !this.favoritePanelVisible;
-      if (this.favoritePanelVisible) {
-        this.favoritePanelSlotDraft = this.favoriteQuickSlot();
-        this.detailActionSheetVisible = false;
-      }
-    });
-  }
-
-  private showFavoritePanel(): void {
-    this.animateDetailPanels((): void => {
-      this.favoritePanelVisible = true;
-      this.favoritePanelSlotDraft = this.favoriteQuickSlot();
-      this.detailActionSheetVisible = false;
-    });
-  }
-
   private showDetailActionSheet(panel: DetailActionSheetPanel): void {
-    if (this.favoritePanelVisible) {
-      this.animateDetailPanels((): void => {
-        this.favoritePanelVisible = false;
-      });
-    }
     this.detailSheetPresentation++;
     this.detailActionSheetPanel = panel;
     this.detailActionSheetVisible = true;
@@ -13202,9 +12243,6 @@ struct Index {
       if (rememberDefault || this.defaultFavoriteSlot !== normalizedSlot) {
         this.setDefaultFavoriteSlot(normalizedSlot);
       }
-      this.animateDetailPanels((): void => {
-        this.favoritePanelVisible = false;
-      });
       this.detailActionStatus = `已收藏到 ${this.favoriteSlotName(normalizedSlot)}`;
       this.toast('收藏已更新');
     } catch (error) {
@@ -13213,14 +12251,6 @@ struct Index {
     } finally {
       this.detailActionLoading = false;
     }
-  }
-
-  private async applyDefaultFavoriteSlot(): Promise<void> {
-    if (this.defaultFavoriteSlot === FAVORITE_INVALID_DEFAULT_SLOT) {
-      this.openFavoritePanel();
-      return;
-    }
-    await this.applyFavoriteSlot(this.defaultFavoriteSlot, false);
   }
 
   private async removeCurrentGalleryFavorite(): Promise<void> {
@@ -13351,7 +12381,6 @@ struct Index {
     const url = this.nativeDetail.detailUrl;
     const current = (): boolean => serial === this.commentsRequest && this.detailRequestCurrent(request, site, url);
     this.nativeCommentsLoading = true;
-    this.nativeCommentsStatus = '正在加载完整评论...';
     try {
       const result = await NativeEhClient.fetchGalleryDetailComments(site, this.nativeDetail);
       if (!current()) { return; }
@@ -13361,13 +12390,8 @@ struct Index {
       }
       this.nativeDetail = result;
       this.nativeDetailRevision++;
-      const hidden = this.hiddenNativeCommentCount();
-      this.nativeCommentsStatus = hidden > 0 ?
-        `已加载 ${this.visibleNativeComments().length} 条评论，黑名单隐藏 ${hidden} 条` :
-        `已加载 ${this.nativeDetail.comments.length} 条评论`;
     } catch (error) {
       if (!current()) { return; }
-      this.nativeCommentsStatus = `${error}`.replace('Error: ', '');
       this.toast('评论加载失败');
     } finally {
       if (current()) {
@@ -13387,7 +12411,6 @@ struct Index {
     const request = this.detailRequest;
     const site = this.siteMode;
     const url = this.nativeDetail.detailUrl;
-    this.nativeCommentsStatus = vote > 0 ? '正在赞同评论...' : '正在反对评论...';
     try {
       const result = await NativeEhClient.voteComment(
         this.siteMode,
@@ -13400,11 +12423,9 @@ struct Index {
       );
       if (!this.detailRequestCurrent(request, site, url)) { return; }
       this.applyVoteCommentResult(result);
-      this.nativeCommentsStatus = result.vote !== 0 ? '投票已更新' : '投票已取消';
       this.toast('评论投票成功');
     } catch (error) {
       if (!this.detailRequestCurrent(request, site, url)) { return; }
-      this.nativeCommentsStatus = `${error}`.replace('Error: ', '');
       this.toast('评论投票失败');
     }
   }
@@ -13634,58 +12655,11 @@ struct Index {
     this.openFullScreenWeb(this.nativeDetail.archiveUrl, 'Archive 下载', '');
   }
 
-  private handleNativeDetailAction(action: string): void {
-    switch (action) {
-      case 'read':
-        void this.openNativeReaderFromStart();
-        break;
-      case 'queue':
-        this.toggleCurrentGalleryQueue();
-        break;
-      case 'bookmark':
-        this.toggleCurrentGalleryBookmark();
-        break;
-      case 'favorite':
-        void this.handleFavoriteSquareClick();
-        break;
-      case 'favorite_panel':
-        this.openFavoritePanel();
-        break;
-      case 'rate':
-        this.openRatingPanel();
-        break;
-      case 'comments':
-        void this.openNativeComments();
-        break;
-      case 'torrent':
-        void this.openTorrentPanel();
-        break;
-      case 'archive':
-        void this.openArchivePanel();
-        break;
-      case 'similar':
-        void this.openNativeSimilarList();
-        break;
-      case 'uploader':
-        void this.openNativeUploaderList();
-        break;
-      case 'category':
-        void this.openNativeCategoryList();
-        break;
-      case 'parent':
-        void this.openNativeParentGallery();
-        break;
-      default:
-        break;
-    }
-  }
-
   private goBackToNativeList(): void {
     ++this.detailRequest;
     ++this.workspaceRequest;
     this.nativeLoading = false;
     this.stopReaderRuntimeState();
-    this.clearReaderTransitionSnapshot();
     this.readerReturnViewMode = 'detail';
     this.pendingReaderReturnViewMode = '';
     this.runGalleryCoverTransition((): void => {
@@ -13701,7 +12675,6 @@ struct Index {
       this.nativeAllPreviewLoading = false;
     }
     this.stopReaderRuntimeState();
-    this.clearReaderTransitionSnapshot();
     this.readerReturnViewMode = 'detail';
     this.pendingReaderReturnViewMode = '';
     this.routeNativeMode = ROUTE_NATIVE_DETAIL;
@@ -13746,7 +12719,6 @@ struct Index {
   private goBackToTagSearchReturnDetail(): void {
     const targetSection = this.tagSearchReturnSection;
     this.stopReaderRuntimeState();
-    this.clearReaderTransitionSnapshot();
     this.routeNativeMode = ROUTE_NATIVE_DETAIL;
     this.routeReaderPageUrl = '';
     this.readerReturnViewMode = 'detail';
@@ -13777,7 +12749,6 @@ struct Index {
         this.activeSection = NAV_SEARCH;
         this.searchResultsActive = true;
         this.nativeViewMode = 'list';
-        this.searchFiltersExpanded = false;
         this.searchFilterSheetVisible = false;
       });
       void this.searchNative();
@@ -13789,7 +12760,6 @@ struct Index {
     this.persistCurrentReaderProgress();
     if (this.offlineReaderActive) {
       this.stopReaderRuntimeState();
-      this.clearReaderTransitionSnapshot();
       this.offlineReaderActive = false;
       this.siteMode = this.previousReaderSite || this.siteMode;
       this.previousReaderSite = '';
@@ -13799,7 +12769,6 @@ struct Index {
     }
     const targetViewMode = this.normalizeReaderReturnViewMode(this.readerReturnViewMode);
     this.stopReaderRuntimeState();
-    this.clearReaderTransitionSnapshot();
     this.routeNativeMode = ROUTE_NATIVE_DETAIL;
     this.routeReaderPageUrl = '';
     this.pendingReaderReturnViewMode = '';
@@ -13872,15 +12841,6 @@ struct Index {
     this.setNativeQuery(item.query);
     this.activeSection = NAV_SEARCH;
     void this.searchNative();
-  }
-
-  private topListUrl(): string {
-    return EhUrl.topList();
-  }
-
-  private imageSearchUrl(): string {
-    return this.siteMode === GallerySite.EX ?
-      'https://upld.exhentai.org/upld/image_lookup.php' : 'https://upld.e-hentai.org/image_lookup.php';
   }
 
   private defaultHomeSectionUrl(): string {
@@ -14092,10 +13052,6 @@ struct Index {
     return '我的';
   }
 
-  private openMyWebRoute(url: string): void {
-    this.openEhRouteOrInternalWeb(url, '内置网页');
-  }
-
   private libraryPanelForPage(page: string): number {
     if (page === MY_PAGE_DOWNLOADS) {
       return LIBRARY_DOWNLOADS;
@@ -14204,26 +13160,8 @@ struct Index {
     }
   }
 
-  private findDownloadIndex(gid: number, site: string): number {
-    for (let index = 0; index < this.downloadItems.length; index++) {
-      if (this.downloadItems[index].gid === gid && this.downloadItems[index].site === site) {
-        return index;
-      }
-    }
-    return -1;
-  }
-
   private findDownloadItem(gid: number, site: string): DownloadQueueItem | undefined {
     return this.findDownloadItemByKey(this.downloadKey(gid, site));
-  }
-
-  private localDownloadItemByKey(key: string): DownloadQueueItem | undefined {
-    for (const item of this.downloadItems) {
-      if (this.downloadKey(item.gid, item.site) === key) {
-        return item;
-      }
-    }
-    return undefined;
   }
 
   private findDownloadItemByKey(key: string): DownloadQueueItem | undefined {
@@ -14309,25 +13247,6 @@ struct Index {
     return downloadRuntime.workerRunning ? downloadRuntime.activeKey : '';
   }
 
-  private shouldUseSharedDownloadItem(sharedItem: DownloadQueueItem, localItem: DownloadQueueItem | undefined): boolean {
-    if (!localItem) {
-      return true;
-    }
-    if (localItem.downloaded > sharedItem.downloaded) {
-      return false;
-    }
-    if (this.downloadKey(sharedItem.gid, sharedItem.site) === this.activeDownloadRuntimeKey()) {
-      return true;
-    }
-    if (sharedItem.status === DOWNLOAD_STATUS_DOWNLOADING &&
-      localItem.status !== DOWNLOAD_STATUS_DONE &&
-      localItem.status !== DOWNLOAD_STATUS_DELETED) {
-      return true;
-    }
-    return sharedItem.updatedAt.length > 0 && localItem.updatedAt.length > 0 &&
-      sharedItem.updatedAt > localItem.updatedAt;
-  }
-
   private downloadItemsSource(visibleOnly: boolean = false): DownloadQueueItem[] {
     // Runtime snapshots are authoritative across every routed Index instance.
     // A second-resolution timestamp or a larger stale count cannot override a
@@ -14404,10 +13323,6 @@ struct Index {
 
   private removeSharedDownloadWaitKey(key: string): void {
     downloadRuntime.waitKeys = downloadRuntime.waitKeys.filter((entry: string) => entry !== key);
-  }
-
-  private isRecordQueued(record: LocalGalleryRecord): boolean {
-    return !!this.findDownloadItemByKey(this.downloadKey(record.gid, record.site));
   }
 
   private toggleGalleryQueue(record: LocalGalleryRecord): void {
@@ -14711,10 +13626,6 @@ struct Index {
     this.toggleGalleryQueue(record);
   }
 
-  private toggleSummaryQueue(item: NativeGallerySummary): void {
-    this.toggleGalleryQueue(this.createRecordFromSummary(item));
-  }
-
   private updateDownloadStatus(gid: number, site: string, status: string): void {
     const item = this.findDownloadItem(gid, site);
     if (!item) {
@@ -14739,35 +13650,6 @@ struct Index {
       item.downloadDir,
       item.error,
       item.pageErrors
-    ));
-  }
-
-  private toggleDownloadDone(item: DownloadQueueItem): void {
-    const current = this.latestDownloadItem(item);
-    if (current.status === DOWNLOAD_STATUS_DONE) {
-      this.updateDownloadStatus(current.gid, current.site, DOWNLOAD_STATUS_QUEUED);
-      return;
-    }
-    this.clearDownloadTransferProgress(current);
-    this.replaceDownloadItem(this.toDownloadItem(
-      current,
-      DOWNLOAD_STATUS_DONE,
-      current.queuedAt,
-      '手动标记完成',
-      current.label,
-      current.total > 0 ? current.total : current.downloaded,
-      current.total > 0 ? current.total : current.downloaded,
-      0,
-      current.archiveUri,
-      current.createdAt,
-      this.nowLabel(),
-      current.currentPage,
-      current.currentPageLabel,
-      0,
-      0,
-      current.downloadDir,
-      '',
-      []
     ));
   }
 
@@ -15245,31 +14127,6 @@ struct Index {
     return Math.round(clampNumber(this.downloadProgressRatio(item), 0, 1) * 100);
   }
 
-  private downloadNotificationIdForKey(key: string): number {
-    const cached = downloadRuntime.notificationIds.get(key);
-    if (cached !== undefined) {
-      return cached;
-    }
-    let hash = 0;
-    for (let index = 0; index < key.length; index++) {
-      hash = (hash * 31 + key.charCodeAt(index)) & 0x7fffffff;
-    }
-    const id = DOWNLOAD_NOTIFICATION_BASE_ID + (hash % 1000000);
-    downloadRuntime.notificationIds.set(key, id);
-    return id;
-  }
-
-  private downloadNotificationLabelForKey(key: string): string {
-    const cached = downloadRuntime.notificationLabels.get(key);
-    if (cached !== undefined) {
-      return cached;
-    }
-    const safeKey = key.replace(/[^0-9A-Za-z_]/g, '_');
-    const label = `${DOWNLOAD_NOTIFICATION_LABEL_PREFIX}${safeKey}`;
-    downloadRuntime.notificationLabels.set(key, label);
-    return label;
-  }
-
   private downloadNotificationStateKey(item: DownloadQueueItem): string {
     return [
       item.site,
@@ -15295,7 +14152,7 @@ struct Index {
     try {
       await notificationManager.addSlot(notificationManager.SlotType.LIVE_VIEW);
     } catch (error) {
-      hilog.warn(DIAG_DOMAIN, DIAG_TAG, 'Download notification add slot failed: %{public}s', JSON.stringify(error));
+      hilog.warn(DIAG_DOMAIN, DIAG_TAG, 'Download notification add slot failed');
     }
     try {
       if (await notificationManager.isNotificationEnabled()) {
@@ -15312,8 +14169,7 @@ struct Index {
       await notificationManager.requestEnableNotification(context);
       return await notificationManager.isNotificationEnabled();
     } catch (error) {
-      hilog.warn(DIAG_DOMAIN, DIAG_TAG, 'Download notification permission failed: %{public}s',
-        JSON.stringify(error));
+      hilog.warn(DIAG_DOMAIN, DIAG_TAG, 'Download notification permission failed');
       return false;
     }
   }
@@ -15410,7 +14266,7 @@ struct Index {
       downloadRuntime.notificationStates.set(key, stateKey);
       downloadRuntime.notificationLastAt.set(key, now);
     } catch (error) {
-      hilog.warn(DIAG_DOMAIN, DIAG_TAG, 'Download notification publish failed: %{public}s', JSON.stringify(error));
+      hilog.warn(DIAG_DOMAIN, DIAG_TAG, 'Download notification publish failed');
     }
   }
 
@@ -15448,7 +14304,7 @@ struct Index {
           } catch (queryError) {
           }
           if (!absent && !cancelled) {
-            hilog.warn(DIAG_DOMAIN, DIAG_TAG, 'Download notification cancel failed: %{public}s', JSON.stringify(error));
+            hilog.warn(DIAG_DOMAIN, DIAG_TAG, 'Download notification cancel failed');
             this.scheduleDownloadRuntimeCleanupRetry();
             return;
           }
@@ -15520,7 +14376,7 @@ struct Index {
       }
       downloadRuntime.notificationRecoveryChecked = true;
     } catch (error) {
-      hilog.warn(DIAG_DOMAIN, DIAG_TAG, 'Download notification recovery failed: %{public}s', JSON.stringify(error));
+      hilog.warn(DIAG_DOMAIN, DIAG_TAG, 'Download notification recovery failed');
       this.scheduleDownloadRuntimeCleanupRetry();
     }
   }
@@ -15591,12 +14447,11 @@ struct Index {
         downloadRuntime.backgroundNotificationIds.set(downloadRuntime.backgroundTaskId, notification.notificationId);
         downloadRuntime.backgroundRetiredIds.delete(downloadRuntime.backgroundTaskId);
       }
-      hilog.info(DIAG_DOMAIN, DIAG_TAG, 'Download background task started: %{public}d', downloadRuntime.backgroundTaskId);
       if (!this.downloadRuntimeActive()) {
         await this.stopDownloadBackgroundTask();
       }
     } catch (error) {
-      hilog.warn(DIAG_DOMAIN, DIAG_TAG, 'Download background task start failed: %{public}s', JSON.stringify(error));
+      hilog.warn(DIAG_DOMAIN, DIAG_TAG, 'Download background task start failed');
     } finally {
       downloadRuntime.backgroundStarting = false;
     }
@@ -15621,7 +14476,7 @@ struct Index {
       }
       downloadRuntime.backgroundRecoveryChecked = true;
     } catch (error) {
-      hilog.warn(DIAG_DOMAIN, DIAG_TAG, 'Download background recovery failed: %{public}s', JSON.stringify(error));
+      hilog.warn(DIAG_DOMAIN, DIAG_TAG, 'Download background recovery failed');
       this.scheduleDownloadRuntimeCleanupRetry();
     }
   }
@@ -15665,10 +14520,10 @@ struct Index {
           const tasks = await backgroundTaskManager.getAllContinuousTasks(ownerContext, true);
           stopped = !tasks.some((task: backgroundTaskManager.ContinuousTaskInfo): boolean => task.continuousTaskId === taskId);
         } catch (queryError) {
-          hilog.warn(DIAG_DOMAIN, DIAG_TAG, 'Download background stop verification failed: %{public}s', JSON.stringify(queryError));
+          hilog.warn(DIAG_DOMAIN, DIAG_TAG, 'Download background stop verification failed');
         }
         if (!stopped) {
-          hilog.warn(DIAG_DOMAIN, DIAG_TAG, 'Download background stop failed: %{public}s', JSON.stringify(error));
+          hilog.warn(DIAG_DOMAIN, DIAG_TAG, 'Download background stop failed');
           this.scheduleDownloadRuntimeCleanupRetry();
         }
       } finally {
@@ -15740,7 +14595,7 @@ struct Index {
       });
       downloadRuntime.backgroundCancelSubscribed = true;
     } catch (error) {
-      hilog.warn(DIAG_DOMAIN, DIAG_TAG, 'Download background cancellation listener failed: %{public}s', JSON.stringify(error));
+      hilog.warn(DIAG_DOMAIN, DIAG_TAG, 'Download background cancellation listener failed');
     }
   }
 
@@ -16215,7 +15070,7 @@ struct Index {
       this.downloadWorkerRunning = false;
       this.downloadWorkerContext = undefined;
       downloadRuntime.workerRunning = false;
-      this.publishDownloadRuntimeStorage(downloadRuntime.itemsSnapshot, true);
+      this.publishDownloadRuntimeStorage();
       if (this.hasRunnableDownload()) {
         this.ensureDownloadWorker(context);
       } else {
@@ -16424,13 +15279,19 @@ struct Index {
     return value.replace(/[\r\n,]/g, ' ').trim();
   }
 
+  private downloadCsvCover(value: string): string {
+    // Older exports could contain a device-local cover, even on an online task.
+    const cover = value.trim();
+    return /^https?:\/\/[^/,\s?#]+(?:[/?#][^\s,]*)?$/i.test(cover) ? cover : '';
+  }
+
   private downloadCsvLine(item: DownloadQueueItem): string {
     const fields: string[] = [
       `${item.gid}`,
       item.token,
       this.downloadCsvCell(item.title),
       this.downloadCsvCell(item.titleJpn),
-      item.cover,
+      this.downloadCsvCover(item.cover),
       `${this.categoryBitFromLabel(item.categoryLabel)}`,
       item.posted,
       this.downloadCsvCell(item.uploader),
@@ -17131,11 +15992,16 @@ struct Index {
 
   private exportDownloadCsv(): void {
     const lines = [DOWNLOAD_INFO_HEADER];
+    let skippedLocal = false;
     for (const item of this.downloadItemsSource(true)) {
+      if (item.token === 'offline') {
+        skippedLocal = true;
+        continue;
+      }
       lines.push(this.downloadCsvLine(item));
     }
     this.setDownloadCsvText(lines.join('\n'));
-    this.toast('下载 CSV 已导出');
+    this.toast(skippedLocal ? 'CSV 仅包含在线任务，本地书请导出为 CBZ' : '下载 CSV 已导出');
   }
 
   private setDownloadCsvText(value: string): void {
@@ -17150,6 +16016,7 @@ struct Index {
       return;
     }
     const imported: DownloadQueueItem[] = [];
+    let skippedLocal = false;
     const lines = raw.split(/\r?\n/);
     for (const line of lines) {
       if (line.trim().length === 0 || line.startsWith('gid,')) {
@@ -17163,14 +16030,19 @@ struct Index {
       if (!Number.isFinite(gid) || gid <= 0) {
         continue;
       }
-      const token = values[1];
+      const token = values[1].trim();
+      if (!token) continue;
+      if (token.toLowerCase() === 'offline') {
+        skippedLocal = true;
+        continue;
+      }
       const pages = Number(values[19]);
       const record: LocalGalleryRecord = {
         gid,
         token,
         title: values[2],
         titleJpn: values[3],
-        cover: values[4],
+        cover: this.downloadCsvCover(values[4]),
         detailUrl: EhUrl.galleryDetail(this.siteMode, gid, token),
         site: this.siteMode,
         uploader: values[7],
@@ -17195,7 +16067,7 @@ struct Index {
       ));
     }
     if (imported.length === 0) {
-      this.toast('没有可导入的下载记录');
+      this.toast(skippedLocal ? '已跳过本地书，请通过 CBZ 或图片文件夹导入' : '没有可导入的下载记录');
       return;
     }
     const source = this.downloadItemsSource();
@@ -17214,7 +16086,7 @@ struct Index {
     }
     this.downloadItems = merged;
     this.saveDownloadItems();
-    this.toast(`已导入 ${importedCount} 个下载`);
+    this.toast(`已导入 ${importedCount} 个下载` + (skippedLocal ? '，已跳过本地书' : ''));
   }
 
   private visibleHistoryItems(): HistoryItem[] {
@@ -17542,7 +16414,6 @@ struct Index {
       this.persistCurrentReaderProgress();
     }
     this.stopReaderRuntimeState();
-    this.clearReaderTransitionSnapshot();
     this.pendingReaderReturnViewMode = '';
     this.readerReturnViewMode = 'detail';
     if (this.offlineReaderActive) {
@@ -17890,56 +16761,6 @@ struct Index {
         }
       ],
       maxCount: 2
-    };
-  }
-
-  private libraryNavigationMenuContent(): HdsNavigationMenuContentOptions {
-    return {
-      value: [
-        {
-          content: {
-            label: '刷新当前',
-            icon: this.homeMenuSymbol($r('sys.symbol.arrow_clockwise')),
-	            action: () => {
-	              if (this.libraryPanel === LIBRARY_FAVORITES) {
-	                void this.refreshFavoriteWaterfall();
-	              } else if (this.libraryPanel === LIBRARY_HISTORY) {
-	                void this.loadLocalSideData();
-	              } else if (!this.downloadWorkerRunning) {
-                void this.syncDownloadStateFromDatabase();
-              }
-            }
-          }
-        },
-        {
-          content: {
-            label: '收藏',
-            icon: this.homeMenuSymbol($r('sys.symbol.heart_fill')),
-            action: () => {
-              this.openLibraryPage(LIBRARY_FAVORITES);
-            }
-          }
-        },
-        {
-          content: {
-            label: '历史',
-            icon: this.homeMenuSymbol($r('sys.symbol.clock_fill')),
-            action: () => {
-              this.openLibraryPage(LIBRARY_HISTORY);
-            }
-          }
-        },
-        {
-          content: {
-            label: '下载',
-            icon: this.homeMenuSymbol($r('sys.symbol.waveform_folder_fill')),
-            action: () => {
-              this.openLibraryPage(LIBRARY_DOWNLOADS);
-            }
-          }
-        }
-      ],
-      maxCount: 1
     };
   }
 
@@ -18849,10 +17670,6 @@ struct Index {
     return this.hasVisibleNativeSubPage() ? this.currentNativeSubPageScroller() : this.libraryScroller;
   }
 
-  private currentNativeSectionScroller(): Scroller {
-    return this.hasVisibleNativeSubPage() ? this.currentNativeSubPageScroller() : this.nativeScroller;
-  }
-
   private currentGalleryListScrollOffsetY(): number {
     if (this.activeSection === NAV_SEARCH) {
       return this.searchScrollOffsetY;
@@ -18942,7 +17759,6 @@ struct Index {
       return;
     }
     const yOffset = this.currentGalleryListScrollOffsetY();
-    this.restoringGalleryListScroll = true;
     setTimeout(() => {
       try {
         scroller.scrollTo({
@@ -18950,10 +17766,6 @@ struct Index {
           yOffset
         });
       } catch (error) {
-      } finally {
-        setTimeout(() => {
-          this.restoringGalleryListScroll = false;
-        }, 120);
       }
     }, 0);
   }
@@ -19161,10 +17973,6 @@ struct Index {
     return FAVORITE_FILTER_ALL;
   }
 
-  private isLocalFavoriteListFilter(): boolean {
-    return this.favoriteListFilter === FAVORITE_FILTER_LOCAL;
-  }
-
   private favoriteCategoryName(slot: number): string {
     if (slot >= 0 && slot < this.favoriteCategoryNames.length) {
       const value = this.favoriteCategoryNames[slot].trim();
@@ -19216,55 +18024,6 @@ struct Index {
       return '全部收藏';
     }
     return this.favoriteSlotName(filter);
-  }
-
-  private favoriteFilterOptions(): FavoriteFilterOption[] {
-    const options: FavoriteFilterOption[] = [{
-      filter: FAVORITE_FILTER_LOCAL,
-      name: '本地收藏',
-      count: this.favoriteFilterCount(FAVORITE_FILTER_LOCAL)
-    }];
-    if (!this.hasCurrentSiteCredential()) {
-      return options;
-    }
-    options.push({
-      filter: FAVORITE_FILTER_ALL,
-      name: '全部收藏',
-      count: this.favoriteFilterCount(FAVORITE_FILTER_ALL)
-    });
-    for (let index = 0; index < FAVORITE_SLOT_NAMES.length; index++) {
-      options.push({
-        filter: index,
-        name: this.favoriteSlotName(index),
-        count: this.favoriteFilterCount(index)
-      });
-    }
-    return options;
-  }
-
-  private favoriteFilterSelectOptions(): SelectOption[] {
-    return this.favoriteFilterOptions().map((item: FavoriteFilterOption): SelectOption => {
-      return {
-        value: item.count > 0 ? `${item.name} (${item.count})` : item.name
-      };
-    });
-  }
-
-  private favoriteFilterSelectedIndex(): number {
-    const options = this.favoriteFilterOptions();
-    const index = options.findIndex((item: FavoriteFilterOption) => item.filter === this.favoriteListFilter);
-    if (index >= 0) {
-      return index;
-    }
-    const allIndex = options.findIndex((item: FavoriteFilterOption) => item.filter === FAVORITE_FILTER_ALL);
-    return allIndex >= 0 ? allIndex : 0;
-  }
-
-  private favoriteFilterSummary(): string {
-    const options = this.favoriteFilterOptions();
-    const index = this.favoriteFilterSelectedIndex();
-    const item = index >= 0 && index < options.length ? options[index] : options[0];
-    return item.count > 0 ? `${item.name} · ${item.count}` : item.name;
   }
 
   private favoriteFilterUrl(filter: number): string {
@@ -19341,10 +18100,6 @@ struct Index {
     return this.preferredFavoritePanelSlot();
   }
 
-  private favoriteQuickSubtitle(): string {
-    return this.favoriteSlotName(this.favoriteQuickSlot());
-  }
-
   private applyFavoriteCategoryMeta(slots: NativeFavoriteSlot[]): void {
     if (slots.length === 0) {
       return;
@@ -19416,16 +18171,6 @@ struct Index {
       record.gid === item.gid && record.detailUrl === item.detailUrl);
   }
 
-  private currentFavoriteActionSummary(): string {
-    if (this.nativeDetail.isFavorited) {
-      return this.currentSiteFavoriteName();
-    }
-    if (this.isCurrentGalleryLocalFavorite()) {
-      return this.favoriteSlotName(FAVORITE_LOCAL_SLOT);
-    }
-    return this.defaultFavoriteLabel();
-  }
-
   private isCurrentGalleryFavorited(): boolean {
     return this.nativeDetail.isFavorited || this.isCurrentGalleryLocalFavorite();
   }
@@ -19444,23 +18189,12 @@ struct Index {
     return '';
   }
 
-  private favoriteSquareSubtitle(): string {
-    const removalName = this.currentFavoriteRemovalName();
-    return removalName.length > 0 ? removalName : this.favoriteQuickSubtitle();
-  }
-
   private async handleFavoriteSquareClick(): Promise<void> {
     if (this.isCurrentGalleryFavorited()) {
       await this.removeCurrentGalleryFavorite();
     } else {
       await this.applyFavoriteSlot(this.effectiveFavoritePanelSlot(), true);
     }
-  }
-
-  private defaultFavoriteLabel(): string {
-    return this.defaultFavoriteSlot === FAVORITE_INVALID_DEFAULT_SLOT ||
-      !this.canUseCloudFavoriteSlot(this.defaultFavoriteSlot, false) ?
-      '未使用过收藏夹' : `上次 ${this.favoriteSlotName(this.defaultFavoriteSlot)}`;
   }
 
   private localFavoriteKey(record: LocalGalleryRecord): string {
@@ -19508,302 +18242,6 @@ struct Index {
       return `+${comment.score}`;
     }
     return `${comment.score}`;
-  }
-
-  @Builder
-  private HeaderCard(): void {
-    Column({ space: 12 }) {
-      Row() {
-        Column({ space: 4 }) {
-          Text($r('app.string.EntryAbility_label'))
-            .fontSize(24)
-            .fontWeight(FontWeight.Bold)
-            .fontColor('#FFFFFF');
-          Text('原生浏览、搜索、详情、阅读和下载')
-            .fontSize(13)
-            .fontColor('#FBEAF1')
-            .maxLines(2);
-        }
-        .layoutWeight(1)
-        .alignItems(HorizontalAlign.Start);
-
-        Column({ space: 6 }) {
-          Text(this.siteLabel())
-            .fontSize(12)
-            .fontWeight(FontWeight.Bold)
-            .fontColor('#A85474')
-            .padding({ left: 10, right: 10, top: 6, bottom: 6 })
-            .backgroundColor('#FFFFFF')
-            .borderRadius(8);
-          Text(this.siteMode === GallerySite.EX ? '里站' : '外站')
-            .fontSize(10)
-            .fontWeight(FontWeight.Medium)
-            .fontColor('#FBEAF1');
-        }
-        .alignItems(HorizontalAlign.End);
-      }
-      .width('100%');
-
-      Row({ space: 8 }) {
-        this.HeaderPill(this.sitePanelTitle());
-        this.HeaderPill(this.cookieStatusSummary);
-      }
-      .width('100%');
-    }
-    .width('100%')
-    .padding({ left: 18, right: 18, top: 18, bottom: 18 })
-    .backgroundColor('#A85474')
-    .borderRadius(6)
-    .alignItems(HorizontalAlign.Start);
-  }
-
-  @Builder
-  private HeaderPill(value: string): void {
-    Text(value)
-      .fontSize(11)
-      .fontColor('#FFFFFF')
-      .padding({ left: 10, right: 10, top: 6, bottom: 6 })
-      .backgroundColor('#B76482')
-      .borderRadius(8)
-      .maxLines(1);
-  }
-
-  @Builder
-  private WarningCard(): void {
-    Column({ space: 10 }) {
-      Text('迁移状态')
-        .fontSize(18)
-        .fontWeight(FontWeight.Bold)
-        .fontColor('#2B2027');
-      Text('当前版本已支持网页登录、原生列表/详情/预览/阅读器、EX 访问检查、本地数据库、快速搜索、历史、书签和下载队列。')
-        .fontSize(13)
-        .lineHeight(20)
-        .fontColor('#6F5964');
-      Button('继续')
-        .height(28)
-        .fontColor('#FFFFFF')
-        .backgroundColor('#C86B8C')
-        .borderRadius(8)
-        .onClick(() => {
-          this.acknowledgeWarning();
-        });
-    }
-    .width('100%')
-    .padding(12)
-    .backgroundColor('#FFFFFF')
-    .borderRadius(8)
-    .alignItems(HorizontalAlign.Start);
-  }
-
-  @Builder
-  private SiteStatusCard(): void {
-    Column({ space: 10 }) {
-      Row() {
-        Column({ space: 4 }) {
-          Text(this.siteAccessHeadline())
-            .fontSize(18)
-            .fontWeight(FontWeight.Bold)
-            .fontColor('#2B2027');
-          if (this.siteAccessDescription().length > 0) {
-            Text(this.siteAccessDescription())
-              .fontSize(13)
-              .lineHeight(20)
-              .fontColor('#6F5964');
-          }
-        }
-        .layoutWeight(1)
-        .alignItems(HorizontalAlign.Start);
-
-        Text(this.siteMode === GallerySite.EX ? 'EX' : 'E')
-          .fontSize(12)
-          .fontWeight(FontWeight.Bold)
-          .fontColor('#FFFFFF')
-          .padding({ left: 12, right: 12, top: 8, bottom: 8 })
-          .backgroundColor(this.siteMode === GallerySite.EX ? '#37474F' : '#C86B8C')
-          .borderRadius(8);
-      }
-      .width('100%');
-
-      Row({ space: 8 }) {
-        Button('登录')
-          .layoutWeight(1)
-          .height(28)
-          .fontColor('#FFFFFF')
-          .backgroundColor('#C86B8C')
-          .borderRadius(8)
-          .onClick(() => {
-            this.openWebSignIn();
-          });
-        Button('读取 Cookie')
-          .layoutWeight(1)
-          .height(28)
-          .backgroundColor('#F8E4ED')
-          .borderRadius(8)
-          .onClick(() => {
-            this.exportCookies();
-          });
-        Button(this.siteMode === GallerySite.EX ? '切到外站' : '切到里站')
-          .layoutWeight(1)
-          .height(28)
-          .backgroundColor('#F8E4ED')
-          .borderRadius(8)
-          .onClick(() => {
-            this.switchSiteAndRestart(this.siteMode === GallerySite.EX ? GallerySite.E : GallerySite.EX);
-          });
-      }
-      .width('100%');
-    }
-    .width('100%')
-    .padding(12)
-    .backgroundColor('#FFFFFF')
-    .borderRadius(8)
-    .alignItems(HorizontalAlign.Start);
-  }
-
-  @Builder
-  private BrowseToolbarCard(): void {
-    Column({ space: 10 }) {
-      TextInput({
-        text: this.addressInput,
-        placeholder: '打开 EH 页面或粘贴画廊链接'
-      })
-        .width('100%')
-        .height(38)
-        .backgroundColor('#F8F8F8')
-        .borderRadius(8)
-        .fontSize(14)
-        .onChange((value: string) => {
-          this.addressInput = value;
-        });
-
-      Row({ space: 8 }) {
-        Button('打开')
-          .layoutWeight(1)
-          .height(28)
-          .fontColor('#FFFFFF')
-          .backgroundColor('#C86B8C')
-          .borderRadius(8)
-          .onClick(() => {
-            this.openEhRouteOrInternalWeb(this.addressInput, '内置网页');
-          });
-        Button('首页')
-          .layoutWeight(1)
-          .height(28)
-          .backgroundColor('#F8E4ED')
-          .borderRadius(8)
-          .onClick(() => {
-            this.openHome();
-          });
-        Button('书签')
-          .layoutWeight(1)
-          .height(28)
-          .backgroundColor('#F8E4ED')
-          .borderRadius(8)
-          .onClick(() => {
-            this.addCurrentPageToBookmarks();
-          });
-      }
-    }
-    .width('100%')
-    .padding(12)
-    .backgroundColor('#FFFFFF')
-    .borderRadius(8);
-  }
-
-  @Builder
-  private BrowseQuickRouteCard(): void {
-    Column({ space: 10 }) {
-      Text('快捷入口')
-        .fontSize(17)
-        .fontWeight(FontWeight.Bold)
-        .fontColor('#2B2027');
-
-      Row({ space: 8 }) {
-        Button('首页')
-          .layoutWeight(1)
-          .height(28)
-          .backgroundColor('#F8E4ED')
-          .borderRadius(8)
-          .onClick(() => {
-            this.openHomePrimaryPage(HOME_PAGE_DEFAULT);
-          });
-        Button('热门')
-          .layoutWeight(1)
-          .height(28)
-          .backgroundColor('#F8E4ED')
-          .borderRadius(8)
-          .onClick(() => {
-            this.openHomePrimaryPage(HOME_PAGE_POPULAR);
-          });
-        Button('收藏')
-          .layoutWeight(1)
-          .height(28)
-          .backgroundColor('#F8E4ED')
-          .borderRadius(8)
-          .onClick(() => {
-            this.openLibraryPage(LIBRARY_FAVORITES);
-          });
-        Button('关注')
-          .layoutWeight(1)
-          .height(28)
-          .backgroundColor('#F8E4ED')
-          .borderRadius(8)
-          .onClick(() => {
-            this.openHomePrimaryPage(HOME_PAGE_WATCHED);
-          });
-      }
-
-      Row({ space: 8 }) {
-        Button('我的标签')
-          .layoutWeight(1)
-          .height(28)
-          .backgroundColor('#F3E3EA')
-          .borderRadius(8)
-          .onClick(() => {
-            this.openMyPage(MY_PAGE_MY_TAGS, '我的标签');
-          });
-        Button('UConfig')
-          .layoutWeight(1)
-          .height(28)
-          .backgroundColor('#F3E3EA')
-          .borderRadius(8)
-          .onClick(() => {
-            this.openFullScreenWeb(EhUrl.uConfig(this.siteMode), 'UConfig', WEB_MODE_UCONFIG);
-          });
-        Button('登录')
-          .layoutWeight(1)
-          .height(28)
-          .backgroundColor('#F3E3EA')
-          .borderRadius(8)
-          .onClick(() => {
-            this.openWebSignIn();
-          });
-        Button('资讯')
-          .layoutWeight(1)
-          .height(28)
-          .backgroundColor('#F3E3EA')
-          .borderRadius(8)
-          .onClick(() => {
-            this.openInternalWeb(EhUrl.news(), '资讯');
-          });
-      }
-    }
-    .width('100%')
-    .padding(12)
-    .backgroundColor('#FFFFFF')
-    .borderRadius(8)
-    .alignItems(HorizontalAlign.Start);
-  }
-
-  @Builder
-  private BrowseSection(): void {
-    Column({ space: 12 }) {
-      this.SiteStatusCard();
-      this.BrowseQuickRouteCard();
-    }
-    .width('100%')
-    .height('100%')
-    .layoutWeight(1);
   }
 
   private galleryFilterTopMargin(): number {
@@ -20239,48 +18677,6 @@ struct Index {
       .width('100%')
       .height('100%');
     }
-  }
-
-  @Builder
-  private SearchModeChip(title: string, mode: string): void {
-    Button(title)
-      .layoutWeight(1)
-      .height(28)
-      .fontSize(12)
-      .fontColor(this.searchMode === mode ? '#FFFFFF' : '#2B2027')
-      .backgroundColor(this.searchMode === mode ? '#C86B8C' : '#F3E3EA')
-      .borderRadius(8)
-      .onClick(() => {
-        this.setSearchMode(mode);
-      });
-  }
-
-  @Builder
-  private CategoryChip(title: string, bit: number, colorKey: string = title): void {
-    Button(title)
-      .height(28)
-      .fontSize(11)
-      .fontColor(this.categorySelected(bit) ? '#FFFFFF' : '#2B2027')
-      .backgroundColor(this.categorySelected(bit) ? categoryColor(colorKey) : '#F3E3EA')
-      .borderRadius(8)
-      .margin({ right: 8, bottom: 8 })
-      .onClick(() => {
-        this.toggleSearchCategory(bit);
-      });
-  }
-
-  @Builder
-  private SearchToggleChip(title: string, selected: boolean, flag: string): void {
-    Button(title)
-      .height(28)
-      .fontSize(11)
-      .fontColor(selected ? '#FFFFFF' : '#2B2027')
-      .backgroundColor(selected ? '#C86B8C' : '#F3E3EA')
-      .borderRadius(8)
-      .margin({ right: 8, bottom: 8 })
-      .onClick(() => {
-        this.toggleSearchFlag(flag);
-      });
   }
 
   @Builder
@@ -20783,56 +19179,6 @@ struct Index {
     .backgroundColor($r('sys.color.comp_background_tertiary'))
     .borderRadius(8)
     .transition(this.searchHistoryRecordTransition());
-  }
-
-  @Builder
-  private SearchFilterCard(): void {
-    Column({ space: 10 }) {
-      if (this.nativeQuery.trim().length > 0 && this.searchHistorySuggestions.length > 0) {
-        List({ space: 0 }) {
-          ListItemGroup({
-            style: ListItemGroupStyle.CARD,
-            header: (): void => {
-              this.SearchSectionCardHeader('历史搜索', `${this.searchHistorySuggestions.length} 条`);
-            }
-          }) {
-            ForEach(this.searchHistorySuggestions, (item: string) => {
-              ListItem() {
-                this.HistorySuggestionRow(item);
-              }
-            }, (item: string) => item);
-          }
-        }
-        .width('100%')
-        .scrollBar(BarState.Off)
-        .edgeEffect(EdgeEffect.Spring)
-        .listDirection(Axis.Vertical);
-      }
-
-      if (this.tagSuggestions.length > 0) {
-        List({ space: 0 }) {
-          ListItemGroup({
-            style: ListItemGroupStyle.CARD,
-            header: (): void => {
-              this.SearchSectionCardHeader('标签联想', `${this.tagSuggestions.length} 条`);
-            }
-          }) {
-            ForEach(this.tagSuggestions, (item: TagTranslationSuggestion) => {
-              ListItem() {
-                this.TagSuggestionRow(item);
-              }
-            }, (item: TagTranslationSuggestion) => item.key);
-          }
-        }
-        .width('100%')
-        .scrollBar(BarState.Off)
-        .edgeEffect(EdgeEffect.Spring)
-        .listDirection(Axis.Vertical);
-      }
-
-    }
-    .width('100%')
-    .alignItems(HorizontalAlign.Start);
   }
 
   private shouldShowSearchHistoryOverlay(): boolean {
@@ -21786,287 +20132,6 @@ struct Index {
   }
 
   @Builder
-  private NativeSearchCard(): void {
-    Column({ space: 10 }) {
-      TextInput({
-        text: this.nativeQuery,
-        placeholder: this.siteMode === GallerySite.EX ? '搜索 ExHentai' : '搜索 E-Hentai'
-      })
-        .width('100%')
-        .height(38)
-        .backgroundColor('#F8F8F8')
-        .borderRadius(8)
-        .fontSize(14)
-        .onChange((value: string) => {
-          this.setNativeQuery(value);
-        });
-
-      Row({ space: 8 }) {
-        Button('搜索')
-          .layoutWeight(1)
-          .height(28)
-          .fontColor('#FFFFFF')
-          .backgroundColor('#C86B8C')
-          .borderRadius(8)
-          .onClick(() => {
-            void this.searchNative();
-          });
-        Button('保存快捷')
-          .layoutWeight(1)
-          .height(28)
-          .backgroundColor('#F8E4ED')
-          .borderRadius(8)
-          .onClick(() => {
-            this.saveCurrentQuickSearch();
-          });
-        Button('原生链接')
-          .layoutWeight(1)
-          .height(28)
-          .backgroundColor('#F8E4ED')
-          .borderRadius(8)
-          .onClick(() => {
-            void this.loadNativeList(EhUrl.search(this.siteMode, this.nativeQuery));
-          });
-      }
-
-      Row({ space: 8 }) {
-        Button('首页')
-          .layoutWeight(1)
-          .height(28)
-          .backgroundColor('#F3E3EA')
-          .borderRadius(8)
-          .onClick(() => {
-            void this.loadNativeList(EhUrl.galleryFront(this.siteMode));
-          });
-        Button('热门')
-          .layoutWeight(1)
-          .height(28)
-          .backgroundColor('#F3E3EA')
-          .borderRadius(8)
-          .onClick(() => {
-            void this.loadNativeList(EhUrl.popular(this.siteMode));
-          });
-        Button('收藏')
-          .layoutWeight(1)
-          .height(28)
-          .backgroundColor('#F3E3EA')
-          .borderRadius(8)
-          .onClick(() => {
-            void this.loadNativeList(EhUrl.favorites(this.siteMode));
-          });
-        Button('关注')
-          .layoutWeight(1)
-          .height(28)
-          .backgroundColor('#F3E3EA')
-          .borderRadius(8)
-          .onClick(() => {
-            void this.loadNativeList(EhUrl.watched(this.siteMode));
-          });
-      }
-    }
-    .width('100%')
-    .padding(12)
-    .backgroundColor('#FFFFFF')
-    .borderRadius(8);
-  }
-
-  @Builder
-  private QuickSearchCard(): void {
-    Column({ space: 10 }) {
-      Row() {
-        Text('快捷搜索')
-          .fontSize(17)
-          .fontWeight(FontWeight.Bold)
-          .fontColor('#2B2027');
-        Text(`${this.quickSearches.length}`)
-          .fontSize(12)
-          .fontWeight(FontWeight.Medium)
-          .fontColor('#6F5964');
-      }
-      .width('100%')
-      .justifyContent(FlexAlign.SpaceBetween);
-
-      if (this.quickSearches.length === 0) {
-        Text('暂无快捷搜索')
-          .fontSize(12)
-          .fontColor('#7C6470');
-      } else {
-        ForEach(this.quickSearches, (item: QuickSearchItem) => {
-          Row({ space: 10 }) {
-            Column({ space: 4 }) {
-              Text(item.label)
-                .fontSize(15)
-                .fontWeight(FontWeight.Medium)
-                .fontColor('#2B2027')
-                .maxLines(1);
-              Text(this.quickSearchSummary(item))
-                .fontSize(11)
-                .fontColor('#7C6470')
-                .maxLines(1);
-            }
-            .layoutWeight(1)
-            .alignItems(HorizontalAlign.Start);
-
-            Button('打开')
-              .height(28)
-              .backgroundColor('#F8E4ED')
-              .borderRadius(8)
-              .onClick(() => {
-                this.applyQuickSearch(item);
-              });
-
-            Button('移除')
-              .height(28)
-              .backgroundColor('#FFF3F2')
-              .fontColor('#B42318')
-              .borderRadius(8)
-              .onClick(() => {
-                this.removeQuickSearch(item.id);
-              });
-          }
-          .width('100%')
-          .padding(12)
-          .backgroundColor('#FFFFFF')
-          .borderRadius(8);
-        }, (item: QuickSearchItem) => item.id);
-      }
-    }
-    .width('100%')
-    .padding(12)
-    .backgroundColor('#FFFFFF')
-    .borderRadius(8)
-    .alignItems(HorizontalAlign.Start);
-  }
-
-  @Builder
-  private NativePagerCard(): void {
-    if (this.nativeViewMode === 'list' && (this.nativeFirstUrl.length > 0 || this.nativePrevUrl.length > 0 ||
-      this.nativeNextUrl.length > 0 || this.nativeLastUrl.length > 0)) {
-      Row({ space: 8 }) {
-        Button('首页')
-          .layoutWeight(1)
-          .height(28)
-          .backgroundColor(this.nativeFirstUrl.length > 0 ? '#FFFFFF' : '#EEEEEE')
-          .fontColor(this.nativeFirstUrl.length > 0 ? '#2B2027' : '#9A7D8A')
-          .borderRadius(8)
-          .enabled(this.nativeFirstUrl.length > 0)
-          .onClick(() => {
-            void this.loadNativeList(this.nativeFirstUrl);
-          });
-        Button('上页')
-          .layoutWeight(1)
-          .height(28)
-          .backgroundColor(this.nativePrevUrl.length > 0 ? '#FFFFFF' : '#EEEEEE')
-          .fontColor(this.nativePrevUrl.length > 0 ? '#2B2027' : '#9A7D8A')
-          .borderRadius(8)
-          .enabled(this.nativePrevUrl.length > 0)
-          .onClick(() => {
-            void this.loadNativeList(this.nativePrevUrl);
-          });
-        Button('下页')
-          .layoutWeight(1)
-          .height(28)
-          .backgroundColor(this.nativeNextUrl.length > 0 ? '#FFFFFF' : '#EEEEEE')
-          .fontColor(this.nativeNextUrl.length > 0 ? '#2B2027' : '#9A7D8A')
-          .borderRadius(8)
-          .enabled(this.nativeNextUrl.length > 0)
-          .onClick(() => {
-            void this.loadNativeList(this.nativeNextUrl);
-          });
-        Button('末页')
-          .layoutWeight(1)
-          .height(28)
-          .backgroundColor(this.nativeLastUrl.length > 0 ? '#FFFFFF' : '#EEEEEE')
-          .fontColor(this.nativeLastUrl.length > 0 ? '#2B2027' : '#9A7D8A')
-          .borderRadius(8)
-          .enabled(this.nativeLastUrl.length > 0)
-          .onClick(() => {
-            void this.loadNativeList(this.nativeLastUrl);
-          });
-      }
-      .width('100%')
-      .padding(12)
-      .backgroundColor('#FFFFFF')
-      .borderRadius(8);
-    }
-  }
-
-  @Builder
-  private NativeSummaryCard(item: NativeGallerySummary): void {
-    Row({ space: 12 }) {
-      if (item.thumb.length > 0) {
-        Image(this.galleryImageDisplayUrl(item.thumb))
-          .width(88)
-          .height(124)
-          .borderRadius(6)
-          .objectFit(ImageFit.Cover);
-      } else {
-        Column() {
-          Text('无封面')
-            .fontSize(12)
-            .fontColor('#9A7D8A');
-        }
-        .width(88)
-        .height(124)
-        .justifyContent(FlexAlign.Center)
-        .backgroundColor('#EDEDED')
-        .borderRadius(6);
-      }
-
-      Column({ space: 6 }) {
-        Text(item.title.length > 0 ? item.title : `${item.gid}`)
-          .fontSize(16)
-          .fontWeight(FontWeight.Medium)
-          .fontColor('#2B2027')
-          .maxLines(2);
-        if (item.titleJpn.length > 0 && item.titleJpn !== item.title) {
-          Text(item.titleJpn)
-            .fontSize(12)
-            .fontColor('#7C6470')
-            .maxLines(1);
-        }
-        Text(item.uploader.length > 0 ? item.uploader : '未知上传者')
-          .fontSize(12)
-          .fontColor('#6F5964')
-          .maxLines(1);
-        Row({ space: 8 }) {
-          Text(item.categoryLabel.toUpperCase())
-            .fontSize(11)
-            .fontColor('#FFFFFF')
-            .padding({ left: 8, right: 8, top: 3, bottom: 3 })
-            .backgroundColor(categoryColor(item.categoryLabel))
-            .borderRadius(6);
-          Text(`评分 ${formatRating(item.rating)}`)
-            .fontSize(12)
-            .fontColor('#6F5964');
-        }
-        Text(`页数 ${item.pages}  ·  ${item.simpleLanguage.length > 0 ? item.simpleLanguage : '语言未知'}`)
-          .fontSize(12)
-          .fontColor('#7C6470');
-        if (item.simpleTags.length > 0) {
-          Text(compactTags(item.simpleTags))
-            .fontSize(11)
-            .lineHeight(16)
-            .fontColor('#7C6470')
-            .maxLines(2);
-        }
-        Text(item.posted.length > 0 ? item.posted : '未知日期')
-          .fontSize(11)
-          .fontColor('#9A7D8A');
-      }
-      .layoutWeight(1)
-      .alignItems(HorizontalAlign.Start);
-    }
-    .width('100%')
-    .padding(12)
-    .backgroundColor('#FFFFFF')
-    .borderRadius(8)
-    .onClick(() => {
-      void this.openNativeDetail(item);
-    });
-  }
-
-  @Builder
   private NativePreviewPager(): void {
     if (this.nativePreviewPageCount > 1) {
       Row({ space: 8 }) {
@@ -22309,13 +20374,6 @@ struct Index {
     .transition(feedbackTransition());
   }
 
-  private detailFavoriteSelectedIndex(): number {
-    const options = this.favoriteSlots();
-    const slot = this.preferredFavoritePanelSlot();
-    const index = options.findIndex((item: NativeFavoriteSlot) => item.slot === slot);
-    return index >= 0 ? index : 0;
-  }
-
   @Builder
   private NativeDetailSquareButton(
     title: () => string,
@@ -22556,96 +20614,6 @@ struct Index {
       .padding(12)
       .backgroundColor('#FFFFFF')
       .borderRadius(8)
-      .transition(feedbackTransition());
-    }
-  }
-
-  @Builder
-  private NativeFavoritePanel(): void {
-    if (this.favoritePanelVisible) {
-      Column({ space: 10 }) {
-        Row() {
-          Text('收藏到')
-            .fontSize(16)
-            .fontWeight(FontWeight.Bold)
-            .fontColor('#2B2027');
-          Text(this.defaultFavoriteLabel())
-            .fontSize(11)
-            .fontColor('#7C6470');
-        }
-        .width('100%');
-
-        Select(this.favoritePanelSelectOptions())
-          .systemMaterial(IMMERSIVE_CONTROL_MATERIAL)
-          .menuSystemMaterial(IMMERSIVE_MENU_MATERIAL)
-          .selected(this.favoritePanelSelectedIndex())
-          .value(this.favoritePanelSlotSummary())
-          .height(36)
-          .width('100%')
-          .font({ size: 13 })
-          .fontColor($r('sys.color.font_primary'))
-          .selectedOptionFont({ size: 13, weight: FontWeight.Medium })
-          .selectedOptionFontColor('#A85474')
-          .selectedOptionBgColor('rgba(200,107,140,0.18)')
-          .optionFont({ size: 13 })
-          .optionFontColor($r('sys.color.font_primary'))
-          .borderRadius(8)
-          .onSelect((index: number, _value: string) => {
-            const slots = this.favoriteSlots();
-            if (index >= 0 && index < slots.length) {
-              const nextSlot = slots[index].slot;
-              if (!this.canUseCloudFavoriteSlot(nextSlot)) {
-                this.favoritePanelSlotDraft = FAVORITE_LOCAL_SLOT;
-                return;
-              }
-              this.favoritePanelSlotDraft = nextSlot;
-            }
-          });
-
-        Text(this.effectiveFavoritePanelSlot() === FAVORITE_LOCAL_SLOT ?
-          '仅保存在本机数据库。' :
-          `当前选择：站点槽 ${this.effectiveFavoritePanelSlot()}`)
-          .fontSize(11)
-          .fontColor('#6F5964');
-
-        Row({ space: 8 }) {
-          Button('收藏到当前槽')
-            .layoutWeight(1)
-            .height(28)
-            .fontSize(12)
-            .inlineAction(true)
-            .borderRadius(8)
-            .onClick(() => {
-              void this.applyFavoriteSlot(this.effectiveFavoritePanelSlot(), false);
-            });
-          Button('设为上次')
-            .layoutWeight(1)
-            .height(28)
-            .fontSize(12)
-            .inlineAction(false)
-            .borderRadius(8)
-            .onClick(() => {
-              const slot = this.effectiveFavoritePanelSlot();
-              this.setDefaultFavoriteSlot(slot);
-              this.toast(`上次使用已设为 ${this.favoriteSlotName(slot)}`);
-            });
-          Button('清除上次')
-            .layoutWeight(1)
-            .height(28)
-            .fontSize(12)
-            .inlineAction(false)
-            .borderRadius(8)
-            .onClick(() => {
-              this.setDefaultFavoriteSlot(FAVORITE_INVALID_DEFAULT_SLOT);
-            });
-        }
-        .width('100%');
-      }
-      .width('100%')
-      .padding(10)
-      .backgroundColor('#FFFFFF')
-      .borderRadius(8)
-      .alignItems(HorizontalAlign.Start)
       .transition(feedbackTransition());
     }
   }
@@ -23094,15 +21062,14 @@ struct Index {
       coverUrlFor: (value: string): string => this.galleryImageDisplayUrl(value),
       categoryColorFor: (value: string): string => categoryColor(value),
       formatRatingValue: (rating: number): string => formatRating(rating),
-      metaLineFor: (label: string, value: string): string => metaLine(label, value),
       onRead: (): void => {
         void this.openNativeReaderFromStart();
       },
       onOpenUploader: (): void => {
         void this.openNativeUploaderList();
       },
-      onOpenParent: (): void => {
-        void this.openNativeParentGallery();
+      onRate: (): void => {
+        this.openRatingPanel();
       },
       onTagSearch: (namespace: string, tag: string): void => {
         this.openNativeTagSearch(namespace, tag);
@@ -23112,9 +21079,6 @@ struct Index {
       },
       statusContent: (): void => {
         this.NativeDetailStatus();
-      },
-      favoritePanelContent: (): void => {
-        this.NativeFavoritePanel();
       },
       commentsContent: (): void => {
         this.NativeDetailComments();
@@ -23814,119 +21778,6 @@ struct Index {
   }
 
   @Builder
-  private ReaderTouchSurface(): void {
-    if (this.isReaderVerticalDirection()) {
-      Column({ space: 0 }) {
-        Column() {
-          if (this.readerMenuVisible || !this.readerReadingFullscreen) {
-            Text('上一页')
-              .fontSize(11)
-              .fontColor('#DADCE0');
-          }
-        }
-        .layoutWeight(4)
-        .width('100%')
-        .justifyContent(FlexAlign.Center)
-        .alignItems(HorizontalAlign.Center)
-        .backgroundColor('#01000000');
-
-        Column() {
-        }
-        .layoutWeight(5)
-        .width('100%')
-        .backgroundColor('#01000000');
-
-        Column() {
-          if (this.readerMenuVisible || !this.readerReadingFullscreen) {
-            Text('下一页')
-              .fontSize(11)
-              .fontColor('#DADCE0');
-          }
-        }
-        .layoutWeight(4)
-        .width('100%')
-        .justifyContent(FlexAlign.Center)
-        .alignItems(HorizontalAlign.Center)
-        .backgroundColor('#01000000');
-      }
-      .layoutWeight(1)
-      .width('100%')
-      .gesture(
-        PanGesture({ direction: PanDirection.All, distance: 8 })
-          .onActionStart(() => {
-            this.handleReaderPanStart();
-          })
-          .onActionUpdate((event: GestureEvent) => {
-            this.handleReaderPanUpdate(event);
-          })
-          .onActionEnd((event: GestureEvent) => {
-            this.handleReaderPanEnd(event);
-          })
-          .onActionCancel(() => {
-            this.handleReaderPanCancel();
-          })
-      )
-      .onClick((event: ClickEvent) => {
-        this.handleReaderTap(event.x, event.y);
-      });
-    } else {
-      Row({ space: 0 }) {
-        Column() {
-          if (this.readerMenuVisible || !this.readerReadingFullscreen) {
-            Text(this.readerDirection === '1' ? '下一页' : '上一页')
-              .fontSize(11)
-              .fontColor('#DADCE0');
-          }
-        }
-        .layoutWeight(4)
-        .height('100%')
-        .justifyContent(FlexAlign.Center)
-        .alignItems(HorizontalAlign.Center)
-        .backgroundColor('#01000000');
-
-        Column() {
-        }
-        .layoutWeight(5)
-        .height('100%')
-        .backgroundColor('#01000000');
-
-        Column() {
-          if (this.readerMenuVisible || !this.readerReadingFullscreen) {
-            Text(this.readerDirection === '1' ? '上一页' : '下一页')
-              .fontSize(11)
-              .fontColor('#DADCE0');
-          }
-        }
-        .layoutWeight(4)
-        .height('100%')
-        .justifyContent(FlexAlign.Center)
-        .alignItems(HorizontalAlign.Center)
-        .backgroundColor('#01000000');
-      }
-      .layoutWeight(1)
-      .width('100%')
-      .gesture(
-        PanGesture({ direction: PanDirection.All, distance: 8 })
-          .onActionStart(() => {
-            this.handleReaderPanStart();
-          })
-          .onActionUpdate((event: GestureEvent) => {
-            this.handleReaderPanUpdate(event);
-          })
-          .onActionEnd((event: GestureEvent) => {
-            this.handleReaderPanEnd(event);
-          })
-          .onActionCancel(() => {
-            this.handleReaderPanCancel();
-          })
-      )
-      .onClick((event: ClickEvent) => {
-        this.handleReaderTap(event.x, event.y);
-      });
-    }
-  }
-
-  @Builder
   private MangaModelContent(): void {
     FineServiceCard();
     MangaModelManager({
@@ -24015,6 +21866,7 @@ struct Index {
         screenWidth: this.readerViewportWidth,
         screenHeight: this.readerViewportHeight,
         seekSignal: this.readerSeekSignal,
+        onInteraction: (active: boolean) => this.readerInteractionChanged(active),
         onPageAction: (index: number) => this.editReaderPage(index),
         onSpread: (first: number, last: number) => {
           this.readerFirstSpreadPage = first;
@@ -24110,76 +21962,14 @@ struct Index {
   }
 
   @Builder
-  private ReaderPageLayer(
-    pageUrl: string,
-    imageUrl: string,
-    layer: 'negative' | 'current' | 'positive',
-    loading: boolean,
-    error: string,
-    pageLabel: string
-  ): void {
-    ForEach([`${layer}:${pageUrl}:${imageUrl}:${pageLabel}:${loading ? '1' : '0'}:${error}`], (_: string) => {
-      Stack({ alignContent: Alignment.Center }) {
-        Column() {
-        }
-        .width('100%')
-        .height('100%')
-        .backgroundColor('#000000');
-
-        if (imageUrl.length > 0) {
-          Image(imageUrl)
-            .width('100%')
-            .height('100%')
-            .objectFit(this.readerFitContain ? ImageFit.Contain : ImageFit.Cover)
-            .backgroundColor('#000000');
-        }
-
-        if (loading || (error.length > 0 && imageUrl.length === 0)) {
-          Column({ space: 10 }) {
-            if (loading) {
-              LoadingProgress()
-                .color('#C86B8C')
-                .width(40)
-                .height(40);
-            }
-            Text(error.length > 0 ? error : '正在加载阅读页...')
-              .fontSize(13)
-              .fontColor('#E8EAED')
-              .textAlign(TextAlign.Center)
-              .maxLines(2);
-            if (pageLabel.length > 0) {
-              Text(`第 ${pageLabel} 页`)
-                .fontSize(11)
-                .fontColor('#9A7D8A');
-            }
-          }
-          .width(184)
-          .padding({ left: 16, right: 16, top: 18, bottom: 18 })
-          .backgroundColor('#C8141517')
-          .borderRadius(6)
-          .alignItems(HorizontalAlign.Center);
-        }
-      }
-      .width('100%')
-      .height('100%')
-      .translate({
-        x: this.readerLayerTranslateX(layer),
-        y: this.readerLayerTranslateY(layer)
-      })
-      .animation({ duration: this.readerDragActive ? 0 : 180, curve: Curve.EaseOut });
-    }, (item: string) => item);
-  }
-
-  @Builder
   private ReaderLoadingOverlay(): void {
-    if (this.shouldShowReaderGlobalLoading() &&
-      Math.abs(this.readerDragOffset) < 1) {
+    if (this.shouldShowReaderGlobalLoading()) {
       Column({ space: 10 }) {
         LoadingProgress()
           .color('#C86B8C')
           .width(42)
           .height(42);
-        Text(this.readerLoadingText())
+        Text(this.nativeLoadingMessage)
           .fontSize(13)
           .fontColor('#E8EAED')
           .textAlign(TextAlign.Center)
@@ -24191,42 +21981,6 @@ struct Index {
       .borderRadius(6)
       .alignItems(HorizontalAlign.Center);
     }
-  }
-
-  @Builder
-  private ReaderNegativeLayerContent(): void {
-    this.ReaderPageLayer(
-      this.readerRenderNegativeState().pageUrl,
-      this.readerRenderNegativeState().displayUrl,
-      'negative',
-      this.readerRenderNegativeState().loading,
-      this.readerRenderNegativeState().error,
-      this.readerRenderNegativeState().pageLabel
-    );
-  }
-
-  @Builder
-  private ReaderCurrentLayerContent(): void {
-    this.ReaderPageLayer(
-      this.readerRenderCurrentState().pageUrl,
-      this.readerRenderCurrentState().displayUrl,
-      'current',
-      this.readerRenderCurrentState().loading,
-      this.readerRenderCurrentState().error,
-      this.readerRenderCurrentState().pageLabel
-    );
-  }
-
-  @Builder
-  private ReaderPositiveLayerContent(): void {
-    this.ReaderPageLayer(
-      this.readerRenderPositiveState().pageUrl,
-      this.readerRenderPositiveState().displayUrl,
-      'positive',
-      this.readerRenderPositiveState().loading,
-      this.readerRenderPositiveState().error,
-      this.readerRenderPositiveState().pageLabel
-    );
   }
 
   @Builder
@@ -24275,7 +22029,7 @@ struct Index {
   private ReaderFullscreenStatusBarContent(): void {
     Column({ space: 0 }) {
       if (this.shouldShowReaderGlobalLoading()) {
-        Text(this.readerLoadingText())
+        Text(this.nativeLoadingMessage)
           .width('100%')
           .fontSize(12)
           .fontColor($r('sys.color.font_primary'))
@@ -24478,86 +22232,6 @@ struct Index {
         this.ReaderInlineContent();
       }
     });
-  }
-
-  @Builder
-  private NativeSection(): void {
-    Scroll(this.currentNativeSectionScroller()) {
-      Column({ space: 12 }) {
-        this.PageContentStartSpacer(12);
-        this.SiteStatusCard();
-
-        if (!this.canUseNativeSite(this.siteMode)) {
-          this.NativeGateCard();
-        } else {
-          this.NativeSearchCard();
-          this.QuickSearchCard();
-
-          if (this.shouldShowNativeRouteLoading()) {
-            this.NativeRouteLoadingPage();
-          } else if (this.nativeError.length > 0) {
-            Text(this.nativeError)
-              .width('100%')
-              .fontSize(12)
-              .fontColor('#B42318')
-              .padding(12)
-              .backgroundColor('#FFF3F2')
-              .borderRadius(8);
-          } else if (this.hasActiveReaderPage()) {
-            this.NativeReaderCard();
-          } else if (this.nativeViewMode === 'comments' && this.nativeDetail.gid > 0) {
-            this.NativeCommentsPage();
-          } else if (this.nativeViewMode === 'detail' && this.nativeDetail.gid > 0) {
-            this.NativeDetailCard();
-          } else {
-            if (this.nativeResults.length > 0 || this.nativeResultCount.length > 0) {
-              Column({ space: 4 }) {
-                Text(!this.showcaseMode && this.nativeResultCount.length > 0 ? `${this.nativeResultCount} 个结果` : `${this.nativeResults.length} 个画廊`)
-                  .fontSize(16)
-                  .fontWeight(FontWeight.Bold)
-                  .fontColor('#2B2027');
-                Text(this.nativeListUrl.length > 0 ? this.nativeListUrl : EhUrl.search(this.siteMode, this.nativeQuery))
-                  .fontSize(11)
-                  .fontColor('#7C6470')
-                  .maxLines(2);
-              }
-              .width('100%')
-              .padding(10)
-              .backgroundColor('#FFFFFF')
-              .borderRadius(8)
-              .alignItems(HorizontalAlign.Start);
-            }
-
-            this.LocalFilterStatusCard((): number => this.nativeFilteredCount);
-            this.NativePagerCard();
-
-            if (this.nativeResults.length === 0 && this.nativeFilteredCount === 0) {
-              Text('暂无画廊')
-                .width('100%')
-                .fontSize(13)
-                .fontColor('#6F5964')
-                .padding(12)
-                .backgroundColor('#FFFFFF')
-                .borderRadius(8);
-            } else {
-              ForEach(this.nativeResults, (item: NativeGallerySummary) => {
-                this.NativeSummaryCard(item);
-              }, (item: NativeGallerySummary) => `${item.gid}`);
-            }
-          }
-        }
-      }
-      .width('100%')
-      .alignItems(HorizontalAlign.Start)
-      .padding({ left: PAGE_SIDE_GUTTER, right: PAGE_SIDE_GUTTER });
-    }
-    .scrollBar(BarState.Off)
-    .layoutWeight(1)
-    .width('100%')
-    .height('100%')
-    .contentStartOffset(this.pageContentContainerStartOffset())
-    .contentEndOffset(this.pageContentEndOffset())
-    .edgeEffect(EdgeEffect.Spring);
   }
 
   @Builder
@@ -24954,61 +22628,6 @@ struct Index {
       .onClick(() => {
         this.removeBookmark(item.url);
       });
-  }
-
-  @Builder
-  private LibraryFavoriteFilterCard(): void {
-    Column({ space: 10 }) {
-      Row() {
-        Column({ space: 4 }) {
-          Text('收藏夹')
-            .fontSize(16)
-            .fontWeight(FontWeight.Bold)
-            .fontColor('#2B2027');
-          Text(this.favoriteFilterSummary())
-            .fontSize(12)
-            .fontColor('#6F5964');
-        }
-        .layoutWeight(1)
-        .alignItems(HorizontalAlign.Start);
-
-        Button('刷新')
-          .height(28)
-          .fontSize(12)
-          .backgroundColor('#F8E4ED')
-          .borderRadius(8)
-          .onClick(() => {
-            void this.refreshFavoriteWaterfall();
-          });
-      }
-      .width('100%');
-
-      Select(this.favoriteFilterSelectOptions())
-        .systemMaterial(IMMERSIVE_CONTROL_MATERIAL)
-        .menuSystemMaterial(IMMERSIVE_MENU_MATERIAL)
-        .selected(this.favoriteFilterSelectedIndex())
-        .value(this.favoriteFilterSummary())
-        .height(36)
-        .width('100%')
-        .font({ size: 13 })
-        .fontColor($r('sys.color.font_primary'))
-        .selectedOptionFont({ size: 13, weight: FontWeight.Medium })
-        .selectedOptionFontColor($r('sys.color.font_primary'))
-        .optionFont({ size: 13 })
-        .optionFontColor($r('sys.color.font_primary'))
-        .borderRadius(8)
-        .onSelect((index: number, _value: string) => {
-          const options = this.favoriteFilterOptions();
-          if (index >= 0 && index < options.length) {
-            this.setFavoriteListFilter(options[index].filter);
-          }
-        });
-    }
-    .width('100%')
-    .padding(12)
-    .backgroundColor('#FFFFFF')
-    .borderRadius(8)
-    .alignItems(HorizontalAlign.Start);
   }
 
   @Builder

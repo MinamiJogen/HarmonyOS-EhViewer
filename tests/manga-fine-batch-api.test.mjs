@@ -7,7 +7,7 @@ import vm from 'node:vm';
 const source = readFileSync(new URL(
   '../entry/src/main/ets/reader/translation/FineBatchApi.ets', import.meta.url), 'utf8');
 const script = new vm.Script(stripTypeScriptTypes(source.replace(/^import .*;$/gm, '').replace(/^export /gm, '') +
-  '\n;({fineModels,validFineModel,fineCheck,batchCreate,batchAdd,batchContains,batchStatus,batchResults,batchCancel,' +
+  '\n;({fineModels,validFineModel,batchCreate,batchAdd,batchContains,batchStatus,batchResults,batchCancel,' +
   'uploadBatchFile,createFileBatch,findFileBatch,deleteBatchFile,uploadFineImage,publishFineImage,removeFineImage,validFineImageUrl})'));
 const root = 'https://api.grok.com/v1';
 const key = 'xai-test-not-a-key';
@@ -82,21 +82,19 @@ function fixture(t, ...queue) {
   return { calls, ...script.runInNewContext({ http, buffer: Buffer }) };
 }
 
-test('preflight reads the specified model and resolves aliases without starting a translation', async t => {
-  const f = fixture(t, response({ id: model }), response({ id: 'latest' }), response({ id: 'snapshot', aliases: [model] }),
-    response({ id: 'different' }), response({ message: key }, 401));
-  assert.equal(await f.fineCheck(key), model);
-  assert.equal(await f.fineCheck(key), model);
-  assert.equal(await f.fineCheck(key), model);
-  await assert.rejects(f.fineCheck(key), /4\.7/);
-  await assert.rejects(f.fineCheck(key), e => safe(e) && e.message.includes('API Key'));
-  assert.ok(f.calls.every(c => c.url === root + '/models/' + model && c.method === 'GET'));
-});
-
 const vision = (id, extra = {}) => ({
   id, input_modalities: ['text', 'image'], output_modalities: ['text'],
   completion_text_token_price: 60000, completion_text_token_price_long_context: 120000,
   long_context_threshold: 200000, ...extra
+});
+
+test('model discovery resolves eligible aliases, never infers access from latest alone and masks a rejected key', async t => {
+  const f = fixture(t, response({ models: [vision('latest'), vision('snapshot', { aliases: [model], context_length: 500000 })] }),
+    response({ models: [vision('latest')] }), response({ message: key }, 401));
+  assert.deepEqual(structuredClone(await f.fineModels(key)), [{ id: model, price: 6, context: 500000 }]);
+  assert.deepEqual(structuredClone(await f.fineModels(key)), []);
+  await assert.rejects(f.fineModels(key), e => safe(e) && e.message.includes('API Key'));
+  assert.ok(f.calls.every(c => c.url === root + '/language-models' && c.method === 'GET'));
 });
 
 test('key discovery reads only Grok metadata, distinguishing standard output prices from long-context rates and windows', async t => {
@@ -164,17 +162,19 @@ test('an empty or rejected key response never enables a default model, leaks a s
   }
 });
 
-test('selected aliases are pinned through model preflight, with no path injection or silent substitution', async t => {
-  const id = 'grok-4.6';
-  const f = fixture(t, response({ id: 'latest', aliases: ['grok-4.6-latest'] }), response({ id: model }));
-  assert.equal(await f.fineCheck(key, id), id);
-  await assert.rejects(f.fineCheck(key, id), /4\.6/);
+test('submissions keep the discovered alias and reject malformed model names before HTTP', async t => {
+  const id = 'grok-4.6-latest';
+  const f = fixture(t, response({ models: [vision('latest', { aliases: [id], context_length: 500000 })] }),
+    { responseCode: 204, result: '' });
+  const [selected] = await f.fineModels(key);
+  assert.equal(selected.id, id);
+  await f.batchAdd(key, batchId, requestId, JSON.stringify({ ...input, model: selected.id }));
+  assert.equal(JSON.parse(f.calls[1].extraData).batch_requests[0].batch_request.responses.model, id);
   for (const rejected of ['latest', 'grok-4.7?token=' + key, '../files', 'grok-4.5\n', 'grok-imagine-image', key]) {
     assert.equal(f.validFineModel(rejected), false);
-    await assert.rejects(f.fineCheck(key, rejected), safe);
     await assert.rejects(f.batchAdd(key, batchId, requestId, JSON.stringify({ ...input, model: rejected })), safe);
   }
-  assert.ok(f.calls.every(c => c.url === root + '/models/' + id));
+  assert.equal(f.calls.length, 2);
 });
 
 test('an empty batch receipt precedes the only inference POST and its Responses object is not double-encoded', async t => {
@@ -201,7 +201,7 @@ test('a bad batch creation receipt cannot be used to send any content', async t 
 test('old provider secrets, malformed IDs and malformed bodies are rejected before HTTP', async t => {
   const f = fixture(t);
   for (const bad of ['', 'sk-wrong', 'key-wrong', 'a b', key + '\r\nX-Auth: bad']) {
-    await assert.rejects(f.fineCheck(bad));
+    await assert.rejects(f.fineModels(bad));
   }
   for (const bad of ['', '../other', 'id?query=true', 'https://example.org', batchId + ':cancel']) {
     await assert.rejects(f.batchStatus(key, bad));

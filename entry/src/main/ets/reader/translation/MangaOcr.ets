@@ -16,7 +16,7 @@ export async function recognizeMangaPage(uri: string): Promise<MangaRegion[]> {
   if (activeAnchors) {
     try { await activeAnchors; } catch (_) {}
   }
-  return recognizePage(uri, 'local');
+  return recognizePage(uri, false);
 }
 
 // Use the displayed original, not a cropped or scaled reader screenshot.
@@ -28,7 +28,7 @@ export async function recognizeFineAnchors(uri: string): Promise<MangaRegion[]> 
     throw new Error('请先将本页缓存到本机');
   }
   if (recognizing || activeAnchors) throw new Error('文字识别正在收尾，请稍后再试');
-  activeAnchors = recognizePage(uri, 'anchors');
+  activeAnchors = recognizePage(uri, true);
   try {
     return await activeAnchors;
   } finally {
@@ -36,22 +36,8 @@ export async function recognizeFineAnchors(uri: string): Promise<MangaRegion[]> 
   }
 }
 
-export async function recognizeFinePage(uri: string, joinSingles: boolean = true): Promise<MangaRegion[]> {
-  if (!/^file:\/\/\/[^/]/.test(uri) || /(^|\/)\.{1,2}(\/|$)|[\\\x00]/.test(uri)) {
-    throw new Error('请先下载本页再进行精翻');
-  }
-  // Let an in-flight reader finish. A timeout must never force-release the
-  // other caller's engine or turn a busy page into a blank translation.
-  for (let i = 0; recognizing && i < 50; i++) {
-    await new Promise<void>((resolve) => { setTimeout(() => resolve(), 100); });
-  }
-  return recognizePage(uri, 'fine', joinSingles);
-}
-
-async function recognizePage(uri: string, purpose: string, joinSingles: boolean = true): Promise<MangaRegion[]> {
+async function recognizePage(uri: string, anchors: boolean): Promise<MangaRegion[]> {
   if (recognizing) throw new Error('文字识别正在收尾，请稍后再试');
-  const fine = purpose === 'fine';
-  const anchors = purpose === 'anchors';
   recognizing = true;
   let file: fileIo.File | undefined;
   let source: image.ImageSource | undefined;
@@ -62,7 +48,7 @@ async function recognizePage(uri: string, purpose: string, joinSingles: boolean 
     if (!canIUse('SystemCapability.AI.OCR.TextRecognition')) throw new Error();
     failure = '无法读取本地漫画页，请重新加载';
     // Private cache paths are raw; keep the encoded document URI and its access grant intact.
-    const mode = fine || (anchors && uri.startsWith('file:///')) ?
+    const mode = anchors && uri.startsWith('file:///') ?
       fileIo.OpenMode.READ_ONLY | fileIo.OpenMode.NOFOLLOW | fileIo.OpenMode.NONBLOCK :
       fileIo.OpenMode.READ_ONLY;
     file = await fileIo.open(uri.startsWith('file:///') ? uri.substring(7) : uri, mode);
@@ -73,10 +59,9 @@ async function recognizePage(uri: string, purpose: string, joinSingles: boolean 
       throw new Error();
     }
     const original = (await source.getImageInfo()).size;
-    // The reader keeps a second decoded copy. Fine OCR only needs the current
-    // page, so it can preserve more small print on high-resolution downloads.
+    // Limit the extra bitmap while the reader retains the displayed page.
     const ratio = Math.min(1, 4096 / Math.max(original.width, original.height),
-      Math.sqrt((fine ? 8500000 : 5000000) / (original.width * original.height)));
+      Math.sqrt(5000000 / (original.width * original.height)));
     const width = anchors ? Math.floor(original.width * ratio) : Math.round(original.width * ratio);
     const height = anchors ? Math.floor(original.height * ratio) : Math.round(original.height * ratio);
     if (width <= 100 || height <= 100) {
@@ -95,9 +80,9 @@ async function recognizePage(uri: string, purpose: string, joinSingles: boolean 
     if (!initialized) throw new Error();
     failure = '本页文字识别失败，请稍后重试';
     const result = await textRecognition.recognizeText({ pixelMap: bitmap }, { isDirectionDetectionSupported: true });
-    if (fine || anchors) {
+    if (anchors) {
       failure = '本页文字识别结果或位置不完整，请稍后重试';
-      return fineRegions(result, info.size.width, info.size.height, joinSingles, anchors);
+      return fineRegions(result, info.size.width, info.size.height);
     }
     return mangaRegions(result.blocks, info.size.width, info.size.height);
   } catch (_) {

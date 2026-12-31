@@ -1,22 +1,5 @@
-import { EhTagTranslator } from '../ehviewer/EhNative';
-
 export function formatRating(value: number): string {
   return value >= 0 ? value.toFixed(1) : 'N/A';
-}
-
-export function compactTags(tags: string[]): string {
-  const values = tags
-    .slice(0, 4)
-    .map((tag: string) => {
-      const separatorIndex = tag.indexOf(':');
-      if (separatorIndex < 0) {
-        return EhTagTranslator.translateFullTag(tag);
-      }
-      const namespace = tag.substring(0, separatorIndex);
-      const body = tag.substring(separatorIndex + 1);
-      return EhTagTranslator.translateTag(namespace, body);
-    });
-  return values.join('  ·  ');
 }
 
 export function categoryColor(categoryLabel: string): string {
@@ -51,10 +34,6 @@ export function categoryColor(categoryLabel: string): string {
     default:
       return '#757575';
   }
-}
-
-export function metaLine(label: string, value: string): string {
-  return `${label}: ${value.length > 0 ? value : '-'}`;
 }
 
 export function formatByteSize(value: number): string {

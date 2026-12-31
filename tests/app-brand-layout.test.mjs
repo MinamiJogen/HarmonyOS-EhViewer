@@ -23,7 +23,7 @@ test('application and launcher labels, page headings and notifications all use E
     assert.equal(strings.find(item => item.name === key)?.value, 'EhViewer');
   }
   assert.match(constants, /APP_DISPLAY_NAME: string = 'EhViewer'/);
-  for (const builder of ['HeaderCard', 'LoginGateOverlay', 'MyBrandHeader']) {
+  for (const builder of ['LoginGateOverlay', 'MyBrandHeader']) {
     assert.ok(method(builder).includes("Text($r('app.string.EntryAbility_label'))"));
   }
 });

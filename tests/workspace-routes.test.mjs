@@ -210,13 +210,13 @@ test('toolbar and system back both close an offline book once and restore the or
     const operations = [];
     Object.assign(reader, { nativeViewMode: 'reader', offlineReaderActive: true, siteMode: 'e', previousReaderSite: 'ex',
       hasActiveReaderPage: () => true, persistCurrentReaderProgress: () => operations.push('save'),
-      stopReaderRuntimeState: () => operations.push('stop'), clearReaderTransitionSnapshot: () => operations.push('clear'),
+      stopReaderRuntimeState: () => operations.push('stop'),
       clearPushedNativeRouteState: () => operations.push('reset') });
     reader[action]();
     assert.equal(reader.siteMode, 'ex');
     assert.equal(reader.nativeViewMode, 'list');
     assert.equal(reader.offlineReaderActive, false);
-    assert.deepEqual(operations, ['save', 'stop', 'clear', 'reset']);
+    assert.deepEqual(operations, ['save', 'stop', 'reset']);
   }
 });
 

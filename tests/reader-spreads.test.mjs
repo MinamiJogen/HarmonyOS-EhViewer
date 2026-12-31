@@ -16,6 +16,7 @@ const spreadData = page.slice(page.indexOf('class ReaderSpreadData'), page.index
 const component = page.slice(page.indexOf('export struct ReaderSwiperView'), page.indexOf('  @Builder\n  private Slot('))
   .replace('export struct', 'class').replace(/@(State|Watch|Prop)(\('[^']+'\))? /g, '') + '\n}';
 const methods = ['goReaderPrevious', 'goReaderNext', 'seekReaderPage', 'handleReaderSwiperChange',
+  'readerInteractionChanged', 'startReaderAutoTransfer', 'pauseReaderAutoTransfer', 'stopReaderAutoTransfer',
   'readerPageIndexForSwiperIndex', 'readerSwiperIndexForPageIndex', 'isReaderReverseSwiperOrder',
   'isReaderVerticalDirection', 'readerTopPageText', 'readerModeSelected', 'canShiftNativeReaderBackward', 'canShiftNativeReaderForward']
   .map(name => {
@@ -29,6 +30,7 @@ const script = stripTypeScriptTypes([layout, data, spreadData, component, 'class
 function fixture({ count = 12, direction = '1', width = 390, height = 850, start = 0 } = {}) {
   let serial = 0;
   const timers = new Map();
+  const intervals = new Map();
   const flush = () => {
     while (timers.size) {
       const [id, fn] = timers.entries().next().value;
@@ -38,6 +40,9 @@ function fixture({ count = 12, direction = '1', width = 390, height = 850, start
   };
   const { ReaderSwiperView, Index, readerPreset } = vm.runInNewContext(script, {
     SwiperController: class {}, Scroller: class {},
+    TouchType: { Down:'down', Up:'up', Cancel:'cancel', Move:'move' },
+    setInterval(fn, ms) { intervals.set(++serial, { fn, ms }); return serial; },
+    clearInterval(id) { intervals.delete(id); },
     setTimeout(fn) { timers.set(++serial, fn); return serial; },
     clearTimeout(id) { timers.delete(id); },
     clampNumber: (n, a, b) => Math.min(b, Math.max(n, a))
@@ -48,6 +53,9 @@ function fixture({ count = 12, direction = '1', width = 390, height = 850, start
     readerPageDataSource:source, nativeViewMode:'reader', nativeReaderPage: { pageIndex:start },
     readerSeekSignal:0, readerFirstSpreadPage:-1, readerLastSpreadPage:-1, readerLayout:readerPreset(1),
     readerDirection:direction, chains:0, activations:[],
+    readerInteracting:false, readerAutoTransferTimerId:-1, readerAutoTransferSeconds:2,
+    readerCanTakeInput() { return !this.readerSettingsVisible; },
+    readerAutoPageReady() { return true; },
     activateReaderPageIndex(page) {
       assert.ok(page >= 0 && page < source.totalCount());
       this.activations.push(page);
@@ -64,6 +72,7 @@ function fixture({ count = 12, direction = '1', width = 390, height = 850, start
     layout:model.readerLayout, screenWidth:width, screenHeight:height, sourceVersion:5,
     currentIndex:model.readerSwiperIndexForPageIndex(start, count),
     onIndexChange:i => model.handleReaderSwiperChange(i),
+    onInteraction:active => model.readerInteractionChanged(active),
     onSpread(a, b) { model.readerFirstSpreadPage = a; model.readerLastSpreadPage = b; }
   });
   const range = () => [model.readerFirstSpreadPage, model.readerLastSpreadPage];
@@ -74,7 +83,8 @@ function fixture({ count = 12, direction = '1', width = 390, height = 850, start
     view.resize();
   };
   view.aboutToAppear();
-  return { view, model, source, range, flush, resize };
+  const touch = (type, version, ...ids) => view.trackTouch({ type, changedTouches:ids.map(id => ({id})) }, version);
+  return { view, model, source, range, flush, resize, touch, intervals };
 }
 
 test('fine overlays use physical page indices on spreads and strips, excluding old generations and hidden rows', () => {
@@ -219,20 +229,18 @@ test('explicit cover, offset, odd tail and fast input use the same physical boun
 });
 
 test('delayed landscape images wait through a swipe, keep the anchor and separate only where necessary', () => {
-  const { view, model, range, flush, resize } = fixture({ start:5 });
+  const { view, model, range, flush, resize, touch } = fixture({ start:5 });
   const initial = view.spreadVersion;
-  view.spreadDragging = true;
+  touch('down', initial, 0);
   view.reportAspect(4, 1.5, 5);
   view.reportAspect(5, 1.5, 5);
   flush();
   assert.equal(view.spreadVersion, initial);
-  view.spreadDragging = false;
-  view.spreadAnimating = true;
-  view.resumeGroups();
+  view.trackAnimation(true, initial);
+  touch('up', initial, 0);
   flush();
   assert.equal(view.spreadVersion, initial);
-  view.spreadAnimating = false;
-  view.resumeGroups();
+  view.trackAnimation(false, initial);
   flush();
   assert.deepEqual(range(), [4,5]);
   resize(1100,750);
@@ -243,6 +251,69 @@ test('delayed landscape images wait through a swipe, keep the anchor and separat
   assert.deepEqual(range(), [4,4]);
   model.goReaderPrevious();
   assert.deepEqual(range(), [2,3]);
+});
+
+for (const mode of ['single', 'spread', 'strip']) {
+  test(mode + ' auto advance waits for every finger and the animation, then starts a full interval', () => {
+    const { view, model, touch, intervals } = fixture({ direction:'0' });
+    view.layout.dual = mode === 'spread';
+    view.layout.continuous = mode === 'strip';
+    view.layoutChanged();
+    const version = mode === 'spread' ? view.spreadVersion : mode === 'single' ? -1 : undefined;
+    model.startReaderAutoTransfer();
+    const stale = intervals.get(model.readerAutoTransferTimerId);
+    touch('down', version, 0);
+    touch('down', version, 1);
+    touch('up', version, 0);
+    assert.equal(intervals.size, 0);
+    stale.fn();
+    assert.deepEqual(model.activations, []);
+    view.trackAnimation(true, version);
+    touch('up', version, 1);
+    model.startReaderAutoTransfer();
+    assert.equal(intervals.size, 0);
+    assert.equal(model.readerAutoTransferring, true);
+    view.trackAnimation(false, version);
+    assert.equal(intervals.size, 1);
+    const resumed = intervals.get(model.readerAutoTransferTimerId);
+    assert.equal(resumed.ms, 2000);
+    stale.fn();
+    assert.deepEqual(model.activations, []);
+    resumed.fn();
+    assert.deepEqual(model.activations, [mode === 'spread' ? 2 : 1]);
+  });
+}
+
+test('cancel, layout replacement and teardown clear input ownership and ignore stale callbacks', () => {
+  const { view, model, touch, intervals } = fixture();
+  const old = view.spreadVersion;
+  model.startReaderAutoTransfer();
+  touch('down', old, 0);
+  touch('cancel', old);
+  assert.equal(intervals.size, 1);
+  view.trackAnimation(true, old);
+  assert.equal(intervals.size, 0);
+  view.layout.dual = false;
+  view.layoutChanged();
+  assert.equal(intervals.size, 1);
+  touch('down', old, 1);
+  view.trackAnimation(true, old);
+  assert.equal(intervals.size, 1);
+  touch('down', -1, 1);
+  view.trackAnimation(true, -1);
+  view.trackAnimation(false, -1);
+  assert.equal(intervals.size, 0);
+  model.readerSettingsVisible = true;
+  touch('up', -1);
+  assert.equal(model.readerInteracting, false);
+  assert.equal(intervals.size, 0);
+  model.readerSettingsVisible = false;
+  touch('down', -1, 2);
+  model.stopReaderAutoTransfer();
+  view.aboutToDisappear();
+  view.trackAnimation(true, -1);
+  assert.equal(model.readerInteracting, false);
+  assert.equal(intervals.size, 0);
 });
 
 test('new source, late image callback and growing page count cannot leave stale page IDs', () => {

@@ -48,8 +48,8 @@ const fieldNames = [
   'downloadItems', 'downloadWorkerRunning', 'downloadActiveKey', 'downloadWaitKeys',
   'downloadCancelKeys', 'downloadRemovedKeys', 'downloadStartRequestedKeys', 'downloadRunGenerations',
   'downloadPageTransferFractions', 'downloadActiveRequests', 'downloadPersistVersions', 'downloadPersistQueue',
-  'downloadRuntimeHeartbeatLastWriteAt', 'downloadQueueRevision', 'downloadManagerStatus',
-  'downloadRuntimeItemsJson', 'downloadRuntimeActiveKey', 'downloadRuntimeWorkerRunning', 'downloadRuntimeRevision',
+  'downloadQueueRevision', 'downloadManagerStatus',
+  'downloadRuntimeItemsJson', 'downloadRuntimeWorkerRunning', 'downloadRuntimeRevision',
   'siteMode', 'downloadImportExportText'
 ];
 const fields = fieldNames.map((name) => source.split('\n').find((line) =>
@@ -57,7 +57,7 @@ const fields = fieldNames.map((name) => source.split('\n').find((line) =>
   .join('\n').replace(/@\w+(?:\([^)]*\))?\s*/g, '');
 const methods = [
   'ensureDownloadRuntimeStorageDefaults', 'runtimeStringArray', 'updateRuntimeStringArray', 'isRuntimeStringArrayMarked',
-  'publishDownloadRuntimeStorage', 'writeDownloadRuntimeHeartbeat',
+  'publishDownloadRuntimeStorage',
   'downloadKey', 'toDownloadItem', 'cloneDownloadItem', 'normalizeDownloadStatus',
   'runtimeDownloadItemsSnapshot', 'findDownloadItem', 'findDownloadItemByKey', 'sharedDownloadItemByKey',
   'isDownloadKeyCancelled', 'isDownloadKeyRemoved', 'markDownloadKeyRemoved', 'clearDownloadKeyRemoved',
@@ -72,7 +72,7 @@ const methods = [
   'isDownloadItemRunning', 'isDownloadItemQueued', 'updateDownloadPageTransferFraction',
   'clearDownloadPageTransferFraction', 'clearDownloadTransferProgress', 'downloadPageTransferFractionSum',
   'registerDownloadActiveRequest', 'unregisterDownloadActiveRequest', 'cancelDownloadActiveRequests',
-  'toggleGalleryQueue', 'importDownloadCsv', 'parseDownloadItems', 'shouldStopDownload',
+  'toggleGalleryQueue', 'importDownloadCsv', 'downloadCsvCover', 'parseDownloadItems', 'shouldStopDownload',
   'updateDownloadStatus', 'markDownloadItemRunning',
   ...[...source.matchAll(/\n  private (?:async )?([A-Za-z]*ImageQuality|downloadUsesOriginalImage|addGalleryDownload|startDownloadItems)\(/g)].map((match) => match[1])
 ];
@@ -147,7 +147,6 @@ function createRuntime() {
   });
   const links = {
     downloadRuntimeItemsJson: 'download_runtime_items_snapshot',
-    downloadRuntimeActiveKey: 'download_runtime_active_key',
     downloadRuntimeWorkerRunning: 'download_runtime_worker_running',
     downloadRuntimeRevision: 'download_runtime_revision'
   };

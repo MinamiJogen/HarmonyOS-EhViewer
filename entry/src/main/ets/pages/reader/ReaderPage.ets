@@ -203,6 +203,7 @@ export struct ReaderSwiperView {
   onPageTap: ReaderPageTapHandler = (_x: number, _y: number): void => {};
   onPageAction: (index: number) => void = (_index: number): void => {};
   onStep: (next: boolean) => void = (_next: boolean): void => {};
+  onInteraction: (active: boolean) => void = (_active: boolean): void => {};
   onStripRange: (first: number, last: number) => void = (_first: number, _last: number): void => {};
   onSpread: (first: number, last: number) => void = (_first: number, _last: number): void => {};
   onFinish: () => void = (): void => {};
@@ -220,8 +221,8 @@ export struct ReaderSwiperView {
   private scroller: Scroller = new Scroller();
   private groupingTimer: number = -1;
   private regroupPending: boolean = false;
-  private spreadDragging: boolean = false;
-  private spreadAnimating: boolean = false;
+  private touches: Set<number> = new Set();
+  private animating: boolean = false;
   private mounted: boolean = false;
   private scrollTarget: number = -1;
   private scrollTimer: number = -1;
@@ -248,6 +249,7 @@ export struct ReaderSwiperView {
 
   aboutToDisappear(): void {
     this.mounted = false;
+    this.resetInteraction();
     this.dataSource.watchSize(this.sourceResized, false);
     this.dataSource.setSpreads(this.spreadData.rows, false);
     clearTimeout(this.groupingTimer);
@@ -269,6 +271,7 @@ export struct ReaderSwiperView {
     const key = [this.layout.continuous, this.layout.dual, this.layout.cover, this.layout.offset].join('/') +
       '/' + this.layout.direction + this.layout.scaling + '/' + this.layout.fixedScale;
     if (key === this.layoutKey) return;
+    this.resetInteraction();
     this.layoutKey = key;
     this.sharedZoom = this.layout.scaling === '4' ? Math.max(1, this.layout.fixedScale / 100) : 1;
     this.slideX = 0;
@@ -299,20 +302,60 @@ export struct ReaderSwiperView {
     return this.layout.dual && this.layout.direction !== '2' && !this.layout.continuous;
   }
 
+  // The strip has no pager version. Ignore callbacks from a replaced layout.
+  private currentSurface(version?: number): boolean {
+    return this.mounted && (this.layout.continuous ? version === undefined :
+      version === (this.paired() ? this.spreadVersion : -1));
+  }
+
+  private interacting(): boolean {
+    return this.touches.size > 0 || this.animating;
+  }
+
+  private resetInteraction(): void {
+    if (!this.interacting()) return;
+    this.touches.clear();
+    this.animating = false;
+    this.onInteraction(false);
+  }
+
+  private trackTouch(event: TouchEvent, version?: number): void {
+    if (!this.currentSurface(version) || event.type === TouchType.Move) return;
+    const before = this.interacting();
+    if (event.type === TouchType.Cancel || (event.type === TouchType.Up && !event.changedTouches.length)) {
+      this.touches.clear();
+    } else {
+      const changed = event.changedTouches.length ? event.changedTouches : event.touches;
+      for (const touch of changed) {
+        if (event.type === TouchType.Down) this.touches.add(touch.id);
+        else if (event.type === TouchType.Up) this.touches.delete(touch.id);
+      }
+    }
+    const active = this.interacting();
+    if (before !== active) this.onInteraction(active);
+    if (!active) this.resumeGroups();
+  }
+
+  private trackAnimation(active: boolean, version?: number): void {
+    if (!this.currentSurface(version) || this.animating === active) return;
+    this.animating = active;
+    if (!this.touches.size) this.onInteraction(active);
+    if (!active) this.resumeGroups();
+  }
+
   private scheduleGroups(): void {
     if (!this.mounted || !this.paired()) return;
     this.regroupPending = true;
     clearTimeout(this.groupingTimer);
     this.groupingTimer = setTimeout(() => {
       this.groupingTimer = -1;
-      if (this.spreadDragging || this.spreadAnimating || this.zoomedPage.length > 0) return;
+      if (this.interacting() || this.zoomedPage.length > 0) return;
       this.regroup();
     }, 72);
   }
 
   private resumeGroups(): void {
-    if (this.regroupPending && !this.spreadDragging && !this.spreadAnimating &&
-      !this.zoomedPage) this.scheduleGroups();
+    if (this.regroupPending && !this.interacting() && !this.zoomedPage) this.scheduleGroups();
   }
 
   private reportAspect(page: number, ratio: number, generation: number): void {
@@ -351,8 +394,7 @@ export struct ReaderSwiperView {
   private invalidateSpread(): void {
     this.spreadVersion++;
     this.atBookEnd = false;
-    this.spreadAnimating = false;
-    this.spreadDragging = false;
+    this.resetInteraction();
     this.clearZoom();
   }
 
@@ -511,6 +553,9 @@ export struct ReaderSwiperView {
     }
     .width('100%').height('100%').cachedCount(2)
     .scrollBar(BarState.Off)
+    .onTouch((event: TouchEvent) => this.trackTouch(event))
+    .onScrollStart(() => this.trackAnimation(true))
+    .onScrollStop(() => this.trackAnimation(false))
     .onScrollIndex((start: number, end: number) => {
       this.firstVisible = start;
       this.lastVisible = end;
@@ -581,22 +626,9 @@ export struct ReaderSwiperView {
       })
       .duration(180)
       .effectMode(EdgeEffect.Spring)
-      .onTouch((event: TouchEvent) => {
-        if (version !== this.spreadVersion) return;
-        if (event.type === TouchType.Down) this.spreadDragging = true;
-        if (event.type === TouchType.Cancel || event.type === TouchType.Up) {
-          this.spreadDragging = false;
-          this.resumeGroups();
-        }
-      })
-      .onAnimationStart(() => {
-        if (version === this.spreadVersion) this.spreadAnimating = true;
-      })
-      .onAnimationEnd(() => {
-        if (version !== this.spreadVersion) return;
-        this.spreadAnimating = false;
-        this.resumeGroups();
-      })
+      .onTouch((event: TouchEvent) => this.trackTouch(event, version))
+      .onAnimationStart(() => this.trackAnimation(true, version))
+      .onAnimationEnd(() => this.trackAnimation(false, version))
       .parallelGesture(
         PanGesture({ fingers: 1, isFingerCountLimited: true,
           direction: this.vertical ? PanDirection.Vertical : PanDirection.Horizontal })

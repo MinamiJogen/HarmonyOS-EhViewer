@@ -1,5 +1,5 @@
-import localUnitTest from './LocalUnit.test';
+import readingPositionTest from './ReadingPosition.test';
 
 export default function testsuite() {
-  localUnitTest();
+  readingPositionTest();
 }

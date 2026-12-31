@@ -1965,11 +1965,7 @@ function parseUserTags(html: string): NativeUserTag[] {
   const list: NativeUserTag[] = [];
   const outerMatch = /<div[^>]+id\s*=\s*["']usertags_outer["'][^>]*>([\s\S]*?)(?:<\/form>|<div\s+id\s*=\s*["']footer["']|$)/i.exec(html);
   if (!outerMatch || !outerMatch[1]) {
-    hilog.warn(DOMAIN, LOG_TAG,
-      'MyTags parse failed. Bytes=%{public}d Login=%{public}s UserTagsOuter=%{public}s',
-      html.length,
-      lowerHtml.indexOf('bounce_login.php') >= 0 || lowerHtml.indexOf('name="username"') >= 0 ? 'yes' : 'no',
-      lowerHtml.indexOf('usertags_outer') >= 0 ? 'yes' : 'no');
+    hilog.warn(DOMAIN, LOG_TAG, 'MyTags parse failed');
     throw new Error('我的标签页面不可用，请确认已经登录。');
   }
   const body = outerMatch && outerMatch[1] ? outerMatch[1] : html;
@@ -2346,11 +2342,9 @@ export class EhTagTranslator {
   private static fallbackReady: boolean = false;
   private static loaded: boolean = false;
   private static loading?: Promise<boolean> = undefined;
-  private static lastError: string = '';
   private static cacheDir: string = '';
   private static bundledRaw: string = '';
   private static upstreamRevision: string = '';
-  private static loadedSource: string = '';
 
   private static ensureFallback(): void {
     if (EhTagTranslator.fallbackReady) {
@@ -2431,7 +2425,7 @@ export class EhTagTranslator {
       file = undefined;
       fileIo.renameSync(temporary, path);
     } catch (error) {
-      hilog.warn(DOMAIN, LOG_TAG, 'Failed to save tag translation cache. Cause: %{public}s', `${error}`);
+      hilog.warn(DOMAIN, LOG_TAG, 'Failed to save tag translation cache');
       if (file) {
         try {
           fileIo.closeSync(file.fd);
@@ -2445,14 +2439,13 @@ export class EhTagTranslator {
     }
   }
 
-  private static loadLegacyData(raw: string, startIndex: number, source: string): boolean {
+  private static loadLegacyData(raw: string, startIndex: number): boolean {
     if (raw.length === 0) {
       return false;
     }
     EhTagTranslator.resetTranslations();
     EhTagTranslator.parseLegacyData(raw, startIndex);
     EhTagTranslator.loaded = EhTagTranslator.entries.length > 0;
-    EhTagTranslator.loadedSource = EhTagTranslator.loaded ? source : '';
     EhTagTranslator.ensureFallback();
     return EhTagTranslator.loaded;
   }
@@ -2529,14 +2522,13 @@ export class EhTagTranslator {
     }
   }
 
-  private static loadUpstreamData(database: EhTagUpstreamDatabase, source: string): void {
+  private static loadUpstreamData(database: EhTagUpstreamDatabase): void {
     EhTagTranslator.resetTranslations();
     for (const entry of database.entries) {
       EhTagTranslator.addTranslation(`${entry.namespace}:${entry.tag}`, entry.translation);
     }
     EhTagTranslator.ensureFallback();
     EhTagTranslator.loaded = true;
-    EhTagTranslator.loadedSource = source;
     EhTagTranslator.upstreamRevision = database.revision;
   }
 
@@ -2544,19 +2536,19 @@ export class EhTagTranslator {
     const cached = EhTagTranslator.readTextFile(EhTagTranslator.upstreamCachePath());
     if (cached.length > 0) {
       try {
-        EhTagTranslator.loadUpstreamData(parseEhTagUpstreamDatabase(cached), '本地缓存');
+        EhTagTranslator.loadUpstreamData(parseEhTagUpstreamDatabase(cached));
         return;
       } catch (error) {
-        hilog.warn(DOMAIN, LOG_TAG, 'Ignoring invalid cached tag translations. Cause: %{public}s', `${error}`);
+        hilog.warn(DOMAIN, LOG_TAG, 'Ignoring invalid cached tag translations');
       }
     }
-    if (EhTagTranslator.loadLegacyData(EhTagTranslator.bundledRaw, LEGACY_TAG_TRANSLATION_HEADER_BYTES, '随包内置')) {
+    if (EhTagTranslator.loadLegacyData(EhTagTranslator.bundledRaw, LEGACY_TAG_TRANSLATION_HEADER_BYTES)) {
       return;
     }
     const root = EhTagTranslator.cacheRoot();
     if (root.length > 0) {
       const legacy = EhTagTranslator.readTextFile(`${root}/tag-translations-zh-rCN`);
-      EhTagTranslator.loadLegacyData(legacy, EhTagTranslator.findTranslationStart(legacy), '旧版缓存');
+      EhTagTranslator.loadLegacyData(legacy, EhTagTranslator.findTranslationStart(legacy));
     }
     EhTagTranslator.ensureFallback();
   }
@@ -2569,12 +2561,11 @@ export class EhTagTranslator {
       const revision = await fetchEhTagUpstreamRevision();
       if (revision !== EhTagTranslator.upstreamRevision) {
         const database = await fetchEhTagUpstreamDatabase(revision);
-        EhTagTranslator.loadUpstreamData(database, '上游');
+        EhTagTranslator.loadUpstreamData(database);
         EhTagTranslator.saveUpstreamCache(database.raw);
       }
-      EhTagTranslator.lastError = '';
     } catch (error) {
-      EhTagTranslator.lastError = nativeRequestErrorMessage(error, '无法读取上游词库');
+      hilog.warn(DOMAIN, LOG_TAG, 'Tag translation update failed');
     }
     return EhTagTranslator.loaded;
   }
@@ -2588,10 +2579,6 @@ export class EhTagTranslator {
     return EhTagTranslator.loading;
   }
 
-  static isLoaded(): boolean {
-    return EhTagTranslator.loaded;
-  }
-
   static configureCacheDir(filesDir: string): void {
     EhTagTranslator.cacheDir = filesDir;
   }
@@ -2600,17 +2587,6 @@ export class EhTagTranslator {
     if (raw.length > 0) {
       EhTagTranslator.bundledRaw = raw;
     }
-  }
-
-  static count(): number {
-    EhTagTranslator.ensureFallback();
-    return EhTagTranslator.entries.length;
-  }
-
-  static statusLabel(): string {
-    const message = EhTagTranslator.loaded ?
-      `使用${EhTagTranslator.loadedSource}标签翻译 ${EhTagTranslator.count()} 条` : '使用内置常用标签翻译';
-    return EhTagTranslator.lastError.length > 0 ? `${message}；${EhTagTranslator.lastError}` : message;
   }
 
   static namespaceToPrefix(namespace: string): string | undefined {
@@ -2625,18 +2601,6 @@ export class EhTagTranslator {
   static translateTag(namespace: string, tag: string): string {
     EhTagTranslator.ensureFallback();
     return EhTagTranslator.translations.get(normalizeTranslationKey(`${namespace}:${tag}`)) ?? tag;
-  }
-
-  static translateFullTag(tag: string): string {
-    const separatorIndex = tag.indexOf(':');
-    if (separatorIndex < 0) {
-      return EhTagTranslator.translateTag('misc', tag);
-    }
-    const namespace = tag.substring(0, separatorIndex);
-    const body = tag.substring(separatorIndex + 1);
-    const translatedNamespace = EhTagTranslator.translateNamespace(namespace);
-    const translatedBody = EhTagTranslator.translateTag(namespace, body);
-    return `${translatedNamespace}:${translatedBody}`;
   }
 
   static suggest(keyword: string, limit: number): TagTranslationSuggestion[] {
@@ -3063,7 +3027,8 @@ export class NativeEhClient {
         throw new Error('请求已取消');
       }
       const message = nativeRequestErrorMessage(error, 'Network request failed');
-      hilog.error(DOMAIN, LOG_TAG, 'Native text request failed. Url=%{private}s Cause=%{private}s', url, message);
+      // A network error can repeat the request URL, credentials or submitted fields.
+      hilog.error(DOMAIN, LOG_TAG, 'Native text request failed');
       throw new Error(message);
     } finally {
       try {
@@ -3130,7 +3095,7 @@ export class NativeEhClient {
       return typeof response.result === 'string' ? response.result : '';
     } catch (error) {
       const message = nativeRequestErrorMessage(error, 'Form request failed');
-      hilog.error(DOMAIN, LOG_TAG, 'Native form request failed. Url=%{public}s Cause=%{public}s', url, message);
+      hilog.error(DOMAIN, LOG_TAG, 'Native form request failed');
       throw new Error(message);
     } finally {
       request.destroy();
@@ -3180,7 +3145,7 @@ export class NativeEhClient {
       return result as ArrayBuffer;
     } catch (error) {
       const message = nativeRequestErrorMessage(error, 'Binary request failed');
-      hilog.error(DOMAIN, LOG_TAG, 'Native binary request failed. Url=%{public}s Cause=%{public}s', url, message);
+      hilog.error(DOMAIN, LOG_TAG, 'Native binary request failed');
       throw new Error(message);
     } finally {
       request.destroy();
@@ -3315,7 +3280,7 @@ export class NativeEhClient {
       return typeof response.result === 'string' ? response.result : '';
     } catch (error) {
       const message = nativeRequestErrorMessage(error, 'Multipart request failed');
-      hilog.error(DOMAIN, LOG_TAG, 'Native multipart request failed. Url=%{public}s Cause=%{public}s', url, message);
+      hilog.error(DOMAIN, LOG_TAG, 'Native multipart request failed');
       throw new Error(message);
     } finally {
       request.destroy();

@@ -32,7 +32,7 @@ const methodNames = [
   'downloadRoot', 'galleryDownloadDir', 'existingDownloadPath', 'downloadTargetPath',
   'legacyGalleryDownloadDirs', 'galleryDirectoryIdentity', 'reservedGalleryDownloadDirs', 'restoreExistingDownloadDirectory',
   'readerDownloadedImageUri', 'fileUri', 'readerSafeSegment', 'readerImageExtensionFromUrl',
-  'downloadKey', 'findDownloadIndex', 'findDownloadItem', 'toDownloadItem', 'cloneDownloadItem',
+  'downloadKey', 'findDownloadItem', 'toDownloadItem', 'cloneDownloadItem',
   'normalizeDownloadStatus', 'parseReaderPagePosition', 'createLocalReaderPageIfAvailable',
   'downloadUsesOriginalImage', 'downloadedFileCountForItem', 'reconcileDownloadItemsWithLocalFiles'
 ];

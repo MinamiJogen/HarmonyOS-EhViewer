@@ -453,18 +453,6 @@ export async function fineModels(key: string): Promise<FineModel[]> {
   return result;
 }
 
-export async function fineCheck(key: string, model: string = 'grok-4.7'): Promise<string> {
-  if (!validFineModel(model) || model.includes(key)) throw new Error('精翻模型无效');
-  const row = parse(await call(key, '/models/' + model, http.RequestMethod.GET)) as ModelInfo;
-  // Keep the submission pinned to the checked ID even when the endpoint
-  // returns the generic "latest" ID or a versioned snapshot.
-  const resolved = modelName(row);
-  if ((row.id !== 'latest' || resolved !== '') && batchFamily(resolved) !== batchFamily(model)) {
-    throw new Error('当前 Grok 密钥未获 ' + model + ' 访问权限');
-  }
-  return model;
-}
-
 // This call creates only an empty batch. Save its ID before adding any billable requests.
 export async function batchCreate(key: string, name: string): Promise<string> {
   if (!name.trim()) throw new Error('精翻批次名称不能为空');

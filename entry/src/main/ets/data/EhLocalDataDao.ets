@@ -239,20 +239,6 @@ export class EhLocalDataDao {
     return fallback;
   }
 
-  private readObjectBoolean(item: Record<string, Object>, key: string, fallback: boolean = false): boolean {
-    const value = item[key];
-    if (typeof value === 'boolean') {
-      return value;
-    }
-    if (typeof value === 'number') {
-      return value !== 0;
-    }
-    if (typeof value === 'string') {
-      return value === 'true' || value === '1';
-    }
-    return fallback;
-  }
-
   private normalizeDownloadStatus(status: string): string {
     switch (status) {
       case 'queued':
@@ -587,12 +573,6 @@ export class EhLocalDataDao {
         relationalStore.ConflictResolution.ON_CONFLICT_REPLACE
       );
     }
-  }
-
-  async deleteQuickSearch(id: string): Promise<void> {
-    const predicates = new relationalStore.RdbPredicates(QUICK_SEARCH_TABLE);
-    predicates.equalTo('quick_key', id);
-    await this.store.delete(predicates);
   }
 
   async loadSearchHistoryQueries(limit: number = SEARCH_HISTORY_MAX_COUNT): Promise<string[]> {

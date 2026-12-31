@@ -17,7 +17,7 @@ function method(name) {
   assert.notEqual(start, -1, 'Missing method ' + name);
   return source.slice(start, source.indexOf('\n  }', start) + 4);
 }
-const fields = source.slice(source.indexOf('  @State private searchMode:'), source.indexOf('  @State private tagTranslationsLoaded:'))
+const fields = source.slice(source.indexOf('  @State private searchMode:'), source.indexOf('  @State private searchHistoryQueries:'))
   .replace(/@State |@Watch\('[^']*'\) /g, '');
 const definitions = [
   ...constants.split('\n').filter(line => /^export const (?:SEARCH_MODE_[A-Z]+: string|SEARCH_ADV_FLAG_\w+|CATEGORY_ALL):?/.test(line)),

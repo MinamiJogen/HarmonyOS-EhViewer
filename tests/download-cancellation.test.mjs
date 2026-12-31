@@ -47,7 +47,7 @@ const constants = [...source.split('\n'), ...modelSource.split('\n'), ...appCons
   .filter((line) => /^(?:export )?const (?:DOWNLOAD_RUNTIME_(?:CANCEL|REMOVED)_KEYS_KEY|DOWNLOAD_STATUS_[A-Z_]+|DOWNLOAD_PAGE_RETRY_LIMIT|DOWNLOAD_IMAGE_RESPONSE_MAX_BYTES|READER_IMAGE_EXTENSIONS)\b/.test(line))
   .join('\n').replace(/^export /gm, '');
 const methods = [
-  'downloadKey', 'findDownloadIndex', 'findDownloadItem', 'currentDownloadRunGeneration',
+  'downloadKey', 'findDownloadItem', 'currentDownloadRunGeneration',
   'isDownloadKeyCancelled', 'isDownloadKeyRemoved', 'shouldStopDownload', 'assertDownloadRunActive',
   'registerDownloadActiveRequest', 'unregisterDownloadActiveRequest', 'cancelDownloadActiveRequests',
   'createDownloadRequestControl',

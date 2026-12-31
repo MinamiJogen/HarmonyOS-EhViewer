@@ -30,7 +30,7 @@ function create() {
     hasActiveReaderPage(){ return this.nativeViewMode==='reader'; },
     persistCurrentReaderProgress(){calls.push('save '+this.siteMode);},
     stopReaderRuntimeState(){calls.push('stop'); this.auto=false;},
-    invalidateSearchRequests:noop, clearReaderTransitionSnapshot:noop, clearPushedNativeRouteState:noop,
+    invalidateSearchRequests:noop, clearPushedNativeRouteState:noop,
     clearTagSearchReturnDetail:noop, clearMyNavigationPath:noop, hideSearchSuggestionOverlay:noop,
     sectionForSubPage:()=>2, libraryPanelForPage:()=>2, syncDownloadStateFromDatabase:()=>calls.push('sync'),
     setDownloadViewMode:mode=>calls.push(mode), importLocalBookUri:()=>calls.push('book'),

@@ -188,10 +188,13 @@ HarmonyOS EhViewer 是一个面向 HarmonyOS 7 及以上系统的 E-Hentai 浏�
 也可以从源码自行构建。本项目使用 HarmonyOS / DevEco Studio 工程结构，需要安装 HarmonyOS 26.0.0（API 26）或更高版本 SDK。目标 API 与最低兼容 API 均为 26，应用启用系统沉浸光感材质。
 
 ```sh
-hvigor assembleHap --mode module -p product=default -p buildMode=release -p properties.enableSignTask=false --no-daemon
+hvigor assembleHap --mode module -p module=entry@default -p product=default -p buildMode=release -p properties.enableSignTask=false --no-daemon
+python3 tests/check-release-hap.py
 ```
 
-未签名 HAP 通常会生成在：
+发布前请确认检查脚本通过。脚本会核对版本、Release 模式和未签名包结构，检查源码映射、本机路径与测试代码标记，并打印文件的 SHA-256。
+
+未签名 HAP 的默认输出位置
 
 ```text
 entry/build/default/outputs/default/entry-default-unsigned.hap

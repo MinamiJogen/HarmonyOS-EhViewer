@@ -32,7 +32,7 @@ const indexMethods = [
   'ensureReaderPagePrepared', 'fetchAndCacheReaderPage', 'ensureReaderImageCached', 'readerSelectedImageUrl',
   'loadReaderPageImage', 'resolveReaderVirtualPage', 'handleReaderVirtualPageImageReady',
   'handleReaderVirtualPageImageError', 'handleReaderSwiperChange', 'activateReaderPageIndex',
-  'showReaderPageByOffset', 'jumpNativeReader', 'canShiftNativeReaderBackward', 'canShiftNativeReaderForward',
+  'jumpNativeReader', 'canShiftNativeReaderBackward', 'canShiftNativeReaderForward',
   'hasActiveReaderPage', 'cancelReaderPrefetchWindow', 'scheduleReaderPreloadWindow', 'readerAutoPartnerPage',
   'refreshCacheMemoryAfterCleanup', 'runCachePolicyCleanup', 'emptyCacheCleanupResult', 'cacheFilesSize'
 ];
@@ -137,8 +137,8 @@ for (const direction of ['0', '1', '2']) {
     reader.handleReaderSwiperChange(direction === '1' ? 39 : 20);
     next.selected = true;
     next.onSelectionChanged();
-    reader.showReaderPageByOffset(-1);
-    reader.showReaderPageByOffset(1);
+    reader.activateReaderPageIndex(19);
+    reader.activateReaderPageIndex(20);
     reader.rebuildReaderPageDataSource();
     await tick();
     assert.equal(next.imageReady, true);
@@ -306,7 +306,7 @@ test('reading pauses a thumbnail sweep and returning resumes at its contiguous c
     createSummaryFromDetail: () => summary, saveNativeRouteSnapshot: () => snapshots.push(reader.nativeAllPreviewItems.length),
     pushNativeRoute: (...args) => routes.push(args), ensureNativeSiteReady: () => true,
     persistCurrentReaderProgress() {}, stopReaderRuntimeState() { this.cancelReaderPrefetchWindow(); },
-    clearReaderTransitionSnapshot() {}, prefetchGalleryPreviewImages() {}
+    prefetchGalleryPreviewImages() {}
   });
   await reader.openNativeReaderByPageUrl(url(5));
   assert.equal(reader.nativeAllPreviewLoadSerial, 5);

@@ -134,7 +134,7 @@ test('the home banner and filter reuse the same inset as the banner appears, res
   }
 });
 
-test('ranking and native cards follow other controls without a second title inset', () => {
+test('ranking and gallery cards follow other controls without a second title inset', () => {
   const { page, ui } = createPage();
   page.homePage = 'top';
   page.TopListContentStartSpacer();
@@ -145,7 +145,7 @@ test('ranking and native cards follow other controls without a second title inse
   assert.match(method('HomeSectionContent'), /PageContentStartSpacer\(12, true\)/);
   for (const [route, key, first] of [
     ['HomeGalleryRouteContent', 'home', true], ['FavoriteGalleryRoute', 'favorite', true],
-    ['SearchResultsRoute', 'search', true], ['TopListContent', 'topListGallery', false], ['NativeSection', 'native', false]
+    ['SearchResultsRoute', 'search', true], ['TopListContent', 'topListGallery', false]
   ]) {
     const call = 'this.LocalFilterStatusCard((): number => this.' + key + 'FilteredCount' + (first ? ', true' : '') + ');';
     assert.ok(method(route).includes(call), route);

@@ -8,10 +8,45 @@ const read = name => readFileSync(new URL('../entry/src/main/ets/pages/' + name 
 const detail = read('gallery/GalleryDetailPage');
 const index = read('Index');
 function method(source, name) {
-  const start = source.indexOf('  private ' + name + '(');
+  const start = source.search(new RegExp('  private (?:async )?' + name + '\\('));
   assert.notEqual(start, -1, name);
   return source.slice(start, source.indexOf('\n  }', start) + 4);
 }
+
+test('rating and archive actions open the correct panels without submitting a request', async () => {
+  assert.match(method(detail, 'HeaderBlock'), /this\.detail\.apiKey\.length > 0[^]*this\.onRate\(\)/);
+  assert.match(method(index, 'NativeDetailCard'), /onRate:[^]*?this\.openRatingPanel\(\)/);
+  assert.match(method(index, 'NativeDetailMetadata'), /this\.NativeDetailArchiveRow\(\)/);
+  assert.match(method(index, 'NativeDetailArchiveRow'), /archiveUrl\.length > 0 && this\.hasDetailAccountCredential\(\)[^]*this\.openArchivePanel\(\)/);
+  const handlers = ['hasDetailAccountCredential', 'ensureDetailAccountCredential', 'showDetailActionSheet',
+    'openRatingPanel', 'openArchivePanel', 'loadArchiveList'].map(name => method(index, name)).join('\n');
+  const requests = [];
+  const page = vm.runInNewContext(stripTypeScriptTypes('new class {' + handlers + '}'), {
+    DetailActionSheetPanel: { Rating: 'rating', Archive: 'archive' },
+    NativeEhClient: { async fetchArchiveList(...args) {
+      requests.push(args);
+      return { items: [{ name: 'Original' }] };
+    } }
+  });
+  Object.assign(page, { nativeDetail: { apiUid: -1, apiKey: '', rating: 4, gid: 21, token: 'sample',
+    archiveUrl: 'archive' }, siteMode: 'e', toast() {}, detailSheetPresentation: 0, detailActionSheetVisible: false,
+    archiveList: { items: [] } });
+  page.openRatingPanel();
+  await page.openArchivePanel();
+  assert.equal(page.detailActionSheetVisible, false);
+  Object.assign(page.nativeDetail, { apiUid: 42, apiKey: 'test', archiveUrl: '' });
+  await page.openArchivePanel();
+  assert.equal(page.detailActionSheetVisible, false);
+  page.openRatingPanel();
+  assert.equal(page.detailActionSheetPanel, 'rating');
+  assert.equal(page.selectedRating, 4);
+  assert.deepEqual(requests, []);
+  page.nativeDetail.archiveUrl = 'archive';
+  await page.openArchivePanel();
+  await page.openArchivePanel();
+  assert.equal(page.detailActionSheetPanel, 'archive');
+  assert.deepEqual(requests, [['e', 'archive', 21, 'sample']]);
+});
 
 test('the left column starts with language and wraps complete values beside the action grid', () => {
   const card = method(index, 'NativeDetailCard');
@@ -62,6 +97,7 @@ test('the full Torrent row opens the list even at zero count, but only when a li
   } });
   const view = vm.runInNewContext(stripTypeScriptTypes('new class {' + method(index, 'nativeDetailMetadataKey') + builder + '}'),
     { button, Color: {} });
+  view.hasDetailAccountCredential = () => false;
   view.nativeDetail = { language: 'Japanese', torrentCount: 0, torrentUrl: '' };
   view.NativeDetailMetadataLine = (...args) => lines.push(args);
   view.openTorrentPanel = () => calls.push(view.nativeDetail.torrentUrl);

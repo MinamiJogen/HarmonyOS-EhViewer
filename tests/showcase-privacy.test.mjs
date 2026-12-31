@@ -124,7 +124,8 @@ const galleryMethods = ['showcaseModeChanged', 'refreshShowcaseGalleries', 'refr
   'visibleTopListEntries', 'applyLocalGalleryFilters', 'shouldHideGalleryByLocalFilters', 'filterHiddenCount',
   'applySearchGalleryList', 'appendSearchGalleryList', 'appendGalleryItems', 'gallerySummaryKey', 'workspaceItems',
   'visibleHistoryItems', 'visibleBookmarks', 'setShowcaseMode', 'clearHistory', 'prefetchGalleryImages'];
-const scopeNames = ['home', 'search', 'favorite', 'native', 'topListGallery'];
+const scopeNames = Array.from(index.matchAll(/private (\w+)RawResults: NativeGallerySummary\[\]/g), m => m[1]);
+assert.deepEqual(scopeNames.sort(), ['favorite', 'home', 'search', 'topListGallery']);
 function galleries(runtime = {}) {
   const instance = Object.assign(page(galleryMethods, { downloadRuntime: runtime }), {
     activeSection: 2, libraryPanel: 1, historyItems: rows.slice(), workspaceLibrary: rows.slice(),
@@ -251,7 +252,7 @@ function routes(client) {
     siteMode: 'e', activeSection: 1, nativeViewMode: 'list', nativeDetail: { gid: 0 }, nativeDetailRevision: 0,
     nativeAllPreviewLoadSerial: 0, workspaceRequest: 0, detailRequest: 0, nativeError: '', ensureNativeSiteReady: () => true,
     saveCurrentGalleryListScrollOffset() {}, hideSearchSuggestionOverlay() {}, stopReaderRuntimeState() {},
-    clearReaderTransitionSnapshot() {}, clearTagSearchReturnDetail() {}, refreshHandoff() {}, resetNativeDetailAccountPanels() {},
+    clearTagSearchReturnDetail() {}, refreshHandoff() {}, resetNativeDetailAccountPanels() {},
     runGalleryCoverTransition: action => action(), scrollNativeSubPageToTop() {}, saveNativeRouteSnapshot() {},
     toast: text => events.push(text), prefetchGalleryDetailCover: () => events.push('cover'),
     loadNativePreviewPage: async () => events.push('preview'), recordHistory: item => events.push(item.title)

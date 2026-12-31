@@ -48,8 +48,8 @@ const fieldNames = [
   'downloadItems', 'downloadWorkerRunning', 'downloadActiveKey', 'downloadWaitKeys',
   'downloadCancelKeys', 'downloadRemovedKeys', 'downloadStartRequestedKeys', 'downloadRunGenerations',
   'downloadPageTransferFractions', 'downloadActiveRequests', 'downloadPersistVersions', 'downloadPersistQueue',
-  'downloadRuntimeHeartbeatLastWriteAt', 'downloadQueueRevision', 'downloadManagerStatus',
-  'downloadRuntimeItemsJson', 'downloadRuntimeActiveKey', 'downloadRuntimeWorkerRunning', 'downloadRuntimeRevision',
+  'downloadQueueRevision', 'downloadManagerStatus',
+  'downloadRuntimeItemsJson', 'downloadRuntimeWorkerRunning', 'downloadRuntimeRevision',
   'siteMode', 'downloadImportExportText'
 ];
 const fields = fieldNames.map((name) => source.split('\n').find((line) =>
@@ -57,7 +57,7 @@ const fields = fieldNames.map((name) => source.split('\n').find((line) =>
   .join('\n').replace(/@\w+(?:\([^)]*\))?\s*/g, '');
 const methods = [
   'ensureDownloadRuntimeStorageDefaults', 'runtimeStringArray', 'updateRuntimeStringArray', 'isRuntimeStringArrayMarked',
-  'publishDownloadRuntimeStorage', 'writeDownloadRuntimeHeartbeat',
+  'publishDownloadRuntimeStorage',
   'downloadKey', 'toDownloadItem', 'cloneDownloadItem', 'normalizeDownloadStatus',
   'runtimeDownloadItemsSnapshot', 'findDownloadItem', 'findDownloadItemByKey', 'sharedDownloadItemByKey',
   'isDownloadKeyCancelled', 'isDownloadKeyRemoved', 'markDownloadKeyRemoved', 'clearDownloadKeyRemoved',
@@ -76,6 +76,7 @@ const methods = [
   'clearDownloadPageTransferFraction', 'clearDownloadTransferProgress', 'downloadPageTransferFractionSum',
   'registerDownloadActiveRequest', 'unregisterDownloadActiveRequest', 'cancelDownloadActiveRequests',
   'toggleGalleryQueue', 'addGalleryDownload', 'importDownloadCsv', 'parseDownloadItems', 'shouldStopDownload',
+  'exportDownloadCsv', 'setDownloadCsvText', 'downloadCsvCell', 'downloadCsvCover', 'downloadCsvLine',
   ...[...source.matchAll(/\n  private (?:async )?([A-Za-z]*ImageQuality|downloadUsesOriginalImage|startDownloadItems)\(/g)].map((match) => match[1])
 ];
 const harnessSource = stripTypeScriptTypes(`(() => {
@@ -135,6 +136,7 @@ function createRuntime() {
   let revision = 0;
   const imports = {
     downloadRuntime: createDownloadRuntime(),
+    DOWNLOAD_INFO_HEADER: modelConstants.match(/export const DOWNLOAD_INFO_HEADER: string =\s*'([^']+)';/)[1],
     AppStorage: {
       has: (key) => storage.has(key),
       get: (key) => storage.get(key),
@@ -150,7 +152,6 @@ function createRuntime() {
   const runtime = evaluateEntry();
   const links = {
     downloadRuntimeItemsJson: 'download_runtime_items_snapshot',
-    downloadRuntimeActiveKey: 'download_runtime_active_key',
     downloadRuntimeWorkerRunning: 'download_runtime_worker_running',
     downloadRuntimeRevision: 'download_runtime_revision'
   };
@@ -187,6 +188,7 @@ function createRuntime() {
     page.reconcileDownloadViewMode = () => {};
     page.refreshDownloadRuntimeState = () => {};
     page.setDownloadViewMode = () => {};
+    page.categoryBitFromLabel = () => 4;
     page.ensureDownloadLabelExists = () => {};
     page.toast = (message) => toasts.push(message);
     page.ensureDownloadWorker = () => workerStarts.push(page);
@@ -251,20 +253,24 @@ test('opening another Index initializes only absent storage keys and preserves a
   assert.deepEqual([...runtime.storage.entries()], before);
 });
 
-test('stopping the shared worker explicitly publishes false despite stale local and storage flags', () => {
+test('the shared worker publishes live progress and stop events without flushing preferences', () => {
   const runtime = createRuntime();
   const owner = runtime.page();
   runtime.seed([item()], true, 'e-123');
   owner.publishDownloadRuntimeStorage();
   assert.equal(runtime.storage.get('download_runtime_worker_running'), true);
+  assert.equal(runtime.storage.get('download_runtime_active_key'), 'e-123');
+  assert.equal(runtime.preferences.size, 0);
+  owner.publishDownloadRuntimeStorage([item({ downloaded: 51 })]);
+  assert.equal(JSON.parse(runtime.storage.get('download_runtime_items_snapshot'))[0].downloaded, 51);
+  assert.equal(runtime.preferences.size, 0);
   owner.downloadWorkerRunning = true;
   owner.downloadActiveKey = 'e-123';
   runtime.worker(false, '');
-  owner.publishDownloadRuntimeStorage(undefined, true);
+  owner.publishDownloadRuntimeStorage();
   assert.equal(runtime.storage.get('download_runtime_worker_running'), false);
   assert.equal(runtime.storage.get('download_runtime_active_key'), '');
-  assert.equal(runtime.preferences.get('download_runtime_worker_running'), false);
-  assert.equal(runtime.preferences.get('download_runtime_heartbeat_at'), 0);
+  assert.equal(runtime.preferences.size, 0);
 });
 
 test('another active task and a fresh persisted heartbeat cannot make an interrupted task running', () => {
@@ -622,6 +628,57 @@ test('adding a gallery to more than 80 tasks retains a running tail task and its
   assert.equal(observer.isDownloadKeyCancelled('e-9000'), false);
   assert.equal(observer.currentDownloadRunGeneration('e-9000'), 2);
   assert.equal(owner.downloadItemsSource().length, tasks.length + 1);
+});
+
+test('CSV exports only portable online tasks and never substitutes a local cover path', () => {
+  const runtime = createRuntime();
+  const page = runtime.page();
+  const local = item({ gid: 1, token: 'offline', status: 'complete', title: 'Private book',
+    cover: 'file:///storage/Private%20book/1.jpg' });
+  const online = item({ gid: 2, cover: 'https://images.example/2.jpg?size=small' });
+  const cached = item({ gid: 3, cover: '/storage/Private book/3.jpg' });
+  runtime.seed([local, online, cached], false, '');
+  page.exportDownloadCsv();
+  const csv = page.downloadImportExportText;
+  assert.doesNotMatch(csv, /offline|Private|storage/);
+  const rows = csv.split('\n').map(line => line.split(','));
+  assert.deepEqual(rows.map(row => row[0]), ['gid', '2', '3']);
+  assert.ok(rows.every(row => row.length === 20));
+  assert.equal(rows[1][4], online.cover);
+  assert.equal(rows[2][4], '');
+  assert.match(runtime.toasts.at(-1), /CBZ/);
+  assert.equal(page.findDownloadItem(1, 'e').cover, local.cover);
+  assert.equal(page.findDownloadItem(3, 'e').cover, cached.cover);
+  runtime.seed([local], false, '');
+  page.exportDownloadCsv();
+  assert.equal(page.downloadImportExportText, csv.split('\n')[0]);
+});
+
+test('legacy CSV skips offline books, drops local covers and keeps online tasks transferable', () => {
+  const runtime = createRuntime();
+  const page = runtime.page();
+  page.siteMode = 'e';
+  const row = (gid, token, cover) => [
+    gid, token, 'Imported', '', cover, 'Manga', '', '', 4, 'false', 'ja', '[]', 0, 0, 0, 0, 0, -2, '', 42
+  ].join(',');
+  const offline = row(1, 'offline', 'file:///storage/Private%20book/1.jpg');
+  page.downloadImportExportText = offline;
+  page.importDownloadCsv();
+  assert.equal(runtime.preferences.size, 0);
+  assert.equal(runtime.persistence.length, 0);
+  assert.match(runtime.toasts.at(-1), /CBZ/);
+  page.downloadImportExportText = [
+    offline, row(2, ' OFFLINE ', ''), row(3, 'abcde12345', 'file:///storage/3.jpg'),
+    row(4, 'abcde12345', '/storage/4.jpg'), row(5, 'abcde12345', 'datashare:///storage/5.jpg'),
+    row(6, 'abcde12345', 'http://images.example/6.jpg')
+  ].join('\r\n');
+  page.importDownloadCsv();
+  assert.equal(page.downloadItemsSource().length, 4);
+  for (const gid of [3, 4, 5]) assert.equal(page.findDownloadItem(gid, 'e').cover, '');
+  assert.equal(page.findDownloadItem(6, 'e').cover, 'http://images.example/6.jpg');
+  assert.equal(runtime.workerStarts.length, 0);
+  assert.doesNotMatch(runtime.preferences.get('download_items'), /offline|OFFLINE|storage/);
+  assert.match(runtime.toasts.at(-1), /已导入 4 个下载.*已跳过本地书/);
 });
 
 test('CSV import beyond 120 tasks preserves the running tail, deduplicates each batch, and retains pause/continue', () => {

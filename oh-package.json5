@@ -1,6 +1,6 @@
 {
   "modelVersion": "6.0.2",
-  "description": "Please describe the basic information.",
+  "description": "EhViewer for HarmonyOS",
   "dependencies": {
   },
   "devDependencies": {
