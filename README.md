@@ -1,10 +1,8 @@
 # HarmonyOS EhViewer / 鸿蒙 EhViewer
 
-EhViewer 是一个面向 HarmonyOS 7 / API 26 及以上系统的非官方 E-Hentai / ExHentai 浏览器，使用 ArkTS、ArkUI 原生开发，适配多种设备和屏幕比例。
+HarmonyOS EhViewer 是一个面向 HarmonyOS 7 及以上系统的 E-Hentai 浏览器，使用 ArkTS、ArkUI 原生开发，遵循鸿蒙设计规范，界面优雅，适配多种设备和屏幕比例。
 
-原代码已开源：[HarmonyOS-EhViewer](https://github.com/MinamiJogen/HarmonyOS-EhViewer)
-
-未签名HAP安装包：[Releases](https://github.com/MinamiJogen/HarmonyOS-EhViewer/releases)
+未签名HAP安装包获取：[Releases](https://github.com/MinamiJogen/HarmonyOS-EhViewer/releases)
 
 > 项目完全免费，仅供学习交流使用，不提供任何 VPN、代理、网络加速、绕过访问限制或类似服务，请在遵守所在地法律法规与目标站点规则的前提下使用。有问题欢迎在 [Issues](../../issues) 留言。
 
@@ -12,96 +10,106 @@ EhViewer 是一个面向 HarmonyOS 7 / API 26 及以上系统的非官方 E-Hent
 
 ## 功能
 
-本实验分支增加了[漫画翻译和自动嵌字](docs/offline-manga-translation.zh-CN.md)。默认点「系统翻译」即可选取识别出的对白，粘贴译文后按编号嵌字，无需导入模型。系统翻译可能联网。需要整页自动离线翻译时，在阅读器设置 → 漫画翻译中点「Wi-Fi 下载混元（1.13 GB）」。模型从魔搭上的腾讯混元仓库下载，校验通过后自动启用，也可从本地文件导入。
+### 特色功能
+- 遵循鸿蒙设计规范的优雅界面和动效
+- 在折叠屏展开或平板宽屏下，独特的 UI 适配
+- 本地大模型翻译和嵌字！现已支持 PLaMo 3 Translate 0.8B 和混元 HY-MT1.5-1.8B
+- Grok 画廊精翻 Beta！完整的上下文 / 作者信息 / 作品信息，翻译更一致，更准确🤩（需自备 Grok API Key）
 
-- E-Hentai / ExHentai 插画、漫画等资源浏览
-- 原生列表、详情、阅读和下载界面
-- 在折叠屏展开或平板宽屏下，双指张开放大瀑布流卡片，捏合恢复标准列数。应用会记住视图选择。
-- 高级筛选参数随修改自动保存，重新启动后仍可使用。
-- 添加下载时通过沉浸光感弹窗选择原图或压缩图；选择随任务保存，继续和重试沿用原画质。
-- 下载内容可在系统文件管理的“我的手机 / Download”中浏览，应用目录以下载页显示的实际路径为准，画廊文件夹按画廊名称命名。
-- Web 登录与 Cookie 同步
+### 完备的基础功能
+- E-Hentai 插画、漫画等资源浏览
+- Web 登录与 Cookie 登录
+- 后台下载 / 文件导入导出
+- 精美且功能完备的阅读器
 - 收藏、本地收藏、搜索历史和快捷搜索
 - 标签翻译、标签搜索与关键词联想
 - 阅读进度记录、继续阅读和重新阅读入口
 - App 锁定、面容/指纹/锁屏密码验证与后台预览保护
-- 深色模式
+- 留言 / 点赞 / 拉黑等互动功能
+- 基本功能对齐安卓 EhViewer 🎉
 
 ## 界面展示
 
-界面会根据窗口宽度与设备形态调整布局：手机竖屏优先保证单手浏览与双列信息流；双折叠屏会展开详情、预览、阅读和下载管理空间；三折叠屏与平板等宽屏比例会展示更多列内容，适合横向浏览和快速筛选。
 
 ### 手机竖屏
 
 <p align="center">
-  <img src="docs/screenshots/single-filter.jpg" alt="手机竖屏筛选器" width="30%">
-  <img src="docs/screenshots/single-detail.jpg" alt="手机竖屏详情页" width="30%">
-  <img src="docs/screenshots/single-comments.jpg" alt="手机竖屏评论区" width="30%">
+  <img src="docs/screenshots/single-search-waterfall.jpg" alt="手机竖屏搜索结果瀑布流" width="15%">
+  <img src="docs/screenshots/single-detail.jpg" alt="手机竖屏画廊详情" width="15%">
+  <img src="docs/screenshots/single-reader.jpg" alt="连续条漫与阅读控制面板" width="15%">
+  <img src="docs/screenshots/single-translation-before.jpg" alt="本地翻译前的日文原图" width="15%">
+  <img src="docs/screenshots/single-translation-after.jpg" alt="同一页经本地翻译和中文嵌字后的效果" width="15%">
+  <img src="docs/screenshots/single-grok-beta.jpg" alt="Grok 画廊精翻 Beta 提示窗口" width="15%">
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/single-reader.jpg" alt="手机竖屏阅读器与沉浸光感控制面板" width="30%">
-  <img src="docs/screenshots/single-reader-settings.jpg" alt="手机竖屏阅读器设置" width="30%">
-</p>
-
-<p align="center">
-  <sub>已适配HarmonyOS 7沉浸光感！</sub>
+  <sub>搜索瀑布流 · 画廊详情 · 连续条漫 · 日文原图 · 本地翻译效果 · Grok 精翻 Beta</sub>
 </p>
 
 ### 双折叠屏
 
 <p align="center">
-  <img src="docs/screenshots/dual-detail.jpg" alt="双折叠屏详情页" width="45%">
-  <img src="docs/screenshots/dual-detail-preview.jpg" alt="双折叠屏详情预览" width="45%">
+  <img src="docs/screenshots/dual-search-waterfall.jpg" alt="双折叠屏搜索结果瀑布流" width="30%">
+  <img src="docs/screenshots/dual-detail.jpg" alt="双折叠屏并排显示搜索结果与画廊详情" width="30%">
+  <img src="docs/screenshots/dual-reader.jpg" alt="双折叠屏双页阅读" width="30%">
 </p>
 
 <p align="center">
-  <sub>双折叠界面展示</sub>
+  <sub>搜索瀑布流 · 列表与详情双栏浏览 · 双页阅读</sub>
 </p>
 
 ### 三折叠屏 / 平板
 
 <p align="center">
-  <img src="docs/screenshots/wide-search-waterfall.jpg" alt="三折叠屏和平板搜索瀑布流" width="90%">
+  <img src="docs/screenshots/wide-search-waterfall.jpg" alt="宽屏搜索结果瀑布流" width="30%">
+  <img src="docs/screenshots/wide-detail.jpg" alt="宽屏同时显示搜索结果、画廊详情与预览" width="30%">
+  <img src="docs/screenshots/wide-reader.jpg" alt="三折叠屏和平板双页阅读与沉浸光感控制面板" width="30%">
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/wide-detail.jpg" alt="三折叠屏和平板详情页" width="90%">
-</p>
-
-<p align="center">
-  <img src="docs/screenshots/wide-comments.jpg" alt="三折叠屏和平板评论区" width="90%">
-</p>
-
-<p align="center">
-  <img src="docs/screenshots/wide-reader.jpg" alt="三折叠屏和平板阅读器与沉浸光感控制面板" width="90%">
-</p>
-
-<p align="center">
-  <sub>三折叠屏和平板展示</sub>
+  <sub>宽屏瀑布流 · 列表、详情与预览三栏浏览 · 双页阅读</sub>
 </p>
 
 ### 下载与文件管理
 
 <p align="center">
-  <img src="docs/screenshots/single-download-active.jpg" alt="手机竖屏下载任务与进度控制" width="30%">
-  <img src="docs/screenshots/single-background-download.jpg" alt="手机竖屏后台下载通知" width="30%">
-  <img src="docs/screenshots/single-download-completed.jpg" alt="手机竖屏已下载画廊与文件管理入口" width="30%">
+  <img src="docs/screenshots/single-download-active.jpg" alt="手机竖屏下载任务与进度控制" width="15%">
+  <img src="docs/screenshots/single-background-download.jpg" alt="手机竖屏后台下载通知" width="15%">
+  <img src="docs/screenshots/single-download-completed.jpg" alt="手机竖屏已下载画廊与文件管理入口" width="15%">
+  <img src="docs/screenshots/wide-system-file-manager.jpg" alt="系统文件管理中浏览已下载的画廊图片" width="45.84%">
 </p>
 
 <p align="center">
-  <sub>更健壮的后台下载</sub>
+  <sub>下载进度 · 后台下载通知 · 已下载画廊 · 系统文件管理</sub>
 </p>
 
-<p align="center">
-  <img src="docs/screenshots/wide-system-file-manager.jpg" alt="系统文件管理中浏览已下载的画廊图片" width="90%">
-</p>
-
-<p align="center">
-  <sub>在系统文件管理中打开应用下载目录，按画廊名称查找文件夹，浏览和分享下载的图片。截图中的 E-Harmony 是旧版本使用的目录名。</sub>
-</p>
 
 ## 更新记录
+
+### 1.2.0 (2027-01-01) 新年重磅更新 🎉 功能基本对齐
+
+#### 功能更新
+> 该版本新增功能多，部分功能开发者并不常用，可能存在测试疏漏或者设计不合理的问题，欢迎大家在 issue 进行反馈！
+
+- 新增**本地漫画翻译**，支持自动嵌字和补译。现已支持 PLaMo 3 Translate 0.8B 和混元 HY-MT1.5-1.8B。
+- **Grok 画廊精翻 Beta**，完整的上下文 / 作者信息 / 作品信息，翻译更一致，更准确！
+- 阅读器新增**双页阅读和连续条漫**，支持自定义预设、按书记忆、拖动进度条预览缩略图，以及单页收藏、书签和备注。可用键盘、鼠标滚轮和手柄翻页。
+- 新增自动裁边和图像增强，可调节亮度、对比度、曝光和锐化。
+- 部分设备支持超分辨率和 SDR 转 HDR。
+- **离线书架**支持续读、自动连读、搜索、分组、标签和批量管理。可修复缺页、检查画廊新版，更新时保留旧版并复用同画质的相同页面。
+- 支持导入 ZIP、CBZ 和图片文件夹，导出 CBZ。新增 JSON 备份与恢复、部分 Android EhViewer 数据库导入和 Wi-Fi 直连迁移。
+- 折叠屏与平板新增**可调宽度的双栏和三栏布局**。支持独立阅读窗口和跨设备在线阅读接续。
+- 完善以图搜图，支持拖入图片和搜索相似封面。可在应用内发表、编辑自己的评论，在瀑布流查看收藏、下载和阅读进度。
+- 长按桌面图标可直达搜索、下载、收藏和历史，支持从其他应用接收画廊链接。
+
+> Grok 精翻需上传图片并使用自备的 API Key，费用由 Grok 另行收取。
+
+#### 优化与修复
+
+- 私密浏览时暂停保存搜索记录、浏览历史和阅读进度。下载通知默认隐藏画廊名称和错误详情。
+- 浏览历史、本地收藏、书签和快捷搜索的列表上限分别提高至 10,000 条。
+- 优化沉浸光感、深色模式和页面转场，修复原图阅读误用压缩图缓存、快速切换搜索时旧结果覆盖新结果等问题。
+
 
 ### 1.1.3 (2026-12-29)
 
